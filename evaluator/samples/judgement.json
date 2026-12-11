@@ -1,0 +1,113 @@
+{
+  "source": "契约 02 §8：判定层的固定验收样例。外网评测器必须给出与表中完全相同的结论。",
+  "note": [
+    "样例给的是区间和均值，不是预测文件，所以这一组不碰数据就能跑——这也是 M2 能排在",
+    "任何模型代码之前完成的原因。",
+    "每一对的点估计按区间中点取：表里的『平均 ΔAUC』正好等于三个中点的平均（F 这一行",
+    "最能说明：(0.006 + 0.001 + 0.004) / 3 = 0.0037），所以中点就是契约想表达的点估计。",
+    "表里只给了『平均 ΔAP』一个数，所以每一对的 ΔAP 都按这个均值填。"
+  ],
+  "common": {
+    "n_seeds_reference": 3,
+    "sigma0": 0.0005,
+    "threshold": 0.003,
+    "delta": 0.002
+  },
+  "cases": [
+    {
+      "id": "A",
+      "intervals": [[0.004, 0.008], [0.004, 0.008], [0.004, 0.008]],
+      "n_seeds_candidate": 3,
+      "mean_d_auc": 0.006,
+      "mean_d_ap": 0.004,
+      "direction": "更高",
+      "expect_higher": "通过",
+      "expect_not_lower": "通过"
+    },
+    {
+      "id": "B",
+      "intervals": [[0.004, 0.008], [0.004, 0.008], [0.004, 0.008]],
+      "n_seeds_candidate": 3,
+      "mean_d_auc": 0.006,
+      "mean_d_ap": -0.001,
+      "direction": "证据不足",
+      "expect_higher": "证据不足",
+      "expect_not_lower": "通过",
+      "why": "ΔAUC 过了门槛但 ΔAP 方向不一致（02 §6.2 最后一档）"
+    },
+    {
+      "id": "C",
+      "intervals": [[-0.002, 0.001], [-0.002, 0.001], [-0.002, 0.001]],
+      "n_seeds_candidate": 3,
+      "mean_d_auc": -0.0005,
+      "mean_d_ap": -0.0002,
+      "direction": "持平",
+      "expect_higher": "未通过",
+      "expect_not_lower": "通过",
+      "why": "每一对区间都在 ±T 以内；上界 0.001 < T，所以『更高』已经能排除"
+    },
+    {
+      "id": "D",
+      "intervals": [[-0.012, 0.002], [-0.012, 0.002], [-0.012, 0.002]],
+      "n_seeds_candidate": 3,
+      "mean_d_auc": -0.005,
+      "mean_d_ap": -0.004,
+      "direction": "证据不足",
+      "expect_higher": "未通过",
+      "expect_not_lower": "证据不足",
+      "why": "区间宽到跨出 ±T；下界 −0.012 < −δ 而上界 0.002 > −δ，所以『不低于』判不出来"
+    },
+    {
+      "id": "E",
+      "intervals": [[-0.009, -0.005], [-0.009, -0.005], [-0.009, -0.005]],
+      "n_seeds_candidate": 3,
+      "mean_d_auc": -0.007,
+      "mean_d_ap": -0.01,
+      "direction": "更低",
+      "expect_higher": "未通过",
+      "expect_not_lower": "未通过"
+    },
+    {
+      "id": "F",
+      "intervals": [[0.004, 0.008], [-0.001, 0.003], [0.002, 0.006]],
+      "n_seeds_candidate": 3,
+      "mean_d_auc": 0.0037,
+      "mean_d_ap": 0.003,
+      "direction": "证据不足",
+      "expect_higher": "证据不足",
+      "expect_not_lower": "通过",
+      "why": "有一对的下界 ≤ 0，所以不是『更高』；另有一对上界 > T，所以也排除不掉"
+    },
+    {
+      "id": "G",
+      "intervals": [[0.004, 0.008], [0.004, 0.008]],
+      "n_seeds_candidate": 2,
+      "mean_d_auc": 0.006,
+      "mean_d_ap": 0.004,
+      "direction": "证据不足",
+      "expect_higher": "证据不足",
+      "expect_not_lower": "证据不足",
+      "why": "同 A，但候选只有 2 个种子：02 §6.1 规则 1，不足 3 个一律不判定"
+    }
+  ],
+  "premise_cases": [
+    {
+      "id": "P1",
+      "situation": "候选缺 1 个应评用户",
+      "mode": "coverage_failed",
+      "expect": "只输出覆盖报告，不计算指标、不判定、不登记（02 §2.2）"
+    },
+    {
+      "id": "P2",
+      "situation": "候选有一项数据用途越界",
+      "mode": "refused",
+      "expect": "拒绝判定，并列出越界的用途和截止期（02 §6 前提 2）"
+    },
+    {
+      "id": "P3",
+      "situation": "对照越界",
+      "mode": "reference_only",
+      "expect": "照常输出指标并标为『参考』，不给方向结论和问题结论（02 §6 前提 3）"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "panel-lab"
+version = "0.1.0"
+description = "通用用户面板：校验器、评测器与训练入口（契约 01-06）"
+requires-python = ">=3.11"
+
+# 依赖白名单 = 03 §2。加任何一项都要先改契约并重走导出审批。
+# pyarrow / torch / torch_npu / sklearn / lightgbm / safetensors 都是按需 import，
+# 缺了不影响 panel_io 的校验逻辑和 evaluator 的判定逻辑（见 tools/doctor.py）。
+dependencies = [
+  "numpy",
+  "pandas",
+  "pyarrow",
+]
+
+[project.optional-dependencies]
+model = ["torch", "safetensors"]
+gbdt = ["scikit-learn", "lightgbm"]
+dev = ["pytest"]
+
+[project.scripts]
+panel-io = "panel_io.cli:main"
+panel-eval = "evaluator.cli:main"
+panel-doctor = "tools.doctor:main"
+
+[tool.setuptools]
+packages = ["panel_io", "evaluator", "tools"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

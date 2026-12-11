@@ -18,4 +18,26 @@
 
 上一版的序列推荐方案（NDCG@10、共享语义 ID 码本、faiss 全库排序）与契约的面板格式不是一类问题，已作废并从仓库里删除。两版的逐项差异见面板格式方案最后一节。
 
-目前只有方案，还没有代码和实验结果。
+## 代码
+
+M0 到 M2 已经落地。这三步都不碰真数据、不需要昇腾卡，但后面每一个数字可不可信都压在它们身上。
+
+| 目录 | 里程碑 | 做什么 |
+| --- | --- | --- |
+| [`contracts/`](./contracts/) | M0 | 六份契约原文的只读参照，逐字节复制，不在这里改 |
+| [`tools/`](./tools/) | M0 | `doctor` 环境自检：依赖白名单、只读挂载、可写白名单、不写死路径、昇腾算子逐项 |
+| [`panel_io/`](./panel_io/) | M1 | meta 解析、面板读写、01 §10 的全部校验项、合成面板生成器、三套互不相同的哈希 |
+| [`evaluator/`](./evaluator/) | M2 | AUC/AP/阈值/Top-k lift、配对 bootstrap、判定三前提、σ₀ 与 T、五种结局 |
+| [`tests/`](./tests/) | — | 校验器每条规则一个反例；02 §8 的七个判定样例加三个前提样例全部复现 |
+
+```bash
+python3 -m tools.doctor              # 环境自检，--strict 让警告也算失败
+python3 -m evaluator.cli samples     # 复现 02 §8 的判定样例表
+python3 -m panel_io.cli synth out/p  # 造一个合法的小面板（要装 pyarrow）
+python3 -m panel_io.cli validate out/p
+python3 -m pytest tests/
+```
+
+`contracts/` 只读，按要求 1 不做哈希核对，契约的变动靠 git 看。落盘走 parquet 的那条路要装 `pyarrow`；没装它时校验器和评测器照常工作，走内存表。
+
+还没有实验结果——模型层从 M3 起。
