@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# 运行产物：写白名单里的目录，不进版本库
+/out/
+/runs/
+/ledger/trials.jsonl
+/panel/
+/tmp/

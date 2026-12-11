@@ -1,0 +1,138 @@
+"""`panel-eval` 命令行。
+
+两个子命令：
+
+- `samples`：把 02 §8 的七个判定样例和三个前提样例跑一遍，打印结论对不对。这是评测器
+  的自检，不需要任何数据，CI 和 `tools/selftest` 都从这里起。
+- `compare`：正式比较，产出 `comparison.json`。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from evaluator.compare import compare
+from evaluator.premise import RunDir, parse_data_usage
+from evaluator.samples import load_judgement_samples, load_premise_samples
+from evaluator.verdict import DEFAULT_DELTA, Expect, direction, question_verdict
+from panel_io.tables import open_panel
+
+
+def _cmd_samples(args: argparse.Namespace) -> int:
+    bad = 0
+    for s in load_judgement_samples():
+        got_dir = direction(s.pairs, s.sigma0, n_seeds_cand=s.n_seeds_candidate, n_seeds_ref=s.n_seeds_reference)
+        got_hi = question_verdict(
+            Expect("更高"), s.pairs, s.sigma0, n_seeds_cand=s.n_seeds_candidate, n_seeds_ref=s.n_seeds_reference
+        )
+        got_nl = question_verdict(
+            Expect("不低于", delta=s.delta),
+            s.pairs,
+            s.sigma0,
+            n_seeds_cand=s.n_seeds_candidate,
+            n_seeds_ref=s.n_seeds_reference,
+        )
+        ok = (got_dir, got_hi, got_nl) == (s.direction, s.expect_higher, s.expect_not_lower)
+        bad += 0 if ok else 1
+        mark = "✓" if ok else "✗"
+        print(f"{mark} 样例 {s.id}：方向 {got_dir}（期望 {s.direction}）、更高 {got_hi}、不低于 {got_nl}")
+        if not ok:
+            print(f"    期望：{s.direction} / {s.expect_higher} / {s.expect_not_lower}")
+    print()
+    for case in load_premise_samples():
+        print(f"- 前提样例 {case['id']}（{case['situation']}）→ mode = {case['mode']}：{case['expect']}")
+    print()
+    print("02 §8 判定样例：全部复现" if not bad else f"02 §8 判定样例：{bad} 个不符")
+    return 1 if bad else 0
+
+
+def _run_dir(root: Path, name: str) -> RunDir:
+    """按约定读一个配置的多个种子：`<root>/seed_<i>/{train_report.json,result_*.csv}`。"""
+    seed_dirs = sorted(p for p in root.glob("seed_*") if p.is_dir())
+    if not seed_dirs:
+        raise SystemExit(f"{root} 下没有 seed_<i> 目录")
+    seeds: list[int] = []
+    usage = []
+    paths = []
+    reports = []
+    for d in seed_dirs:
+        seeds.append(int(d.name.split("_", 1)[1]))
+        report_path = d / "train_report.json"
+        report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+        reports.append(report)
+        usage.extend(parse_data_usage(report.get("data_usage", [])))
+        paths.append(d)
+    return RunDir(
+        name=name,
+        seeds=tuple(seeds),
+        usage=tuple(usage),
+        prediction_paths=tuple(paths),
+        reports=tuple(reports),
+    )
+
+
+def _cmd_compare(args: argparse.Namespace) -> int:
+    meta, source = open_panel(args.panel)
+    cand = _run_dir(args.candidate, "candidate")
+    ref = _run_dir(args.reference, "reference")
+    expect = Expect(args.expect, delta=args.delta)
+    comp = compare(
+        meta,
+        source,
+        cand,
+        ref,
+        task=args.task,
+        expect=expect,
+        view=args.view,
+        n_boot=args.n_boot,
+        seed=args.seed,
+        diagnostic=args.diagnostic,
+    )
+    payload = comp.to_json()
+    if args.out:
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "comparison.json").write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"{comp.panel} / {comp.task} / {comp.view}  mode = {comp.mode}")
+        for note in comp.notes:
+            print(f"  · {note}")
+        for f in comp.premise_failures:
+            print(f"  ✗ [{f.side}] {f.detail}")
+        print(comp.summary())
+    return 0 if comp.mode in ("judged", "diagnostic", "reference_only") else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="panel-eval", description="评测器（契约 02）")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_samples = sub.add_parser("samples", help="跑 02 §8 的固定验收样例")
+    p_samples.set_defaults(fn=_cmd_samples)
+
+    p_cmp = sub.add_parser("compare", help="正式比较，产出 comparison.json")
+    p_cmp.add_argument("--panel", type=Path, required=True, help="评测锚点目录")
+    p_cmp.add_argument("--task", required=True)
+    p_cmp.add_argument("--candidate", type=Path, required=True, help="候选的 run 根目录")
+    p_cmp.add_argument("--reference", type=Path, required=True, help="对照的 run 根目录")
+    p_cmp.add_argument("--expect", choices=["更高", "不低于", "只报方向"], default="更高")
+    p_cmp.add_argument("--delta", type=float, default=DEFAULT_DELTA, help="不低于问题的退化幅度 δ")
+    p_cmp.add_argument("--view", choices=["oot", "internal"], default="oot")
+    p_cmp.add_argument("--n-boot", dest="n_boot", type=int, default=1000)
+    p_cmp.add_argument("--seed", type=int, default=0)
+    p_cmp.add_argument("--diagnostic", action="store_true", help="02 §2.3 排障口径，不登记")
+    p_cmp.add_argument("--out", type=Path, default=None)
+    p_cmp.add_argument("--json", action="store_true")
+    p_cmp.set_defaults(fn=_cmd_compare)
+
+    args = parser.parse_args(argv)
+    return int(args.fn(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
