@@ -38,6 +38,6 @@ python3 -m panel_io.cli validate out/p
 python3 -m pytest tests/
 ```
 
-`contracts/` 只读，按要求 1 不做哈希核对，契约的变动靠 git 看。落盘走 parquet 的那条路要装 `pyarrow`；没装它时校验器和评测器照常工作，走内存表。
+`contracts/` 只读，按要求 1 不做哈希核对，契约的变动靠 git 看。落盘走 parquet 的那条路要装 `pyarrow`；没装它时校验器和评测器照常工作，走内存表，`tests/test_parquet.py` 整个跳过。
 
 还没有实验结果——模型层从 M3 起。

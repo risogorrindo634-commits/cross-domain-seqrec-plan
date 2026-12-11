@@ -9,9 +9,10 @@
 - `ParquetSource`：01 §4 的目录结构，真实面板走这条。按需 import pyarrow。
 - `FrameSource`：内存表，合成面板生成器和校验器测试走这条。
 
-`eval_users_sha256` 的口径按来源定：parquet 上是**文件字节**的 sha256（01 §8 要求
-登记的就是文件哈希），内存表上是用户 ID 列表的规范化摘要。两边各自自洽，而
-`validate` 只比较"来源给出的摘要"和"meta 登记的摘要"，所以不受这个差别影响。
+`eval_users_sha256` 两边同一个口径：按**用户 ID 列表**算规范化摘要，不按文件字节算。
+早一版按来源分了两种算法，结果同一个面板写到磁盘上就通不过自己的校验器。01 §8 要钉住
+的是"评测人群还是当初固定的那一份"，换 pyarrow 版本或压缩方式会让文件字节变而人群没
+变，所以摘要只认用户 ID。
 """
 
 from __future__ import annotations
@@ -44,14 +45,6 @@ def canonical_user_digest(user_ids: Iterable[str]) -> str:
     """
     joined = "\n".join(sorted(str(u) for u in user_ids))
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
-
-
-def file_digest(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 @runtime_checkable
@@ -171,8 +164,9 @@ class ParquetSource:
         )
 
     def eval_users_sha256(self, task: str) -> str | None:
-        path = self.root / EVAL_USERS_DIR / f"{task}.parquet"
-        return file_digest(path) if path.is_file() else None
+        """口径与内存表完全一致：按用户 ID 算，不按文件字节算。见模块开头的说明。"""
+        frame = self.eval_users(task)
+        return None if frame is None else canonical_user_digest(frame["user_id"])
 
     def describe(self) -> str:
         return str(self.root)
