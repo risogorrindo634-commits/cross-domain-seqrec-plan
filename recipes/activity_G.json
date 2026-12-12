@@ -1,0 +1,22 @@
+{
+  "name": "activity_G",
+  "model": {
+    "activity": "qualified",
+    "input_layer": "projection",
+    "n_bins": 0,
+    "d_model": 64,
+    "n_heads": 4,
+    "n_layers": 0,
+    "dropout": 0.15,
+    "use_shortcut": false,
+    "window_encoder": true
+  },
+  "train": {
+    "batch_size": 512,
+    "epochs": 10,
+    "lr": 0.002,
+    "val_fraction": 0.25,
+    "weight_decay": 0.0001,
+    "forecast_weight": 0.5
+  }
+}

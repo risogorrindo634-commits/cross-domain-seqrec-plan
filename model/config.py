@@ -40,7 +40,7 @@ RESULT_FILE = "result_0.csv"
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
     "projection": ("enc.", "mix."),  # 按域
     "body": ("body.", "readout."),  # 共享
-    "head": ("head.", "skip.", "activity."),  # 按任务，skip 是线性捷径
+    "head": ("head.", "skip.", "activity.", "window."),  # 按任务，skip 是线性捷径
     "norm": ("norm.",),  # 永远重拟合，不继承
 }
 
@@ -93,6 +93,7 @@ class ModelConfig:
     #: 线性捷径（04 §2.3 那条不经过混合的通路）
     use_shortcut: bool = True
     activity: str = "off"
+    window_encoder: bool = False
     #: 任务头。M3 只有一个任务，M4 之后是多任务一个主干多个头。
     tasks: tuple[str, ...] = ()
 
@@ -121,6 +122,7 @@ class TrainConfig:
     batch_size: int = 64
     lr: float = 1e-3
     weight_decay: float = 0.0
+    forecast_weight: float = 0.0
     #: 从 `split = 'train'` 里按 `user_id` 的确定性哈希切出来的验证集占比
     #: （01 §8 规则 2 允许；用 `panel_io.hashing` 的 `val_split` 盐，不与阶梯共用）。
     val_fraction: float = 0.25
@@ -242,6 +244,12 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
             "model.input_layer 只认 'columns'（两条轴）和 'projection'（段 1 的一次投影对照），"
             f" 得到 {model.input_layer!r}"
         )
+    if type(model.window_encoder) is not bool or (model.window_encoder and model.activity != "qualified"):
+        raise ConfigError("01 §3：四周编码器只适用于有效观看历史分支")
+    if type(train.forecast_weight) not in (int, float) or not 0 <= train.forecast_weight <= 1:
+        raise ConfigError("03 §1：历史预测权重应在 0 到 1 之间")
+    if train.forecast_weight and not model.window_encoder:
+        raise ConfigError("03 §1：历史预测需要四周编码器")
     if model.n_bins < 0:
         raise ConfigError("n_bins 不能是负数（0 是「每列一个标量投影」的对照）")
     if model.column_chunks < 1:
