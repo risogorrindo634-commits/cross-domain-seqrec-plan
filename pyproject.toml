@@ -26,9 +26,13 @@ dev = ["pytest"]
 panel-io = "panel_io.cli:main"
 panel-eval = "evaluator.cli:main"
 panel-doctor = "tools.doctor:main"
+panel-selftest = "tools.selftest:main"
+panel-train = "train:main"
+panel-predict = "predict:main"
 
 [tool.setuptools]
-packages = ["panel_io", "evaluator", "tools"]
+packages = ["panel_io", "evaluator", "ledger", "model", "tools"]
+py-modules = ["train", "predict"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

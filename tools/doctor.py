@@ -36,6 +36,7 @@ from typing import Iterator, Literal
 from tools.env_policy import (
     ALLOWED_IMPORTS,
     BUSINESS_PACKAGES,
+    ENTRY_MODULES,
     DEPENDENCIES,
     OWN_PACKAGES,
     READONLY_DIRS,
@@ -73,6 +74,16 @@ def _python_files(root: Path, packages: tuple[str, ...]) -> Iterator[Path]:
         d = root / pkg
         if d.is_dir():
             yield from sorted(d.rglob("*.py"))
+
+
+def _business_files(root: Path, *, include_tools: bool = False) -> Iterator[Path]:
+    """要扫的业务代码：各个包，加上仓库根上的两个入口（03 §1）。"""
+    packages = BUSINESS_PACKAGES + (("tools",) if include_tools else ())
+    yield from _python_files(root, packages)
+    for name in ENTRY_MODULES:
+        path = root / name
+        if path.is_file():
+            yield path
 
 
 def _docstring_nodes(tree: ast.AST) -> set[int]:
@@ -158,7 +169,7 @@ def check_dependencies() -> Check:
 def check_imports(root: Path) -> Check:
     """本仓代码不得 import 白名单外的第三方包（03 §2、§5）。"""
     bad: list[str] = []
-    for path in _python_files(root, BUSINESS_PACKAGES + ("tools",)):
+    for path in _business_files(root, include_tools=True):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for name in sorted(_toplevel_imports(tree)):
             if name in ALLOWED_IMPORTS or name in OWN_PACKAGES or _is_stdlib(name):
@@ -178,7 +189,7 @@ def check_no_writes_to_readonly(root: Path) -> Check:
     `tools/` 不在扫描范围内：策略本身就要写出这些目录的名字，扫它只会得到假阳性。
     """
     hits: list[str] = []
-    for path in _python_files(root, BUSINESS_PACKAGES):
+    for path in _business_files(root):
         src = path.read_text(encoding="utf-8")
         tree = ast.parse(src, filename=str(path))
         skip = _docstring_nodes(tree)
@@ -253,7 +264,7 @@ def check_writable_allowlist(root: Path) -> Check:
 def check_no_hardcoded_paths(root: Path) -> Check:
     """03 §1：不写死任何盘符或目录，不从环境变量读数据路径。"""
     hits: list[str] = []
-    for path in _python_files(root, BUSINESS_PACKAGES):
+    for path in _business_files(root):
         src = path.read_text(encoding="utf-8")
         tree = ast.parse(src, filename=str(path))
         skip = _docstring_nodes(tree)

@@ -35,6 +35,38 @@ def test_clean_panel_is_reproducible() -> None:
     assert a.meta_json == b.meta_json
 
 
+def test_a_panel_with_label_signal_is_still_legal() -> None:
+    """`label_signal` 只改标签取值，面板必须照样合法（M3 的 selftest 用它）。
+
+    信号本身也要验到：按 `c_000` 的用户均值排序，AUC 应当明显高于 0.5。不然 selftest
+    的"特征接到了预测头上"那一条会以一个和接线无关的理由通过或失败。
+    """
+    from evaluator.metrics import weighted_auc
+
+    panel = make_panel(SynthConfig(n_users=200, positive_rate=0.3, label_signal=0.85, seed=11))
+    assert validate_source(panel.meta(), panel.source()) == []
+
+    present = panel.features[panel.features["present"] == 1]
+    means = present.groupby(present["user_id"].astype(str))["c_000"].mean()
+    labels = panel.labels.set_index(panel.labels["user_id"].astype(str))["churn"]
+    joined = pd.DataFrame({"score": means, "y": labels}).dropna()
+    auc = weighted_auc(joined["y"].to_numpy(dtype="float64"), joined["score"].to_numpy(dtype="float64"))
+    assert auc > 0.8, f"信号没造进去，按特征均值排序的 AUC 只有 {auc:.3f}"
+
+
+def test_label_signal_defaults_to_no_signal() -> None:
+    """缺省 0.0：标签与特征独立。校验器的正例不该带信号，否则反例里多一处不同。"""
+    from evaluator.metrics import weighted_auc
+
+    panel = make_panel(SynthConfig(n_users=200, positive_rate=0.3, seed=11))
+    present = panel.features[panel.features["present"] == 1]
+    means = present.groupby(present["user_id"].astype(str))["c_000"].mean()
+    labels = panel.labels.set_index(panel.labels["user_id"].astype(str))["churn"]
+    joined = pd.DataFrame({"score": means, "y": labels}).dropna()
+    auc = weighted_auc(joined["y"].to_numpy(dtype="float64"), joined["score"].to_numpy(dtype="float64"))
+    assert 0.35 < auc < 0.65, f"默认面板上标签应该和特征无关，得到 AUC {auc:.3f}"
+
+
 # --------------------------------------------------------------- 反例的改法
 
 

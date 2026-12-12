@@ -1,0 +1,270 @@
+"""训练与推理循环，以及报告里那几个数（契约 03 §1、§3）。
+
+三处和「随手写一个训练循环」不一样，都是契约或方案要求的：
+
+- **补位行和标签未知的样本不贡献梯度。** `pad_mask` 是为昇腾定形补出来的；标签为空表示
+  这个用户不在该任务人群内（01 §8 规则 3）。两者都按样本掩掉，不是按批次掩掉——方案
+  专门点了 `joint_loss` 的 `usable` 是最容易写错的一处。
+- **没有早停。** 固定训满 `epochs`、取最后的权重（审视（二））。所以这里没有「记住最好
+  的那个 epoch」这段代码：它会悄悄把内部口径的选模塞回来。
+- **同种子两次要在 1e-4 以内**（03 §3）。所以种子、读取顺序、dropout 都由种子决定，
+  读取顺序的指纹进报告。
+
+指标直接用 `evaluator.metrics`，不在这里再写一份 AUC。两边各写一份，迟早算出两个数，
+而 02 §8 的评测器对齐就是为了防这件事。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Iterator
+
+import numpy as np
+import torch
+from torch import nn
+
+from evaluator.metrics import weighted_ap, weighted_auc
+from model.batch import TensorBatch, to_tensors
+from model.config import TrainConfig
+from model.net import PanelNet
+from panel_io.meta import PanelMeta
+from panel_io.reader import PanelReader
+
+
+class TrainError(RuntimeError):
+    """训练跑不下去。"""
+
+
+def meta_fingerprint(meta: PanelMeta) -> str:
+    """面板的结构指纹：列定义、窗口长度、静态列。
+
+    进 `config.json`。一份权重是按某一组列、某个窗口长度训出来的，拿到列定义不同的面板上
+    装回去，形状对得上也不该用——这个指纹就是用来当场发现这件事的。
+    """
+    h = hashlib.sha256()
+    h.update(f"P={meta.n_periods}|unit={meta.period_unit}".encode())
+    for c in meta.columns:
+        h.update(f"\n{c.name}|{c.kind}|{c.transform}|{c.n_values}|{c.window}|{c.reveal_lag}|{c.group}".encode())
+    for s in meta.static:
+        h.update(f"\ns:{s.name}|{s.kind}|{s.n_values}".encode())
+    return h.hexdigest()
+
+
+def resolve_device(devices: int) -> torch.device:
+    """M3 只支持单进程。多卡（`torch.distributed`、HCCL 后端）是 M4 的事。"""
+    if devices != 1:
+        raise TrainError(
+            f"--devices {devices}：M3 的骨架只跑单卡。多卡用 torch.distributed（HCCL 后端，"
+            " 03 §2：不依赖 deepspeed），在 M4 随模型实装一起做"
+        )
+    npu = getattr(torch, "npu", None)
+    if npu is not None and callable(getattr(npu, "is_available", None)) and npu.is_available():
+        return torch.device("npu:0")
+    if torch.cuda.is_available():
+        # 03 §2：不用 CUDA 专属算子。能跑是因为写的都是通用算子，但内网是 NPU，
+        # 所以这里只在没有 NPU 时才用它，而且报告里记下来。
+        return torch.device("cuda:0")
+    return torch.device("cpu")
+
+
+def seed_everything(seed: int) -> None:
+    """种子。读取顺序、初始化、dropout 都由它决定（03 §3）。"""
+    torch.manual_seed(seed)
+    np.random.seed(seed % (2**32))
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def peak_memory(device: torch.device) -> dict[str, Any]:
+    """单卡显存峰值（03 §1 要求报告里有这一项）。
+
+    CPU 上没有这个数。**不编一个数字**：填 null 并写明设备，读报告的人一看就知道这一行
+    为什么是空的，而不是以为峰值真的是 0。03 §4.1 的上限本来也是待填。
+    """
+    npu = getattr(torch, "npu", None)
+    if device.type == "npu" and npu is not None:
+        return {"device": str(device), "peak_bytes": int(npu.max_memory_allocated(device))}
+    if device.type == "cuda":
+        return {"device": str(device), "peak_bytes": int(torch.cuda.max_memory_allocated(device))}
+    return {
+        "device": str(device),
+        "peak_bytes": None,
+        "note": "CPU 上没有单卡显存峰值这个数；03 §4.1 的上限要在昇腾卡上测（M4）",
+    }
+
+
+@dataclass
+class EpochMetrics:
+    """一个 epoch 的训练与验证指标（03 §1）。"""
+
+    epoch: int
+    train_loss: float
+    n_train: int
+    val_loss: float | None = None
+    val_auc: float | None = None
+    val_ap: float | None = None
+    n_val: int = 0
+    seconds: float = 0.0
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "epoch": self.epoch,
+            "train_loss": round(self.train_loss, 6),
+            "n_train": self.n_train,
+            "val_loss": None if self.val_loss is None else round(self.val_loss, 6),
+            "val_auc": None if self.val_auc is None else round(self.val_auc, 6),
+            "val_ap": None if self.val_ap is None else round(self.val_ap, 6),
+            "n_val": self.n_val,
+            "seconds": round(self.seconds, 3),
+        }
+
+
+@dataclass
+class Scores:
+    """一批打分的结果。`user_id` 和 `score` 一一对应，补位行已经剔掉。"""
+
+    user_id: list[str] = field(default_factory=list)
+    score: list[float] = field(default_factory=list)
+    label: list[float] = field(default_factory=list)
+
+    @property
+    def has_labels(self) -> bool:
+        return len(self.label) == len(self.score) and bool(self.label)
+
+
+def iter_tensor_batches(reader: PanelReader, device: torch.device) -> Iterator[TensorBatch]:
+    for batch in reader:
+        yield to_tensors(batch, device=device)
+
+
+def usable_mask(batch: TensorBatch) -> torch.Tensor:
+    """(B,) 0/1：这条样本该不该贡献梯度。
+
+    两件事一起掩：补位行（`pad_mask = 0`）和标签未知（01 §8 规则 3，不在该任务人群内）。
+    **按样本算，不按批次、不按任务算**——方案说这是联合训练里最容易写错的一处。M4 的
+    `joint_loss` 还要加一条：样本自己的锚点超出该任务的 `available_at` 时也不贡献。
+    """
+    if batch.label is None:
+        return torch.zeros_like(batch.pad_mask)
+    known = torch.isfinite(batch.label).float()
+    return batch.pad_mask * known
+
+
+def masked_bce(logit: torch.Tensor, batch: TensorBatch) -> tuple[torch.Tensor, float]:
+    """按 `usable` 掩码的 BCE。返回 (loss, 参与的样本数)。
+
+    一批里一个样本都用不上时返回 0 和 0：这一批不贡献梯度，但也不该让 loss 变成 nan。
+    """
+    mask = usable_mask(batch)
+    n = float(mask.sum().item())
+    if n <= 0:
+        return logit.sum() * 0.0, 0.0
+    label = torch.nan_to_num(batch.label, nan=0.0)  # type: ignore[arg-type]
+    per_sample = nn.functional.binary_cross_entropy_with_logits(logit, label, reduction="none")
+    return (per_sample * mask).sum() / n, n
+
+
+def fit_normalizer(model: PanelNet, readers: Iterable[PanelReader], device: torch.device) -> int:
+    """按位置拟合归一化统计量。返回读了多少批。
+
+    统计量算的是特征，所以这条路由 `UsageLedger.open_features(..., use='norm_stats')`
+    给出读取器——`cutoff` 因此一定是面板的 `feature_end`（01 §9）。
+    """
+    n_batches = 0
+
+    def batches() -> Iterator[TensorBatch]:
+        nonlocal n_batches
+        for reader in readers:
+            for batch in iter_tensor_batches(reader, device):
+                n_batches += 1
+                yield batch
+
+    model.norm.fit_from_batches(batches())
+    return n_batches
+
+
+@torch.no_grad()
+def score_reader(model: PanelNet, reader: PanelReader, device: torch.device) -> Scores:
+    """在一个读取器上打分。补位行剔掉，分数是 sigmoid 后的 [0, 1]（02 §1）。"""
+    model.eval()
+    out = Scores()
+    for batch in iter_tensor_batches(reader, device):
+        logit = model(batch)
+        prob = torch.sigmoid(logit).detach().cpu().numpy()
+        keep = batch.pad_mask.detach().cpu().numpy() > 0
+        labels = None
+        if batch.label is not None:
+            labels = batch.label.detach().cpu().numpy()
+        for i, use in enumerate(keep):
+            if not use:
+                continue
+            out.user_id.append(str(batch.user_id[i]))
+            out.score.append(float(prob[i]))
+            if labels is not None:
+                out.label.append(float(labels[i]))
+    return out
+
+
+@torch.no_grad()
+def evaluate(model: PanelNet, reader: PanelReader, device: torch.device) -> tuple[float | None, float | None, float | None, int]:
+    """验证集上的 (loss, auc, ap, 样本数)。只有一类标签时 auc / ap 给 None。"""
+    model.eval()
+    total, n_total = 0.0, 0.0
+    for batch in iter_tensor_batches(reader, device):
+        logit = model(batch)
+        loss, n = masked_bce(logit, batch)
+        total += float(loss.item()) * n
+        n_total += n
+    scores = score_reader(model, reader, device)
+    if not scores.has_labels or len(set(scores.label)) < 2:
+        return (total / n_total if n_total else None), None, None, int(n_total)
+    y = np.asarray(scores.label, dtype=np.float64)
+    s = np.asarray(scores.score, dtype=np.float64)
+    return (
+        total / n_total if n_total else None,
+        float(weighted_auc(y, s)),
+        float(weighted_ap(y, s)),
+        int(n_total),
+    )
+
+
+def train_epochs(
+    model: PanelNet,
+    *,
+    train_reader: PanelReader,
+    val_reader: PanelReader | None,
+    cfg: TrainConfig,
+    device: torch.device,
+) -> list[EpochMetrics]:
+    """训满 `cfg.epochs` 个 epoch，取最后的权重。
+
+    没有「挑最好的 epoch」这一步：验证集来自同一个锚点的 train 用户，按它挑 epoch 就是
+    内部口径的选模（审视（二）、04 §3.2）。
+    """
+    optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    history: list[EpochMetrics] = []
+    for epoch in range(1, cfg.epochs + 1):
+        started = time.perf_counter()
+        model.train()
+        total, n_total = 0.0, 0.0
+        for batch in iter_tensor_batches(train_reader, device):
+            optimizer.zero_grad(set_to_none=True)
+            loss, n = masked_bce(model(batch), batch)
+            if n > 0:
+                loss.backward()
+                optimizer.step()
+            total += float(loss.item()) * n
+            n_total += n
+        if n_total <= 0:
+            raise TrainError(
+                "训练集里没有一个可用样本：检查 --panel 的 labels 表里 split = 'train'"
+                " 的人群是不是空的，或者 val_fraction 是不是把人全切到验证集去了"
+            )
+        row = EpochMetrics(epoch=epoch, train_loss=total / n_total, n_train=int(n_total))
+        if val_reader is not None:
+            row.val_loss, row.val_auc, row.val_ap, row.n_val = evaluate(model, val_reader, device)
+        row.seconds = time.perf_counter() - started
+        history.append(row)
+    return history

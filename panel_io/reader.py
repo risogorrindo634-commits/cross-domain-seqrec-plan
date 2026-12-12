@@ -53,14 +53,21 @@ class PanelBatch(NamedTuple):
 
 @dataclass(frozen=True)
 class UserFilter:
-    """低资源阶梯的子采样。嵌套：1% ⊂ 10% ⊂ 100%（见 panel_io/hashing.py）。"""
+    """低资源阶梯的子采样。嵌套：1% ⊂ 10% ⊂ 100%（见 panel_io/hashing.py）。
+
+    `complement = True` 取补集，用来切验证集的另一半（01 §8 规则 2 允许在 `train` 里按
+    `user_id` 的确定性哈希再切一份验证集）。两个读取器——`fraction = f` 和同样的
+    `fraction = f` 加 `complement = True`——正好把人群分成不重不漏的两份。
+    """
 
     fraction: float = 1.0
     purpose: Purpose = "ladder"
     extra_salt: str = ""
+    complement: bool = False
 
     def keep(self, user_id: str) -> bool:
-        return keep_fraction(user_id, self.fraction, self.purpose, extra_salt=self.extra_salt)
+        inside = keep_fraction(user_id, self.fraction, self.purpose, extra_salt=self.extra_salt)
+        return (not inside) if self.complement else inside
 
 
 class PanelReader:
