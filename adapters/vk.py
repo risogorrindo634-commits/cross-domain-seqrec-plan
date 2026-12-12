@@ -34,8 +34,8 @@ FIELDS = (
 
 def cohort(ids, bucket=0):
     """整数混合后固定取八分之一，与训练、验证切分无关。"""
-    if bucket not in (0, 1):
-        raise ValueError("06 §3.2：仅登记首轮和独立复核两个样本")
+    if bucket not in (0, 1, 2):
+        raise ValueError("06 §3.2：只登记了首轮、融合复核和纯网络复核三个样本")
     x = ids.astype(np.uint64) + np.uint64(0x9E3779B97F4A7C15)
     x = (x ^ (x >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> 27)) * np.uint64(0x94D049BB133111EB)
@@ -143,13 +143,15 @@ def summarize(path, week, c):
     )
 
 
-def aggregate(events, items, out, workers, frozen=None):
+def aggregate(events, items, out, workers, frozen=None, neural=False):
+    if neural and frozen is None:
+        raise ValueError("01 §9：纯网络复核必须复用首轮时长簇")
     out.mkdir(parents=True, exist_ok=False)
     files = [events / ("train" if w < 25 else "validation") / f"week_{w:02}.parquet" for w in range(26)]
     if not all(p.is_file() for p in files):
         raise ValueError("01 §3：缺少训练或验证周")
     # 复核样本固定为另一桶，簇定义只从首轮读取，绝不在复核人群重新拟合。
-    bucket = int(frozen is not None)
+    bucket = 2 if neural else int(frozen is not None)
     if frozen is not None:
         info = json.loads(frozen.read_text())
         c = np.asarray(info["centers"], dtype=float)
@@ -188,4 +190,5 @@ if __name__ == "__main__":
         p.add_argument("--" + key, type=Path, required=True)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--frozen", type=Path, help="只在复核时传入首轮的时长簇文件")
+    p.add_argument("--neural", action="store_true", help="使用纯网络独立复核桶")
     aggregate(**vars(p.parse_args()))

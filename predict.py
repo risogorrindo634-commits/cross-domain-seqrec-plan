@@ -42,6 +42,7 @@ from model.config import (
 )
 from model.loop import TrainError, meta_fingerprint, resolve_device, score_reader, seed_everything
 from model.columns import ColumnPlan
+from model.activity import check_activity
 from model.net import ModelError, PanelNet, load_weights
 
 #: 02 §1：分数保留 6 位小数。
@@ -97,6 +98,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if config_payload.get("task") != args.task:
         raise PredictError("03 §1：请求任务与单头模型训练任务不一致")
+    check_activity(meta, args.task, cfg.activity)
     fingerprint = meta_fingerprint(meta)
     trained_on = config_payload.get("meta_fingerprint")
     if trained_on and trained_on != fingerprint:
