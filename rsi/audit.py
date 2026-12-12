@@ -4,17 +4,24 @@ import argparse
 from pathlib import Path
 import math
 
+from adapters.layout import LAYOUTS
 from rsi.run import ARMS, atomic, digest, read
 
 
 def summarize(roots):
     events = []
     sources = {}
+    questions = set()
     for root in roots:
         plan = read(root / "plan.json")
         trials = read(root / "trials.json")
         key = digest(plan)
-        if plan["question"] != "YAM-DROP-001" or plan["lineage"] != {"linear": None, "ple": "linear"}:
+        questions.add(plan["question"])
+        if (
+            len(questions) != 1
+            or plan["question"] != LAYOUTS[plan["scale"]].question
+            or plan["lineage"] != {"linear": None, "ple": "linear"}
+        ):
             raise ValueError("03 §4.2：问题或谱系不一致")
         if root.resolve() in sources:
             raise ValueError("03 §4.2：不能重复传入同一账本")
@@ -57,7 +64,7 @@ def summarize(roots):
             needs_locked_review=lineage["starts"] > 50,
         )
     return dict(
-        question="YAM-DROP-001",
+        question=questions.pop(),
         sources=list(sources.values()),
         arms=arms,
         total=cost(ARMS),

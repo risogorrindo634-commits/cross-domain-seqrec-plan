@@ -1,4 +1,4 @@
-"""按 A01 训练侧验证集定标，固定配方后用 A02 拟合并在 A03 清单上预测。"""
+"""首锚点训练侧定标、第二锚点拟合、第三锚点清单预测。"""
 
 import argparse
 from pathlib import Path
@@ -8,6 +8,7 @@ import time
 import numpy as np
 import pandas as pd
 
+from adapters.layout import LAYOUTS, VK, check_clusters
 from evaluator.metrics import weighted_auc
 from panel_io.hashing import keep_fraction
 from panel_io.tables import open_panel
@@ -17,12 +18,13 @@ TASK = "drop_50"
 
 
 def read_matrix(path, anchor):
-    """固定本轮 500M 的锚点与截止期，避免传错面板却按计划记账。"""
-    training = anchor != "A03"
+    """固定本轮 的锚点与截止期，避免传错面板却按计划记账。"""
+    layout = VK if anchor.startswith("B") else LAYOUTS["500m"]
+    training = anchor != layout.prefix + "03"
     meta, src = open_panel(path)
-    end = {"A01": 11, "A02": 19, "A03": 27}[anchor]
+    end = layout.anchors[anchor]
     if (
-        meta.dataset != "yambda_500m"
+        meta.dataset != layout.dataset
         or meta.anchor != anchor
         or meta.n_periods != 12
         or meta.feature_end != end
@@ -57,7 +59,7 @@ def read_matrix(path, anchor):
         found[rows[take]] = True
     if not found.all():
         raise ValueError("01 §10：清单有缺人")
-    # 简单对照只看有效收听量。第三列是按周有效收听数，第一通道是 present。
+    # 简单对照只看有效次数。第三列是按周有效次数，第一通道是 present。
     q = np.expm1(x[:, :, 3])
     h = q[:, -4:].sum(1)
     simple = np.column_stack([h, q[:, -1], (h + 1) / (q[:, -8:-4].sum(1) + 1), (q == 0).sum(1)])
@@ -90,11 +92,15 @@ def fit(x, y, seed, leaves, rounds):
     return lgb.train(params, lgb.Dataset(x, label=y), num_boost_round=rounds)
 
 
-def run(train, inference, out):
+def run(train, inference, out, scale="500m"):
     import lightgbm as lgb
 
+    layout = LAYOUTS[scale]
+    first, second, third = layout.anchors
+    if layout == VK:
+        check_clusters([train / first, train / second, inference])
     out.mkdir(parents=True, exist_ok=False)
-    u, simple, x, y = read_matrix(train / "A01", "A01")
+    u, simple, x, y = read_matrix(train / first, first)
     val = val_mask(u)
     trials = []
     for leaves in (7, 31):
@@ -115,9 +121,9 @@ def run(train, inference, out):
     (out / "tuning.json").write_text(json.dumps(trials, indent=2))
     if best["auc"] >= 0.92:
         raise RuntimeError("04 §1.3：任务可能饱和，暂停比较")
-    u, simple, x, y = read_matrix(train / "A02", "A02")
+    u, simple, x, y = read_matrix(train / second, second)
     fit_mask = ~val_mask(u)
-    ids, zsimple, z, _ = read_matrix(inference, "A03")
+    ids, zsimple, z, _ = read_matrix(inference, third)
     for name, features, target, leaves, rounds in [
         ("activity", simple, zsimple, 4, 40),
         ("gbdt", x, z, best["leaves"], best["rounds"]),
@@ -134,13 +140,13 @@ def run(train, inference, out):
             )
             uses = [
                 dict(
-                    panel="yambda_500m/" + a,
+                    panel=layout.dataset + "/" + a,
                     use="finetune",
                     reads="labels:" + TASK,
                     split="train",
-                    cutoff=e,
+                    cutoff=layout.anchors[a] + 4,
                 )
-                for a, e in [("A02", 23)] + ([("A01", 15)] if name == "gbdt" else [])
+                for a in [second] + ([first] if name == "gbdt" else [])
             ]
             report = dict(
                 task=TASK,
@@ -163,4 +169,5 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     for k in ("train", "inference", "out"):
         p.add_argument("--" + k, type=Path, required=True)
+    p.add_argument("--scale", choices=["500m", "vk"], default="500m")
     run(**vars(p.parse_args()))

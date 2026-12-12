@@ -1,0 +1,144 @@
+"""VK 的周界、观看时长、金丝雀、时间截止与跨锚点簇验收。"""
+
+import json
+
+import pytest
+import numpy as np
+import pandas as pd
+
+pa = pytest.importorskip("pyarrow")
+import pyarrow.parquet as pq
+from adapters.vk import aggregate, cohort, FLAGS, durations, centers, summarize
+from adapters.panels import build, mask_monthly
+from adapters.layout import VK, check_clusters
+from panel_io.validate import validate_panel
+from gbdt.yambda import read_matrix
+from rsi.check import guard
+
+
+def test_uint8_and_boundary(tmp_path):
+    file = tmp_path / "part.parquet"
+    pq.write_table(
+        pa.table(
+            dict(
+                uid=[1, 1, 1, 1],
+                duration=np.array([180, 180, 180, 180], "uint8"),
+                seconds=np.array([89, 90, 128, 255], "uint8"),
+                **{k: [False] * 4 for k in FLAGS},
+            )
+        ),
+        file,
+    )
+    row = summarize(file, 11, np.array([8, 25, 60, 150])).iloc[0]
+    assert row.qualified == 3 and row.last_cluster == 1
+    assert row.completion == pytest.approx((89 + 90 + 128 + 180) / 720)
+
+
+def test_future_clusters_and_bad_metadata(tmp_path):
+    bad = tmp_path / "bad.parquet"
+    for ds in ([0, 2], [1, 2]):
+        pq.write_table(pa.table(dict(item_id=[1, 1], duration=ds)), bad)
+        with pytest.raises(ValueError):
+            durations(bad)
+    with pytest.raises(ValueError, match="拟合"):
+        centers({i: np.ones(256) for i in range(13)})
+    with pytest.raises(ValueError, match="缺少"):
+        aggregate(tmp_path, bad, tmp_path / "new", 1)
+
+
+def test_future_month_cannot_change_features():
+    a = np.ones((2, 26, 18))
+    b = a.copy()
+    b[:, 22:24, 0] = 99999
+    assert np.array_equal(mask_monthly(a, 21), mask_monthly(b, 21))
+    assert mask_monthly(a, 21).shape == (2, 12, 18)
+
+
+@pytest.fixture(scope="module")
+def vk_panel(tmp_path_factory):
+    root = tmp_path_factory.mktemp("vk")
+    raw = root / "input"
+    items = root / "items.parquet"
+    pq.write_table(
+        pa.table(dict(item_id=[0, 1, 2, 3], duration=np.array([8, 25, 60, 150], "uint8"))), items
+    )
+    ids = np.arange(1600, dtype="uint32")
+    ids = ids[cohort(ids)][:120]
+    for week in range(26):
+        dest = raw / ("train" if week < 25 else "validation")
+        dest.mkdir(exist_ok=True, parents=True)
+        # 将三组不同用户分别在锚点后暂停观看。
+        users = np.repeat(
+            [
+                u
+                for i, u in enumerate(ids)
+                if not any(i % 4 == j and e < week <= e + 4 for j, e in enumerate(VK.ends))
+            ],
+            8,
+        )
+        n = len(users)
+        pq.write_table(
+            pa.table(
+                dict(
+                    user_id=users,
+                    item_id=np.arange(n) % 4,
+                    timespent=np.full(n, 150, dtype="uint8"),
+                    **{k: np.zeros(n, bool) for k in FLAGS},
+                )
+            ),
+            dest / f"week_{week:02}.parquet",
+        )
+    out = root / "weeks"
+    aggregate(raw, items, out, 2)
+    build(out / "weekly.parquet", root / "panels", "vk", out / "clusters.json")
+    return root / "panels"
+
+
+def test_shapes_and_frozen_clusters(vk_panel):
+    paths = [vk_panel / "train/B01", vk_panel / "train/B02", vk_panel / "inference/B03"]
+    check_clusters(paths)
+    assert not (paths[-1] / "labels.parquet").exists()
+    for path, anchor in zip(paths, VK.anchors):
+        ids, _, x, y = read_matrix(path, anchor)
+        assert x.shape == (len(ids), 12 * 73 + 4)
+        assert (y is None) == (anchor == "B03")
+    with pytest.raises(ValueError):
+        read_matrix(paths[1], "A02")
+
+
+def test_canary_and_cluster_drift(vk_panel, tmp_path):
+    import shutil
+
+    path = tmp_path / "B03"
+    shutil.copytree(vk_panel / "full/B03", path)
+    assert not validate_panel(path)
+    file = path / "meta.json"
+    meta = json.loads(file.read_text())
+    meta["fitted"][0]["sha256"] = "0" * 64
+    file.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="改变"):
+        check_clusters([vk_panel / "train/B02", path])
+    part = next((path / "features").glob("*.parquet"))
+    frame = pd.read_parquet(part)
+    frame["c_072"] = np.float32(999)
+    frame.to_parquet(part, index=False)
+    assert any(v.rule_id == "backfilled_declared" for v in validate_panel(path))
+
+
+def test_guard_uses_vk_cutoffs():
+    panel = VK.panel(2)
+    r = dict(
+        seed=17,
+        panels=[panel],
+        task="drop_50",
+        data_usage=[
+            dict(panel=panel, use="norm_stats", reads="features", cutoff=16),
+            dict(panel=panel, use="finetune", reads="labels:drop_50", split="train", cutoff=20),
+        ],
+    )
+    guard(r, 17, "vk")
+    with pytest.raises(ValueError):
+        guard(r, 17, "500m")
+    r["data_usage"][1]["cutoff"] = 23
+    with pytest.raises(ValueError):
+        guard(r, 17, "vk")

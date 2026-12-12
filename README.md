@@ -20,7 +20,7 @@
 
 ## 代码
 
-单任务训练、昇腾单卡检查和 Yambda 单域试验入口已经接通。运行条件和隔离方式见 [Yambda 单域试验](./YAMBDA.md)。
+单任务训练、昇腾单卡检查和两个单域试验入口已经接通。运行条件和隔离方式见 [Yambda 单域试验](./YAMBDA.md)及 [VK 单域试验](./VK.md)。
 
 接手改代码前先看 [AGENTS.md](./AGENTS.md)：三条红线、不变量清单（每条配一个反例测试）、起环境的两个坑、四条必跑的命令，以及现在几处说不通的留白。
 
@@ -31,7 +31,7 @@
 | [`panel_io/`](./panel_io/) | M1 | meta 解析、面板读写、01 §10 的全部校验项、合成面板生成器、三套互不相同的哈希 |
 | [`evaluator/`](./evaluator/) | M2 | AUC/AP/阈值/Top-k lift、配对 bootstrap、判定三前提、σ₀ 与 T、五种结局 |
 | [`ledger/`](./ledger/) | M3 | `UsageLedger`：所有面板读取都经过它，`data_usage`（03 §1）因此填不错 |
-| [`adapters/`](./adapters/) | M5 部分 | Yambda 周表、单任务面板、训练与推理视图 |
+| [`adapters/`](./adapters/) | M5、M7 | Yambda 与 VK 周表、单任务面板、训练与推理视图 |
 | [`gbdt/`](./gbdt/) | 对照 | 活跃量、树模型及平均秩融合 |
 | [`rsi/`](./rsi/) | M9 部分 | L0 固定配方、执行记账、评测核对、回执与成本汇总 |
 | [`model/`](./model/) | M4 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |

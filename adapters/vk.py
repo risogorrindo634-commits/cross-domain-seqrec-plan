@@ -1,0 +1,171 @@
+"""VK 周文件先按用户固定抽样，再对第 0–11 周的训练用户拟合视频时长簇。"""
+
+import argparse
+import json
+from functools import lru_cache
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from adapters.panels import split_of
+from panel_io.hashing import keep_fraction
+
+FLAGS = ("like", "dislike", "share", "bookmark", "click_on_author", "open_comments")
+FIELDS = (
+    "events",
+    "long",
+    "qualified",
+    *FLAGS,
+    "seconds",
+    "mean_time",
+    "completion",
+    "std_completion",
+    "duration",
+    "short_cluster",
+    "medium_cluster",
+    "long_cluster",
+    "last_cluster",
+)
+
+
+def cohort(ids):
+    """整数混合后固定取八分之一，与训练、验证切分无关。"""
+    x = ids.astype(np.uint64) + np.uint64(0x9E3779B97F4A7C15)
+    x = (x ^ (x >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
+    x = (x ^ (x >> 27)) * np.uint64(0x94D049BB133111EB)
+    return ((x ^ (x >> 31)) & 7) == 0
+
+
+def durations(items):
+    table = pq.read_table(items, columns=["item_id", "duration"])
+    keys, d = [a.to_numpy() for a in table.columns]
+    if any(a.null_count for a in table.columns) or (d <= 0).any() or len(np.unique(keys)) != len(keys):
+        raise ValueError("01 §6：物品编号重复、时长缺失或非正")
+    lut = np.zeros(int(keys.max()) + 1, dtype=np.uint8)
+    lut[keys] = d
+    return lut
+
+
+def sample(file, week, lut, out):
+    path = out / f"part-{week:02}.parquet"
+    cols = ["user_id", "item_id", "timespent", *FLAGS]
+    writer = None
+    hist = np.zeros(256, dtype=np.int64)
+    try:
+        for b in pq.ParquetFile(file).iter_batches(batch_size=1048576, columns=cols, use_threads=False):
+            if any(c.null_count for c in b.columns):
+                raise ValueError("01 §6：交互字段缺失")
+            mask = cohort(b.column(0).to_numpy())
+            u, i, t, *flags = [c.to_numpy(zero_copy_only=False)[mask] for c in b.columns]
+            if (i >= len(lut)).any() or (lut[i] == 0).any():
+                raise ValueError("01 §6：物品未匹配有效时长")
+            d = lut[i]
+            if week <= 11:
+                # 仅使用训练侧用户，验证及未来事件不能影响簇边界。
+                keys, inv = np.unique(u, return_inverse=True)
+                fit = np.array([fit_user(int(k)) for k in keys], dtype=bool)
+                hist += np.bincount(d[fit[inv]], minlength=256)
+            data = pa.table(dict(uid=u, duration=d, seconds=t, **dict(zip(FLAGS, flags, strict=True))))
+            if writer is None:
+                writer = pq.ParquetWriter(path, data.schema, use_dictionary=False)
+            writer.write_table(data)
+    finally:
+        if writer is not None:
+            writer.close()
+    if not path.exists() or not pq.ParquetFile(path).metadata.num_rows:
+        raise ValueError("01 §3：周文件为空")
+    print("完成抽样", week, flush=True)
+    return hist
+
+
+# 同一用户在多个批次反复出现，哈希资格只依赖编号。
+@lru_cache(maxsize=180000)
+def fit_user(uid):
+    user = f"u{uid:010}"
+    return split_of(user, "vk") == "train" and not keep_fraction(user, 0.25, "val_split")
+
+
+def centers(histograms):
+    """按曝光频次加权的一维四簇聚类，簇编号按时长递增。"""
+    if set(histograms) != set(range(12)):
+        raise ValueError("01 §9：时长簇只能拟合第 0 至 11 周")
+    w = sum(histograms.values())
+    x = np.arange(len(w))
+    c = np.array([8.0, 25.0, 60.0, 150.0])
+    for _ in range(100):
+        labels = np.argmin(abs(x[:, None] - c), axis=1)
+        mass = np.bincount(labels, weights=w, minlength=4)
+        if not mass.all():
+            raise ValueError("01 §9：时长聚类存在空簇")
+        new = np.bincount(labels, weights=w * x, minlength=4) / mass
+        if np.allclose(new, c):
+            return new
+        c = new
+    raise ValueError("01 §9：时长聚类未收敛")
+
+
+def summarize(path, week, c):
+    data = pq.read_table(path, use_threads=False)
+    keys, inv = np.unique(data["uid"].to_numpy(), return_inverse=True)
+    d = data["duration"].to_numpy().astype(np.int32)
+    # uint8 观看秒数乘二之前必须扩位，重复观看时完成率封顶为一。
+    t = data["seconds"].to_numpy().astype(np.int32)
+    r = np.minimum(t / d, 1.0)
+
+    def total(x):
+        return np.bincount(inv, weights=x)
+
+    n = np.bincount(inv)
+    avg = total(r) / n
+    clusters = np.searchsorted((c[:-1] + c[1:]) / 2, d)
+    values = [
+        n,
+        total(t > 10),
+        total(t * 2 >= d),
+        *(total(data[k].to_numpy()) for k in FLAGS),
+        total(t),
+        total(t) / n,
+        avg,
+        np.sqrt(np.maximum(0, total(r * r) / n - avg * avg)),
+        total(d) / n,
+        *(total(clusters == k) / n for k in range(4)),
+    ]
+    return pd.DataFrame(
+        dict(
+            uid=keys, week=week, **{k: v.astype(np.float32) for k, v in zip(FIELDS, values, strict=True)}
+        )
+    )
+
+
+def aggregate(events, items, out, workers):
+    out.mkdir(parents=True, exist_ok=False)
+    files = [events / ("train" if w < 25 else "validation") / f"week_{w:02}.parquet" for w in range(26)]
+    if not all(p.is_file() for p in files):
+        raise ValueError("01 §3：缺少训练或验证周")
+    lut = durations(items)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        hist = list(pool.map(lambda w: sample(files[w], w, lut, out), range(26)))
+        c = centers(dict(enumerate(hist[:12])))
+        frames = list(pool.map(lambda w: summarize(out / f"part-{w:02}.parquet", w, c), range(26)))
+    weekly = pd.concat(frames, ignore_index=True).sort_values(["uid", "week"])
+    weekly.to_parquet(out / "weekly.parquet", index=False)
+    info = dict(
+        centers=c.tolist(),
+        max_period=11,
+        users=int(weekly.uid.nunique()),
+        events=int(weekly.events.astype("int64").sum()),
+    )
+    (out / "clusters.json").write_text(json.dumps(info, indent=2))
+    print(info, flush=True)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    for key in ("events", "items", "out"):
+        p.add_argument("--" + key, type=Path, required=True)
+    p.add_argument("--workers", type=int, default=4)
+    aggregate(**vars(p.parse_args()))

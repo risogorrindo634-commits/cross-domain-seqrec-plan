@@ -2,6 +2,9 @@
 
 import argparse
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+import threading
+import shutil
 import fcntl
 import hashlib
 import json
@@ -9,6 +12,8 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+
+from adapters.layout import LAYOUTS, VK, check_clusters
 
 TASK = "drop_50"
 ARTIFACTS = (
@@ -19,7 +24,7 @@ ARTIFACTS = (
     "config.json",
     "model.safetensors",
 )
-SEEDS = {"50m": [17], "500m": [17, 29, 43]}
+SEEDS = {"50m": [17], "500m": [17, 29, 43], "vk": [17, 29, 43]}
 ARMS = {"linear": 0, "ple": 8}
 
 
@@ -117,13 +122,16 @@ def exclusive(root):
 def execute(args):
     root = args.out
     seeds = SEEDS[args.scale]
-    train_id, pred_id = [f"yambda_{args.scale}/{a}" for a in ("A02", "A03")]
+    layout = LAYOUTS[args.scale]
+    train_id, pred_id = layout.panel(2), layout.panel(3)
     for path, name, role in [(args.train, train_id, "train"), (args.predict, pred_id, "inference")]:
         receipt = read(path / "receipt.json")
         if receipt["validated"] != name or receipt["role"] != role:
             raise ValueError("01 §9：数据源、锚点或角色不符")
+    if layout == VK:
+        check_clusters([args.train, args.predict])
     plan = dict(
-        question="YAM-DROP-001",
+        question=layout.question,
         task=TASK,
         scale=args.scale,
         expect="更高",
@@ -142,6 +150,10 @@ def execute(args):
     freeze(root, plan)
     ledger = root / "trials.json"
     events = read(ledger) if ledger.exists() else []
+    slots = getattr(args, "slots", 1)
+    if slots < 1 or slots > len(seeds) * 2 or (slots > 1 and not shutil.which("env")):
+        raise ValueError("03 §2：并发卡数不合法或没有进程环境设置工具")
+    pending = []
     for seed in seeds:
         for arm, recipe in plan["recipes"].items():
             action = digest([plan, arm, seed])
@@ -152,83 +164,120 @@ def execute(args):
                     raise RuntimeError("06 §3：同一配置与种子重复记账")
                 verify_trial(old[0], plan, arm, seed, dest)
                 continue
-            if args.pilot and events:
-                return
-            remaining = reserve(events, args.budget, plan["max_runs"])
-            dest.mkdir(parents=True, exist_ok=False)
-            config = dest / "recipe.json"
-            atomic(config, recipe)
-            commands = [
-                [
-                    "train",
-                    "--panel",
-                    str(args.train),
-                    "--task",
-                    TASK,
-                    "--seed",
-                    str(seed),
-                    "--recipe",
-                    str(config),
-                    "--out",
-                    str(dest),
-                ],
-                [
-                    "predict",
-                    "--panel",
-                    str(args.predict),
-                    "--task",
-                    TASK,
-                    "--model",
-                    str(dest),
-                    "--out",
-                    str(dest),
-                ],
-            ]
-            event = dict(
-                id=action,
-                arm=arm,
-                seed=seed,
-                plan_sha=digest(plan),
-                state="running",
-                started=time.time(),
-                commands=commands,
-                disclosures=[],
-            )
-            events.append(event)
-            atomic(ledger, events)
-            start = time.monotonic()
-            print("启动", arm, seed, flush=True)
-            try:
-                for command in commands:
-                    with (dest / (command[0] + ".log")).open("w") as log:
-                        subprocess.run(
-                            [sys.executable, "-u", "-m", *command],
-                            stdout=log,
-                            stderr=subprocess.STDOUT,
-                            check=True,
-                            timeout=remaining - (time.monotonic() - start),
-                        )
-                    if command[0] == "train" and read(dest / "train_report.json")["device"] != "npu:0":
-                        raise RuntimeError("03 §2：未使用指定的昇腾设备")
-                event["files"] = {k: file_hash(dest / k) for k in ARTIFACTS}
-                event["state"] = "done"
-            except BaseException as exc:
-                event.update(state="failed", error=str(exc))
-                raise
-            finally:
-                elapsed = time.monotonic() - start
-                event.update(seconds=elapsed, card_hours=elapsed / 3600)
+            if args.pilot and (events or pending):
+                continue
+            pending.append((arm, seed))
+    # 外层持有整轮文件锁，内部只串行化账本更新。分批启动并为未执行作业预留卡秒。
+    mutex = threading.Lock()
+
+    def launch(event):
+        arm, seed = event["arm"], event["seed"]
+        dest = root / arm / f"seed_{seed}"
+        commands = event["commands"]
+        prefix = [] if event["slot"] is None else ["env", f"ASCEND_RT_VISIBLE_DEVICES={event['slot']}"]
+        remaining = event["reserved_seconds"]
+        start = time.monotonic()
+        print("启动", arm, seed, flush=True)
+        try:
+            for command in commands:
+                with (dest / (command[0] + ".log")).open("w") as log:
+                    subprocess.run(
+                        [*prefix, sys.executable, "-u", "-m", *command],
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        check=True,
+                        timeout=remaining - (time.monotonic() - start),
+                    )
+                if command[0] == "train" and read(dest / "train_report.json")["device"] != "npu:0":
+                    raise RuntimeError("03 §2：未使用指定的昇腾设备")
+            files = {k: file_hash(dest / k) for k in ARTIFACTS}
+            update = dict(state="done", files=files)
+        except BaseException as exc:
+            update = dict(state="failed", error=str(exc))
+            raise
+        finally:
+            elapsed = time.monotonic() - start
+            with mutex:
+                event.update(**update, seconds=elapsed, card_hours=elapsed / 3600)
                 atomic(ledger, events)
-                print(arm, seed, event["state"], round(elapsed, 2), flush=True)
+            print(arm, seed, event["state"], round(elapsed, 2), flush=True)
+
+    with ThreadPoolExecutor(max_workers=slots) as pool:
+        for offset in range(0, len(pending), slots):
+            batch = pending[offset : offset + slots]
+            remaining = reserve(events, args.budget, plan["max_runs"])
+            if len(events) + len(pending) - offset > plan["max_runs"]:
+                raise RuntimeError("03 §4.2：待启动次数超过预算")
+            allowance = remaining / (len(pending) - offset) if slots > 1 else remaining
+            batch_events = []
+            for slot, (arm, seed) in enumerate(batch):
+                event = prepare_event(args, plan, arm, seed)
+                event.update(
+                    slot=slot if slots > 1 else None,
+                    reserved_seconds=allowance,
+                    runner_sha256=file_hash(Path(__file__)),
+                )
+                batch_events.append(event)
+            events.extend(batch_events)
+            atomic(ledger, events)
+            # 此批每个进程只见一张逻辑卡。任一任务失败时结算同批其他任务，不再发下一批。
+            list(pool.map(launch, batch_events))
+
+
+def prepare_event(args, plan, arm, seed):
+    dest = args.out / arm / f"seed_{seed}"
+    recipe = plan["recipes"][arm]
+    action = digest([plan, arm, seed])
+    dest.mkdir(parents=True, exist_ok=False)
+    config = dest / "recipe.json"
+    atomic(config, recipe)
+    commands = [
+        [
+            "train",
+            "--panel",
+            str(args.train),
+            "--task",
+            TASK,
+            "--seed",
+            str(seed),
+            "--recipe",
+            str(config),
+            "--out",
+            str(dest),
+        ],
+        [
+            "predict",
+            "--panel",
+            str(args.predict),
+            "--task",
+            TASK,
+            "--model",
+            str(dest),
+            "--out",
+            str(dest),
+        ],
+    ]
+    event = dict(
+        id=action,
+        arm=arm,
+        seed=seed,
+        plan_sha=digest(plan),
+        state="running",
+        started=time.time(),
+        commands=commands,
+        disclosures=[],
+    )
+    return event
 
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     for key in ("train", "predict", "out"):
         p.add_argument("--" + key, type=Path, required=True)
-    p.add_argument("--scale", choices=["50m", "500m"], required=True)
+    p.add_argument("--scale", choices=tuple(SEEDS), required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--image", required=True)
     p.add_argument("--budget", type=int, required=True)
     p.add_argument("--pilot", action="store_true")
+    p.add_argument("--slots", type=int, default=1, help="并发独立单卡作业数，按可见卡从零编号")
     train_pair(p.parse_args())
