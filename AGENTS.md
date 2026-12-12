@@ -69,14 +69,26 @@ python3 -m pip install numpy pandas pyarrow torch safetensors pytest
 
 ```bash
 python3 -m tools.doctor      # 环境自检；--strict 让警告也算失败
-python3 -m pytest tests/     # 当前 251 条
+python3 -m pytest tests/     # 当前 299 条
 python3 -m tools.selftest    # M3 自检：合成数据上跑通 train / predict，八项
 python3 -m evaluator.cli samples   # 复现 02 §8 的判定样例表
 ```
 
-`selftest` 默认用 `recipes/m3_smoke.json`，不是代码里的默认超参。因为默认的 6 轮 / lr 1e-3 /
-batch 64 在 240 个用户的小面板上只有十几步梯度，学不出东西，自检会假失败。理由写在
-`tools/selftest.py` 的 `DEFAULT_RECIPE` 注释里。
+还有第五条，**只在昇腾机器上**跑，因为它查的三件事在没有卡的机器上都验不了：
+
+```bash
+python3 -m tools.ascend_check --limit-gb <这张卡的显存>   # M4 的三条验收
+```
+
+它造一张 700 列的合成宽面板，跑单卡冒烟、同种子两次 1e-4（03 §3）、分块后的显存峰值，
+外加风险 2 要的那个不分块对照。在 CPU 上也跑得动（CI 里就是），但显存那两条会标成
+「只报数、不判定」而不是通过——03 §4.1 的单卡显存上限还空着，编一个数字去判等于把验收
+做成假的。
+
+`selftest` 默认用 `recipes/smoke.json`，不是代码里的默认超参。因为默认的 6 轮 / lr 1e-3 /
+batch 64 在小面板上只有十几步梯度，学不出东西，自检会假失败。理由写在
+`tools/selftest.py` 的 `DEFAULT_RECIPE` 注释里，M4 改了学习率、轮数和自检面板的用户数，
+理由也在那里。
 
 ## 六、写代码的约定
 

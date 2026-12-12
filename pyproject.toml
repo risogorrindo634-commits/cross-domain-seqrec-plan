@@ -27,6 +27,7 @@ panel-io = "panel_io.cli:main"
 panel-eval = "evaluator.cli:main"
 panel-doctor = "tools.doctor:main"
 panel-selftest = "tools.selftest:main"
+ascend-check = "tools.ascend_check:main"
 panel-train = "train:main"
 panel-predict = "predict:main"
 

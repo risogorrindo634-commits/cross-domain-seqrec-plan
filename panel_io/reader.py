@@ -28,6 +28,22 @@ from panel_io.meta import PanelMeta
 from panel_io.tables import PanelSource, ParquetSource
 
 
+def chunk_slices(n: int, chunks: int) -> list[slice]:
+    """把长度 `n` 的一根轴切成 `chunks` 段，尽量均分。空轴返回一段空切片。
+
+    这是**全仓唯一一份**列轴切法（方案第 216 行：`PanelReader` 和
+    `ColumnTemporalEncoder` 都要接 `column_chunks`）。模型层按自己的轴调它，但调的是同
+    一个函数——两层各写一遍，迟早切出两种，于是分块与不分块的消融结果不可比。
+    """
+    if chunks <= 0:
+        raise ValueError("chunks 必须是正数")
+    if chunks <= 1 or n <= 0:
+        return [slice(0, max(n, 0))]
+    edges = np.linspace(0, n, chunks + 1).round().astype(int)
+    out = [slice(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:]) if b > a]
+    return out or [slice(0, n)]
+
+
 class PanelBatch(NamedTuple):
     """一批用户。B 是批大小，P 是窗口长度，C* 是各类列数。"""
 
@@ -239,13 +255,10 @@ class PanelReader:
         """数值列轴的分块。模型层（M4）按这个切，读取器只负责给出唯一一份定义。
 
         700 列宽表上 `(B, P, C, d_col)` 的中间量按方案估约 2.4 GB，所以分块是必须的；
-        两层各算一遍迟早会算出两种切法，于是消融结果不可比。
+        两层各算一遍迟早会算出两种切法，于是消融结果不可比。切法本身在 `chunk_slices`
+        里，模型层（`model/encoder.py`）调的是同一个函数。
         """
-        n = len(self._numeric)
-        if self.column_chunks <= 1 or n == 0:
-            return [slice(0, n)]
-        edges = np.linspace(0, n, self.column_chunks + 1).round().astype(int)
-        return [slice(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:]) if b > a]
+        return chunk_slices(len(self._numeric), self.column_chunks)
 
     def order_fingerprint(self) -> str:
         """读取顺序的指纹，进 `train_report.json`（03 §3：读取顺序由种子决定并写入报告）。"""

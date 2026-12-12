@@ -40,6 +40,7 @@ from model.config import (
     load_model_config,
 )
 from model.loop import TrainError, meta_fingerprint, resolve_device, score_reader, seed_everything
+from model.columns import ColumnPlan
 from model.net import ModelError, PanelNet, load_weights
 
 #: 02 §1：分数保留 6 位小数。
@@ -107,12 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     # 2. 打分。读特征，碰不到 labels 表。
     device = resolve_device(1)
     seed_everything(0)
-    model = PanelNet(
-        cfg,
-        fingerprint,
-        n_numeric=len(meta.columns_of("numeric")),
-        n_periods=meta.n_periods,
-    ).to(device)
+    model = PanelNet(cfg, fingerprint, plan=ColumnPlan.from_meta(meta)).to(device)
     load_weights(model, model_dir)
 
     reader = ledger.open_features(

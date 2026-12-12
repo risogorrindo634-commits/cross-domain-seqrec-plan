@@ -56,8 +56,10 @@ def resolve_device(devices: int) -> torch.device:
     """M3 只支持单进程。多卡（`torch.distributed`、HCCL 后端）是 M4 的事。"""
     if devices != 1:
         raise TrainError(
-            f"--devices {devices}：M3 的骨架只跑单卡。多卡用 torch.distributed（HCCL 后端，"
-            " 03 §2：不依赖 deepspeed），在 M4 随模型实装一起做"
+            f"--devices {devices}：还是只跑单卡。M4 的验收是「昇腾单卡冒烟」，多卡没有写："
+            " 方案 昇腾四件实事（三）要求 HCCL 下归约用 fp32、计算用 bf16 配 fp32 主权重，"
+            " 才可能达到 03 §3 的 1e-4，而这件事在没有卡的机器上写出来只能是猜测。"
+            " 多卡随主矩阵（M8）在昇腾机器上做"
         )
     npu = getattr(torch, "npu", None)
     if npu is not None and callable(getattr(npu, "is_available", None)) and npu.is_available():
@@ -166,23 +168,34 @@ def masked_bce(logit: torch.Tensor, batch: TensorBatch) -> tuple[torch.Tensor, f
     return (per_sample * mask).sum() / n, n
 
 
-def fit_normalizer(model: PanelNet, readers: Iterable[PanelReader], device: torch.device) -> int:
-    """按位置拟合归一化统计量。返回读了多少批。
+def fit_normalizer(
+    model: PanelNet, readers: Iterable[PanelReader], device: torch.device
+) -> dict[str, int]:
+    """拟合按位置的归一化统计量，以及分段线性嵌入的分段点。返回每一遍读了多少批。
 
     统计量算的是特征，所以这条路由 `UsageLedger.open_features(..., use='norm_stats')`
     给出读取器——`cutoff` 因此一定是面板的 `feature_end`（01 §9）。
-    """
-    n_batches = 0
 
-    def batches() -> Iterator[TensorBatch]:
-        nonlocal n_batches
+    **要读两遍。** 第一遍 Welford 出均值方差，第二遍把归一化后的值灌进直方图取分段点
+    （见 `model/norm.py`：分段点取的是归一化之后的尺度）。两遍走的是同一批读取器、同一个
+    用途、同一个截止期，所以 `data_usage` 还是一条——`UsageLedger` 在构造读取器时就记过
+    账，重新迭代一遍不改变「读了哪些数据、截止期是多少」。
+    """
+    readers = list(readers)
+    counts = {"norm_stats": 0, "bins": 0}
+
+    def batches(key: str) -> Iterator[TensorBatch]:
         for reader in readers:
             for batch in iter_tensor_batches(reader, device):
-                n_batches += 1
+                counts[key] += 1
                 yield batch
 
-    model.norm.fit_from_batches(batches())
-    return n_batches
+    model.norm.fit_from_batches(batches("norm_stats"))
+    if model.norm.bins.enabled:
+        model.norm.fit_bins_from_batches(batches("bins"))
+    else:
+        model.norm.bins.finalize()
+    return counts
 
 
 @torch.no_grad()

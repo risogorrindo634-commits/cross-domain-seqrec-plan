@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -42,10 +43,13 @@ from panel_io.synth import SynthConfig, make_panel  # noqa: E402
 from panel_io.validate import validate_panel  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
-SMOKE_RECIPE = REPO / "recipes" / "m3_smoke.json"
+SMOKE_RECIPE = REPO / "recipes" / "smoke.json"
 
 
-def _write_panel(root: Path, *, seed: int = 0, n_users: int = 160, signal: float = 0.85) -> Path:
+def _write_panel(root: Path, *, seed: int = 0, n_users: int = 1200, signal: float = 0.85) -> Path:
+    # 1200 个用户：M4 的网有几千个参数，160 个用户上它会把训练集背下来，而几十个验证用户
+    # 上的 AUC 抖动有 ±0.15，于是「学到了埋进去的信号」那一条会随机失败（见 tools/selftest.py
+    # 的 DEFAULT_RECIPE 注释）。规模仍然远低于 01 §2 对真实面板的下限，那是另一回事。
     cfg = SynthConfig(
         n_users=n_users,
         n_periods=6,
@@ -110,7 +114,8 @@ def test_train_report_has_every_required_field(trained):
     assert report["model"]["n_params"] > 0
     assert report["timing"]["total_seconds"] > 0
     assert "peak_bytes" in report["memory"], "显存峰值这一项要在，哪怕 CPU 上是 null"
-    assert len(report["epochs"]) == 6
+    epochs = json.loads(SMOKE_RECIPE.read_text("utf-8"))["train"]["epochs"]
+    assert len(report["epochs"]) == epochs
     for row in report["epochs"]:
         assert row["train_loss"] is not None
         assert row["val_auc"] is not None
@@ -520,16 +525,19 @@ def test_recipe_refuses_to_inherit_norm(tmp_path):
 # ------------------------------------------------------- --init 按组继承
 
 
-def _net(panel_dir: Path, *, d_model: int = 16) -> PanelNet:
-    from model.config import ModelConfig
+def _net(panel_dir: Path, *, d_model: int | None = None) -> PanelNet:
+    """按自检配方建一个和 `trained` 同构的网。
+
+    M4 起结构跟着 recipe 走（层数、d_col、分段数），所以这里不能再用 `ModelConfig()` 的
+    缺省值：那会建出一个层数不同的网，`load_init` 报的就不是「该不该继承」，而是「结构
+    压根不一样」。`d_model` 传了就覆盖，用来故意造一次形状对不上。
+    """
+    from model.columns import ColumnPlan
 
     meta = PanelMeta.load(panel_dir)
-    return PanelNet(
-        ModelConfig(d_model=d_model),
-        meta_fingerprint(meta),
-        n_numeric=len(meta.columns_of("numeric")),
-        n_periods=meta.n_periods,
-    )
+    recipe = load_recipe(SMOKE_RECIPE, tasks=("churn",))
+    cfg = recipe.model if d_model is None else replace(recipe.model, d_model=d_model)
+    return PanelNet(cfg, meta_fingerprint(meta), plan=ColumnPlan.from_meta(meta))
 
 
 def test_load_init_inherits_only_the_named_groups(trained, panel_dir):
@@ -539,13 +547,16 @@ def test_load_init_inherits_only_the_named_groups(trained, panel_dir):
     model = _net(panel_dir)
     before = {k: v.clone() for k, v in model.state_dict().items()}
     incoming = load_file(str(trained / WEIGHTS_FILE))
+    from model.config import PARAM_GROUPS
+
+    body_prefixes = PARAM_GROUPS["body"]  # ('body.', 'readout.')：读出层也是共享的那一组
     usage = load_init(model, trained, ["body"])
     assert usage.groups == ("body",)
-    assert [n for n in usage.loaded if n.startswith("body.")] == list(usage.loaded)
+    assert [n for n in usage.loaded if n.startswith(body_prefixes)] == list(usage.loaded)
     assert usage.loaded, "body 组里应该有参数被装进来"
     after = model.state_dict()
     for name in after:
-        if name.startswith("body."):
+        if name.startswith(body_prefixes):
             assert torch.equal(after[name], incoming[name]), f"{name} 应该等于继承来的那一份"
             assert not torch.equal(after[name], before[name]), f"{name} 居然和随机初始化一样"
         elif name.startswith(("head.", "mix.", "skip.")):
@@ -560,7 +571,7 @@ def test_load_init_never_inherits_norm(trained, panel_dir):
 
 def test_load_init_reports_shape_mismatch_instead_of_skipping(trained, panel_dir):
     """换了宽度的模型上继承，要报出来：『以为继承了其实没继承』是最难查的一类错。"""
-    model = _net(panel_dir, d_model=32)  # trained 那份是 16
+    model = _net(panel_dir, d_model=32)  # 自检配方那份是 16
     usage = load_init(model, trained, ["body"])
     assert usage.shape_mismatch, "形状对不上的参数要进 shape_mismatch，不能悄悄跳过"
     assert any("body." in line for line in usage.shape_mismatch)

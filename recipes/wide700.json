@@ -1,0 +1,23 @@
+{
+  "name": "wide700",
+  "note": "700 列宽面板的冒烟配方，M4 第三条验收（tools/ascend_check）用。卡上把 batch_size 调到真实值再量一遍。",
+  "model": {
+    "d_model": 128,
+    "d_col": 8,
+    "kernel": 3,
+    "n_layers": 2,
+    "n_heads": 8,
+    "n_bins": 8,
+    "enc_layers": 2,
+    "input_layer": "columns",
+    "use_shortcut": true,
+    "column_chunks": 8,
+    "recompute_chunks": true
+  },
+  "train": {
+    "epochs": 2,
+    "batch_size": 64,
+    "lr": 0.001,
+    "val_fraction": 0.25
+  }
+}
