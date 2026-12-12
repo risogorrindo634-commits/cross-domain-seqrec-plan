@@ -32,6 +32,7 @@ import pandas as pd
 
 from evaluator.predictions import load_eval_users
 from ledger.usage import UsageLedger, latest_cutoff_in
+from panel_io.views import verify_view
 from model.config import (
     PREDICT_REPORT_FILE,
     RESULT_FILE,
@@ -88,11 +89,14 @@ def main(argv: list[str] | None = None) -> int:
 
     ledger = UsageLedger()
     meta = ledger.register(args.panel, role="--panel")
+    verify_view(Path(args.panel), meta.panel_id, "inference")
     if args.task not in meta.tasks:
         raise PredictError(
             f"面板 {meta.panel_id} 没有任务 {args.task!r}；有的是 {sorted(meta.tasks)}"
         )
 
+    if config_payload.get("task") != args.task:
+        raise PredictError("03 §1：请求任务与单头模型训练任务不一致")
     fingerprint = meta_fingerprint(meta)
     trained_on = config_payload.get("meta_fingerprint")
     if trained_on and trained_on != fingerprint:

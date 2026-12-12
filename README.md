@@ -20,7 +20,7 @@
 
 ## 代码
 
-M0 到 M3 已经落地。这四步都不碰真数据、不需要昇腾卡，但后面每一个数字可不可信都压在它们身上。
+单任务训练、昇腾单卡检查和 Yambda 单域试验入口已经接通。运行条件和隔离方式见 [Yambda 单域试验](./YAMBDA.md)。
 
 接手改代码前先看 [AGENTS.md](./AGENTS.md)：三条红线、不变量清单（每条配一个反例测试）、起环境的两个坑、四条必跑的命令，以及现在几处说不通的留白。
 
@@ -31,7 +31,10 @@ M0 到 M3 已经落地。这四步都不碰真数据、不需要昇腾卡，但�
 | [`panel_io/`](./panel_io/) | M1 | meta 解析、面板读写、01 §10 的全部校验项、合成面板生成器、三套互不相同的哈希 |
 | [`evaluator/`](./evaluator/) | M2 | AUC/AP/阈值/Top-k lift、配对 bootstrap、判定三前提、σ₀ 与 T、五种结局 |
 | [`ledger/`](./ledger/) | M3 | `UsageLedger`：所有面板读取都经过它，`data_usage`（03 §1）因此填不错 |
-| [`model/`](./model/) | M3 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
+| [`adapters/`](./adapters/) | M5 部分 | Yambda 周表、单任务面板、训练与推理视图 |
+| [`gbdt/`](./gbdt/) | 对照 | 活跃量、树模型及平均秩融合 |
+| [`rsi/`](./rsi/) | M9 部分 | L0 固定配方、执行记账、评测核对、回执与成本汇总 |
+| [`model/`](./model/) | M4 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
 | `train.py` / `predict.py` | M3 | 03 §1 的两个入口；`train_report.json` 与 `predict_report.json` |
 | [`recipes/`](./recipes/) | M3 | 超参数和训练流程（只有 JSON，白名单里没有 yaml）；`auto/` 留给 M9 |
 | [`tests/`](./tests/) | — | 校验器每条规则一个反例；02 §8 的七个判定样例加三个前提样例全部复现 |
@@ -45,9 +48,7 @@ python3 -m tools.selftest           # M3 自检：合成数据上跑通 train / 
 python3 -m pytest tests/
 ```
 
-M3 的模型层是**骨架，不是模型**：`model/net.py` 的 `PanelNet` 刻意什么都不建模（按位置
-归一化 + 按 `present` 加权池化 + 线性头），M4 才实装分段线性数值嵌入、按列时间编码、
-跨列混合和线性捷径。骨架的用处是把整条路跑通，并把三道闸门先立起来：
+M4 实装分段线性数值嵌入、按列时间编码、跨列混合和线性捷径。训练只支持单任务监督学习。训练资格和归一化人群共用同一份清单。以下三条由代码和测试共同约束。
 
 - `split == 'test'` 读标签直接抛错（01 §8 规则 2）；
 - 没从命令行传进来的面板读不到（03 §1：只从显式传入的参数读取）；
@@ -61,4 +62,4 @@ M3 的模型层是**骨架，不是模型**：`model/net.py` 的 `PanelNet` 刻�
 
 `contracts/` 只读，按要求 1 不做哈希核对，契约的变动靠 git 看。落盘走 parquet 的那条路要装 `pyarrow`；没装它时校验器和评测器照常工作，走内存表，`tests/test_parquet.py` 整个跳过。
 
-还没有实验结果：M4 的模型实装要昇腾卡，M5 起要真实数据。
+昇腾单卡验收运行 `python3 -m tools.ascend_check --limit-gb <显存容量>`。试验日志、指标、模型、数据均留在仓库之外或忽略目录中。

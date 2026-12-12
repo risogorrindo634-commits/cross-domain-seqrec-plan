@@ -1,0 +1,166 @@
+"""按 A01 训练侧验证集定标，固定配方后用 A02 拟合并在 A03 清单上预测。"""
+
+import argparse
+from pathlib import Path
+import json
+import time
+
+import numpy as np
+import pandas as pd
+
+from evaluator.metrics import weighted_auc
+from panel_io.hashing import keep_fraction
+from panel_io.tables import open_panel
+from panel_io.views import verify_view
+
+TASK = "drop_50"
+
+
+def read_matrix(path, anchor):
+    """固定本轮 500M 的锚点与截止期，避免传错面板却按计划记账。"""
+    training = anchor != "A03"
+    meta, src = open_panel(path)
+    end = {"A01": 11, "A02": 19, "A03": 27}[anchor]
+    if (
+        meta.dataset != "yambda_500m"
+        or meta.anchor != anchor
+        or meta.n_periods != 12
+        or meta.feature_end != end
+        or meta.tasks[TASK].available_at != end + 4
+    ):
+        raise ValueError("01 §9：基线锚点或截止期与登记条件不符")
+    role = "train" if training else "inference"
+    if not verify_view(path, meta.panel_id, role):
+        raise ValueError("01 §8：基线要求隔离视图")
+    if training:
+        frame = src.labels().dropna(subset=[TASK])
+    else:
+        frame = src.eval_users(TASK)
+    users = pd.Index(frame.user_id)
+    width = len(meta.columns) + 1
+    x = np.empty((len(users), 12, width), np.float32)
+    found = np.zeros(len(users), bool)
+    for part in sorted((path / "features").glob("*.parquet")):
+        data = pd.read_parquet(part)
+        block_users = data.user_id.iloc[::12].to_numpy()
+        if not np.array_equal(data.user_id.to_numpy(), np.repeat(block_users, 12)) or not np.array_equal(
+            data.period.to_numpy(), np.tile(np.arange(12), len(block_users))
+        ):
+            raise ValueError("01 §6：基线需要每名用户按时间连续排列的 12 期特征")
+        rows = users.get_indexer(block_users)
+        take = rows >= 0
+        x[rows[take]] = (
+            data[["present"] + [col.name for col in meta.columns]]
+            .to_numpy(np.float32)
+            .reshape(-1, 12, width)[take]
+        )
+        found[rows[take]] = True
+    if not found.all():
+        raise ValueError("01 §10：清单有缺人")
+    # 简单对照只看有效收听量。第三列是按周有效收听数，第一通道是 present。
+    q = np.expm1(x[:, :, 3])
+    h = q[:, -4:].sum(1)
+    simple = np.column_stack([h, q[:, -1], (h + 1) / (q[:, -8:-4].sum(1) + 1), (q == 0).sum(1)])
+    all_x = np.column_stack([x.reshape(len(users), -1), simple])
+    y = frame[TASK].to_numpy(dtype=int) if training else None
+    return users, simple, all_x, y
+
+
+def val_mask(users):
+    return np.array([keep_fraction(u, 0.25, "val_split") for u in users])
+
+
+def fit(x, y, seed, leaves, rounds):
+    import lightgbm as lgb
+
+    params = dict(
+        objective="binary",
+        learning_rate=0.05,
+        num_leaves=leaves,
+        num_threads=8,
+        feature_fraction=0.8,
+        bagging_fraction=0.9,
+        bagging_freq=1,
+        min_data_in_leaf=100,
+        verbosity=-1,
+        deterministic=True,
+        force_col_wise=True,
+        seed=seed,
+    )
+    return lgb.train(params, lgb.Dataset(x, label=y), num_boost_round=rounds)
+
+
+def run(train, inference, out):
+    import lightgbm as lgb
+
+    out.mkdir(parents=True, exist_ok=False)
+    u, simple, x, y = read_matrix(train / "A01", "A01")
+    val = val_mask(u)
+    trials = []
+    for leaves in (7, 31):
+        for rounds in (50, 150):
+            start = time.monotonic()
+            model = fit(x[~val], y[~val], 17, leaves, rounds)
+            scores = model.predict(x[val], num_threads=8)
+            trials.append(
+                dict(
+                    leaves=leaves,
+                    rounds=rounds,
+                    auc=float(weighted_auc(y[val], scores)),
+                    seconds=time.monotonic() - start,
+                )
+            )
+            print(trials[-1], flush=True)
+    best = max(trials, key=lambda t: t["auc"])
+    (out / "tuning.json").write_text(json.dumps(trials, indent=2))
+    if best["auc"] >= 0.92:
+        raise RuntimeError("04 §1.3：任务可能饱和，暂停比较")
+    u, simple, x, y = read_matrix(train / "A02", "A02")
+    fit_mask = ~val_mask(u)
+    ids, zsimple, z, _ = read_matrix(inference, "A03")
+    for name, features, target, leaves, rounds in [
+        ("activity", simple, zsimple, 4, 40),
+        ("gbdt", x, z, best["leaves"], best["rounds"]),
+    ]:
+        for seed in (17, 29, 43):
+            dest = out / name / f"seed_{seed}"
+            dest.mkdir(parents=True)
+            start = time.monotonic()
+            model = fit(features[fit_mask], y[fit_mask], seed, leaves, rounds)
+            pred = model.predict(target, num_threads=8)
+            model.save_model(str(dest / "trees.txt"))
+            pd.DataFrame({"USER_ID": ids, TASK: pred}).to_csv(
+                dest / "result_0.csv", index=False, float_format="%.6f"
+            )
+            uses = [
+                dict(
+                    panel="yambda_500m/" + a,
+                    use="finetune",
+                    reads="labels:" + TASK,
+                    split="train",
+                    cutoff=e,
+                )
+                for a, e in [("A02", 23)] + ([("A01", 15)] if name == "gbdt" else [])
+            ]
+            report = dict(
+                task=TASK,
+                seed=seed,
+                device="cpu",
+                seconds=time.monotonic() - start,
+                train_users=int(fit_mask.sum()),
+                pred_users=len(ids),
+                data_usage=uses,
+                leaves=leaves,
+                rounds=rounds,
+                params=model.params,
+                version=lgb.__version__,
+            )
+            (dest / "train_report.json").write_text(json.dumps(report, indent=2))
+            print(name, seed, report["seconds"], flush=True)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    for k in ("train", "inference", "out"):
+        p.add_argument("--" + k, type=Path, required=True)
+    run(**vars(p.parse_args()))

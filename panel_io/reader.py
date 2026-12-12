@@ -80,8 +80,11 @@ class UserFilter:
     purpose: Purpose = "ladder"
     extra_salt: str = ""
     complement: bool = False
+    eligible: frozenset[str] | None = None
 
     def keep(self, user_id: str) -> bool:
+        if self.eligible is not None and user_id not in self.eligible:
+            return False
         inside = keep_fraction(user_id, self.fraction, self.purpose, extra_salt=self.extra_salt)
         return (not inside) if self.complement else inside
 
@@ -148,7 +151,7 @@ class PanelReader:
         features = self.source.features()
         users = pd.unique(features["user_id"].astype(str))
         keep = set(users)
-        labels = self.source.labels()
+        labels = self.source.labels() if self.split is not None or self.task is not None else None
         if self.split is not None:
             if labels is None:
                 raise ValueError(f"要按 split = {self.split!r} 读，但这个锚点没有 labels 表")
@@ -246,6 +249,11 @@ class PanelReader:
         }
 
     # --------------------------------------------------------------- 迭代
+
+    @property
+    def selected_users(self) -> frozenset[str]:
+        """只返回已通过切分和任务过滤的用户，供 01 §9 统计量拟合复用。"""
+        return frozenset(self._users)
 
     @property
     def n_users(self) -> int:

@@ -1,0 +1,138 @@
+"""Yambda 合并事件流转用户周表。时间戳是按五秒取整的相对秒数。"""
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+WEEK = 7 * 86400
+WEEKS = 32  # 只到 A03 的标签末周，不构造锁定面板
+FIELDS = (
+    "events",
+    "listens",
+    "qualified",
+    "tracks",
+    "days",
+    "likes",
+    "dislikes",
+    "unlikes",
+    "undislikes",
+    "organic_ratio",
+    "played_ratio",
+    "seconds",
+    "recency_hours",
+    "qualified_ratio",
+)
+
+
+def summarize(batch):
+    """输入只含完整用户。按周计数，曲目数按用户、周和物品联合去重。"""
+
+    def col(name):
+        return batch.column(name).to_numpy(zero_copy_only=False)
+
+    u, t = col("uid").astype(np.int64), col("timestamp").astype(np.int64)
+    if np.any(u[1:] < u[:-1]) or np.any((u[1:] == u[:-1]) & (t[1:] < t[:-1])):
+        raise ValueError("01 §3：事件没有按用户及相对时间排序")
+    if np.any(t < 0) or np.any(u < 0):
+        raise ValueError("01 §3：相对时间或用户编号为负")
+    wk = t // WEEK
+    key = (u << 16) + wk
+    start = np.r_[0, 1 + np.flatnonzero(np.diff(key))]
+    end = np.r_[start[1:], len(t)]
+    event = batch.column("event_type")
+    flags = [
+        pc.equal(event, name).to_numpy(zero_copy_only=False)
+        for name in ("listen", "like", "dislike", "unlike", "undislike")
+    ]
+    if not np.logical_or.reduce(flags).all():
+        raise ValueError("01 §3：发现未登记的事件类型")
+    listen = flags[0]
+    ratio = np.where(listen, col("played_ratio_pct"), 0)
+    duration = np.where(listen, col("track_length_seconds"), 0)
+    if not (np.isfinite(ratio).all() and np.isfinite(duration).all()):
+        raise ValueError("01 §3：收听缺少时长或播放比例")
+
+    def sums(x):
+        return np.add.reduceat(x, start)
+
+    n = sums(listen)
+    q = sums(listen & (ratio >= 50))
+    row = np.repeat(np.arange(len(start), dtype=np.int64), end - start)
+    pairs = np.unique((row[listen] << 32) + col("item_id")[listen].astype(np.int64))
+    tracks = np.bincount(pairs >> 32, minlength=len(start))
+    days = sums(np.r_[True, np.diff(t // 86400) != 0] | np.r_[True, np.diff(key) != 0])
+    values = (
+        end - start,
+        n,
+        q,
+        tracks,
+        days,
+        *(sums(f) for f in flags[1:]),
+        sums(col("is_organic")) / (end - start),
+        sums(ratio) / np.maximum(n, 1),
+        sums(duration.astype(float) * ratio / 100),
+        ((wk[start] + 1) * WEEK - t[end - 1]) / 3600,
+        q / np.maximum(n, 1),
+    )
+    return pa.table(
+        dict(
+            uid=u[start],
+            week=wk[start],
+            **{k: v.astype(np.float32) for k, v in zip(FIELDS, values, strict=True)},
+        )
+    )
+
+
+def aggregate(path, out, batch_size=524288):
+    """保留每批末用户，防止跨批次拆开同一用户。先按时间过滤再计算特征。"""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    temp = out.with_suffix(".partial")
+    tail = writer = None
+    previous = -1
+    covered = np.zeros(WEEKS, dtype=np.int64)
+
+    def emit(b):
+        nonlocal previous, writer
+        if b.num_rows == 0:
+            return
+        table = summarize(b)
+        if table["uid"][0].as_py() <= previous:
+            raise ValueError("01 §3：跨批用户乱序")
+        previous = table["uid"][-1].as_py()
+        np.add.at(covered, table["week"].to_numpy(), table["events"].to_numpy().astype(np.int64))
+        if writer is None:
+            writer = pq.ParquetWriter(temp, table.schema, compression="zstd")
+        writer.write_table(table)
+
+    try:
+        for b in pq.ParquetFile(path).iter_batches(batch_size=batch_size):
+            b = b.filter(pc.less(b.column("timestamp"), WEEKS * WEEK))
+            if b.num_rows == 0:
+                continue
+            if tail is not None:
+                b = pa.Table.from_batches([tail, b]).combine_chunks().to_batches()[0]
+            ids = b.column("uid").to_numpy()
+            cut = int(np.searchsorted(ids, ids[-1]))
+            emit(b.slice(0, cut))
+            tail = b.slice(cut)
+        if tail is not None:
+            emit(tail)
+    finally:
+        if writer is not None:
+            writer.close()
+    if (covered == 0).any():
+        raise ValueError("01 §3：存在整周没有事件，无法确认标签窗")
+    temp.replace(out)
+    print(out, covered.tolist(), flush=True)
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("events", type=Path)
+    p.add_argument("weekly", type=Path)
+    a = p.parse_args()
+    aggregate(a.events, a.weekly)

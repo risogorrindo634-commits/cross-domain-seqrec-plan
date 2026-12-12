@@ -7,7 +7,7 @@
 
 拟合要读两遍特征：
 
-1. 第一遍 Welford，出按位置的均值与方差；
+1. 第一遍用双精度累加，出按位置的均值与方差；
 2. 第二遍把**归一化之后**的值灌进一个定格直方图，从 CDF 上读分位数当分段点。
 
 两遍都在同一个 `norm_stats` 读取器上跑，`data_usage` 因此还是一条。为什么是直方图而不是
@@ -42,7 +42,7 @@ class QuantileBins(nn.Module):
     同一个归一化值在不同位置该有同样的分辨率；而按位置取的话每个位置只有 1/P 的样本，
     方案在 要改的（三）里已经说过逐位置的估计会抖。
 
-    `counts` 是非持久缓冲区：它只在拟合时用，不进 `state_dict`，也就不进 safetensors。
+    `counts` 是只在 CPU 上拟合用的临时张量，不随模型上卡，也不进 `state_dict`。
     真正要存的只有 `edges`。
     """
 
@@ -54,10 +54,8 @@ class QuantileBins(nn.Module):
         self.n_bins = n_bins
         self.register_buffer("edges", torch.zeros(n_cols, max(n_bins + 1, 0)))
         self.register_buffer("fitted", torch.zeros(1))
-        # 拟合用的直方图，不进 state_dict
-        self.register_buffer(
-            "counts", torch.zeros(n_cols, GRID_BINS, dtype=torch.float64), persistent=False
-        )
+        # 直方图和分位数计算在主机上用双精度，避免随 .to(device) 搬到昇腾卡。
+        self.counts = torch.zeros(n_cols, GRID_BINS, dtype=torch.float64, device="cpu")
 
     @property
     def enabled(self) -> bool:
@@ -170,8 +168,8 @@ class FeatureNormalizer(nn.Module):
         n = count.clamp_min(1.0)
         mean = total / n
         var = (total_sq / n - mean * mean).clamp_min(0.0)
-        self.mean.copy_(mean.to(self.mean.device))
-        self.std.copy_(var.sqrt().clamp_min(1e-6).to(self.std.device))
+        self.mean.copy_(mean.to(self.mean))
+        self.std.copy_(var.sqrt().clamp_min(1e-6).to(self.std))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.n_cols == 0:
@@ -216,27 +214,27 @@ class PerPositionNormalizer(nn.Module):
 
     @torch.no_grad()
     def fit_from_batches(self, batches: Iterable) -> None:
-        """单遍 Welford，流式。`batches` 是 `TensorBatch` 的可迭代对象。
+        """单遍双精度累加，流式。`batches` 是 `TensorBatch` 的可迭代对象。
 
         只统计 `present = 1` 且 `pad_mask = 1` 的格子：缺席期的 0 和补位行都不是观测。
         """
         ns = self.static.n_cols
-        count = torch.zeros(self.n_periods, max(self.n_cols, 1))
-        total = torch.zeros(self.n_periods, max(self.n_cols, 1))
-        total_sq = torch.zeros(self.n_periods, max(self.n_cols, 1))
-        s_count = torch.zeros(max(ns, 1))
-        s_total = torch.zeros(max(ns, 1))
-        s_total_sq = torch.zeros(max(ns, 1))
+        count = torch.zeros(self.n_periods, max(self.n_cols, 1), dtype=torch.float64)
+        total = torch.zeros(self.n_periods, max(self.n_cols, 1), dtype=torch.float64)
+        total_sq = torch.zeros(self.n_periods, max(self.n_cols, 1), dtype=torch.float64)
+        s_count = torch.zeros(max(ns, 1), dtype=torch.float64)
+        s_total = torch.zeros(max(ns, 1), dtype=torch.float64)
+        s_total_sq = torch.zeros(max(ns, 1), dtype=torch.float64)
         for batch in batches:
             # 统计量在 CPU 上累加：这一遍是拟合，不是训练，而卡上的显存是稀缺的那一头
             w = (batch.present * batch.pad_mask.view(-1, 1, 1)).detach().cpu()  # (B, P, 1)
             if self.n_cols > 0:
-                x = batch.numeric.detach().cpu()  # (B, P, C)
+                x = batch.numeric.detach().cpu().double()  # (B, P, C)
                 count += w.sum(dim=0)
                 total += (x * w).sum(dim=0)
                 total_sq += (x * x * w).sum(dim=0)
             if ns > 0:
-                sx = batch.static_num.detach().cpu()  # (B, Sn)
+                sx = batch.static_num.detach().cpu().double()  # (B, Sn)
                 sw = batch.pad_mask.detach().cpu().view(-1, 1)
                 s_count += sw.expand_as(sx).sum(dim=0)
                 s_total += (sx * sw).sum(dim=0)
@@ -263,8 +261,8 @@ class PerPositionNormalizer(nn.Module):
         mean = torch.where(empty, pooled_mean.unsqueeze(0).expand_as(mean), mean)
         var = torch.where(empty, pooled_var.unsqueeze(0).expand_as(var), var)
 
-        self.mean.copy_(mean.to(self.mean.device))
-        self.std.copy_(var.sqrt().clamp_min(1e-6).to(self.std.device))
+        self.mean.copy_(mean.to(self.mean))
+        self.std.copy_(var.sqrt().clamp_min(1e-6).to(self.std))
         self.fitted.fill_(1.0)
 
     @torch.no_grad()
@@ -279,8 +277,11 @@ class PerPositionNormalizer(nn.Module):
         if not self.is_fitted:
             raise ModelError("分段点要在归一化统计量之后拟合：先 fit_from_batches 再 fit_bins_from_batches")
         self.bins.reset()
+        # 模型可能已经在卡上。两份统计量只取回一次，和直方图、输入批一起在主机计算。
+        mean = self.mean.cpu().unsqueeze(0)
+        std = self.std.cpu().unsqueeze(0)
         for batch in batches:
-            x = self.forward(batch.numeric.detach().cpu())
+            x = (batch.numeric.detach().cpu() - mean) / std
             w = (batch.present * batch.pad_mask.view(-1, 1, 1)).detach().cpu()
             self.bins.accumulate(x, w)
         self.bins.finalize()

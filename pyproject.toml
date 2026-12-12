@@ -32,7 +32,7 @@ panel-train = "train:main"
 panel-predict = "predict:main"
 
 [tool.setuptools]
-packages = ["panel_io", "evaluator", "ledger", "model", "tools"]
+packages = ["panel_io", "evaluator", "ledger", "model", "tools", "adapters", "rsi", "gbdt"]
 py-modules = ["train", "predict"]
 
 [tool.pytest.ini_options]
