@@ -20,7 +20,9 @@
 
 ## 代码
 
-M0 到 M2 已经落地。这三步都不碰真数据、不需要昇腾卡，但后面每一个数字可不可信都压在它们身上。
+M0 到 M3 已经落地。这四步都不碰真数据、不需要昇腾卡，但后面每一个数字可不可信都压在它们身上。
+
+接手改代码前先看 [AGENTS.md](./AGENTS.md)：三条红线、不变量清单（每条配一个反例测试）、起环境的两个坑、四条必跑的命令，以及现在几处说不通的留白。
 
 | 目录 | 里程碑 | 做什么 |
 | --- | --- | --- |
@@ -28,6 +30,10 @@ M0 到 M2 已经落地。这三步都不碰真数据、不需要昇腾卡，但�
 | [`tools/`](./tools/) | M0 | `doctor` 环境自检：依赖白名单、只读挂载、可写白名单、不写死路径、昇腾算子逐项 |
 | [`panel_io/`](./panel_io/) | M1 | meta 解析、面板读写、01 §10 的全部校验项、合成面板生成器、三套互不相同的哈希 |
 | [`evaluator/`](./evaluator/) | M2 | AUC/AP/阈值/Top-k lift、配对 bootstrap、判定三前提、σ₀ 与 T、五种结局 |
+| [`ledger/`](./ledger/) | M3 | `UsageLedger`：所有面板读取都经过它，`data_usage`（03 §1）因此填不错 |
+| [`model/`](./model/) | M3 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
+| `train.py` / `predict.py` | M3 | 03 §1 的两个入口；`train_report.json` 与 `predict_report.json` |
+| [`recipes/`](./recipes/) | M3 | 超参数和训练流程（只有 JSON，白名单里没有 yaml）；`auto/` 留给 M9 |
 | [`tests/`](./tests/) | — | 校验器每条规则一个反例；02 §8 的七个判定样例加三个前提样例全部复现 |
 
 ```bash
@@ -35,9 +41,24 @@ python3 -m tools.doctor              # 环境自检，--strict 让警告也算�
 python3 -m evaluator.cli samples     # 复现 02 §8 的判定样例表
 python3 -m panel_io.cli synth out/p  # 造一个合法的小面板（要装 pyarrow）
 python3 -m panel_io.cli validate out/p
+python3 -m tools.selftest           # M3 自检：合成数据上跑通 train / predict
 python3 -m pytest tests/
 ```
 
+M3 的模型层是**骨架，不是模型**：`model/net.py` 的 `PanelNet` 刻意什么都不建模（按位置
+归一化 + 按 `present` 加权池化 + 线性头），M4 才实装分段线性数值嵌入、按列时间编码、
+跨列混合和线性捷径。骨架的用处是把整条路跑通，并把三道闸门先立起来：
+
+- `split == 'test'` 读标签直接抛错（01 §8 规则 2）；
+- 没从命令行传进来的面板读不到（03 §1：只从显式传入的参数读取）；
+- 拿不到 `UsageLedger` 就拿不到 `PanelReader`，所以提不出一个「读了但没登记」的试验。
+  `tests/test_usage_ledger.py` 里有一条静态扫描守着这一点。
+
+`tools.selftest` 在合成面板上查八件事：整条路跑通、评测器读得进 `predict` 的输出、特征
+真的接到了预测头上、梯度真的在流、`data_usage` 与实际读取一致、读 test 标签抛错、同种子
+两次在 1e-4 以内（03 §3）、清单缺人就报错且不写出部分结果。它要装 `torch`、`safetensors`
+和 `pyarrow`。
+
 `contracts/` 只读，按要求 1 不做哈希核对，契约的变动靠 git 看。落盘走 parquet 的那条路要装 `pyarrow`；没装它时校验器和评测器照常工作，走内存表，`tests/test_parquet.py` 整个跳过。
 
-还没有实验结果——模型层从 M3 起。
+还没有实验结果：M4 的模型实装要昇腾卡，M5 起要真实数据。

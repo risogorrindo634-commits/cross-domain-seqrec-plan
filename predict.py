@@ -1,0 +1,185 @@
+"""`predict` 入口（契约 03 §1、02 §1）。
+
+    predict --model <dir> --panel <anchor_dir> --task <name> --out <dir>
+
+03 §1 的两条硬要求：
+
+- 必须给面板 `eval_users/<task>.parquet` 里的**每个**用户都输出分数，缺任何一个就报错
+  退出，**不写出部分结果**。所以覆盖检查放在写文件之前：先核清单的 sha256，算完分数
+  比对人数，缺一个就退出。写了半份比不写更害人——下一轮评测会在一份残缺的预测上跑出
+  一个看起来正常的数。
+- `predict_report.json` 记耗时、用户数、每秒处理用户数，以及模型 `data_usage` 中最晚的
+  截止期。
+
+这里读的是 test 用户的**特征**，不是标签。01 §8 规则 2 禁止的是训练代码读 test 标签；
+`predict` 要在 test 用户上打分，所以它走 `UsageLedger.open_features`——那条路钉死了
+`task = None`、`split = None`，碰不到 labels 表。
+
+分数写成 `result_0.csv`：`USER_ID` 加一列以任务名命名的分数列，保留 6 位小数，取值在
+[0, 1] 内（02 §1）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from evaluator.predictions import load_eval_users
+from ledger.usage import UsageLedger, latest_cutoff_in
+from model.config import (
+    PREDICT_REPORT_FILE,
+    RESULT_FILE,
+    TRAIN_REPORT_FILE,
+    ConfigError,
+    load_model_config,
+)
+from model.loop import TrainError, meta_fingerprint, resolve_device, score_reader, seed_everything
+from model.net import ModelError, PanelNet, load_weights
+
+#: 02 §1：分数保留 6 位小数。
+SCORE_DECIMALS = 6
+
+
+class PredictError(RuntimeError):
+    """推理跑不下去。"""
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="predict", description="在面板上打分（契约 03 §1）")
+    p.add_argument("--model", type=Path, required=True, metavar="DIR", help="train 的产物目录")
+    p.add_argument("--panel", type=Path, required=True, metavar="ANCHOR_DIR", help="要打分的面板")
+    p.add_argument("--task", required=True, help="任务名")
+    p.add_argument("--out", type=Path, required=True, help="产物目录，只写这里")
+    p.add_argument("--batch-size", type=int, default=256, help="批大小；不影响结果")
+    p.add_argument("--quiet", action="store_true", help="不打印进度")
+    return p
+
+
+def _model_data_usage(model_dir: Path) -> list[dict[str, Any]]:
+    """从 `--model` 目录读那个模型登记的 `data_usage`（03 §1）。"""
+    report = Path(model_dir) / TRAIN_REPORT_FILE
+    if not report.is_file():
+        raise PredictError(
+            f"03 §1：{report} 不存在。predict_report.json 要记模型 data_usage 里最晚的"
+            " 截止期，拿不到就记不了"
+        )
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    usage = payload.get("data_usage")
+    if not isinstance(usage, list):
+        raise PredictError(f"03 §1：{report} 里没有 data_usage 列表")
+    return usage
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    started = time.perf_counter()
+
+    model_dir = Path(args.model)
+    cfg = load_model_config(model_dir)
+    data_usage = _model_data_usage(model_dir)
+    config_payload = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+
+    ledger = UsageLedger()
+    meta = ledger.register(args.panel, role="--panel")
+    if args.task not in meta.tasks:
+        raise PredictError(
+            f"面板 {meta.panel_id} 没有任务 {args.task!r}；有的是 {sorted(meta.tasks)}"
+        )
+
+    fingerprint = meta_fingerprint(meta)
+    trained_on = config_payload.get("meta_fingerprint")
+    if trained_on and trained_on != fingerprint:
+        raise PredictError(
+            f"面板 {meta.panel_id} 的列定义和这个模型训练时用的不一样"
+            f"（模型 {str(trained_on)[:12]}…，面板 {fingerprint[:12]}…）。"
+            " 形状对得上也不该用：列的含义变了"
+        )
+
+    # 1. 清单先读、先核 sha256（02 §2.2、01 §8）。它决定了要给谁打分。
+    eval_users = load_eval_users(meta, ledger.source_of(meta), args.task)
+
+    # 2. 打分。读特征，碰不到 labels 表。
+    device = resolve_device(1)
+    seed_everything(0)
+    model = PanelNet(
+        cfg,
+        fingerprint,
+        n_numeric=len(meta.columns_of("numeric")),
+        n_periods=meta.n_periods,
+    ).to(device)
+    load_weights(model, model_dir)
+
+    reader = ledger.open_features(
+        meta,
+        "inference",
+        batch_size=args.batch_size,
+        seed=0,
+        column_chunks=cfg.column_chunks,
+    )
+    scores = score_reader(model, reader, device)
+    by_user = dict(zip(scores.user_id, scores.score))
+
+    # 3. 覆盖检查，**在写任何文件之前**（03 §1）。
+    missing = [u for u in eval_users if u not in by_user]
+    if missing:
+        raise PredictError(
+            f"03 §1：应评用户清单上有 {len(missing)} 个用户没有分数，"
+            f"第一个是 {missing[0]}。报错退出，不写出部分结果"
+        )
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    frame = pd.DataFrame(
+        {
+            "USER_ID": eval_users,
+            args.task: [round(float(by_user[u]), SCORE_DECIMALS) for u in eval_users],
+        }
+    )
+    frame.to_csv(
+        out / RESULT_FILE,
+        index=False,
+        encoding="utf-8",
+        float_format=f"%.{SCORE_DECIMALS}f",
+    )
+
+    elapsed = time.perf_counter() - started
+    report = {
+        "task": args.task,
+        "panel": meta.panel_id,
+        "model": str(model_dir),
+        "n_users": len(eval_users),
+        "n_scored": len(by_user),
+        "n_outside_list": len(by_user) - len(eval_users),
+        "seconds": round(elapsed, 3),
+        "users_per_second": round(len(eval_users) / elapsed, 2) if elapsed > 0 else None,
+        # 03 §1：模型 data_usage 中最晚的截止期。
+        "model_latest_cutoff": latest_cutoff_in(data_usage),
+        "model_dataset": config_payload.get("panel"),
+        "eval_users": {
+            "file": meta.tasks[args.task].eval_users.file,
+            "source": meta.tasks[args.task].eval_users.source,
+            "sha256": meta.tasks[args.task].eval_users.sha256,
+        },
+        "device": str(device),
+        "result_file": RESULT_FILE,
+    }
+    (out / PREDICT_REPORT_FILE).write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    if not args.quiet:
+        print(f"predict: {len(eval_users)} 个应评用户都有分数，写到 {out / RESULT_FILE}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (PredictError, ConfigError, ModelError, TrainError) as exc:
+        print(f"predict: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc

@@ -149,3 +149,36 @@ def test_column_chunks_cover_every_column(panel) -> None:
 def test_user_filter_dataclass(panel) -> None:
     reader = _reader(panel, batch_size=8, user_filter=UserFilter(fraction=0.5))
     assert 0 < reader.n_users < len(panel.features["user_id"].unique())
+
+
+# --------------------------------------------------- 验证集切分的补集（M3）
+
+
+def test_user_filter_complement_partitions_the_users(panel) -> None:
+    """01 §8 规则 2 允许在 `train` 里哈希切验证集。两半要不重不漏。
+
+    M3 的 `train.py` 就用这一对读取器切训练集和验证集。补集写错（比如把阈值写成
+    `<=`）会让一小批用户同时进两边，而指标上几乎看不出来——验证集里混进训练过的人，
+    验证 AUC 只是略微偏高。
+    """
+    val = UserFilter(fraction=0.3, purpose="val_split")
+    train = UserFilter(fraction=0.3, purpose="val_split", complement=True)
+    users = [str(u) for u in panel.features["user_id"].unique()]
+    in_val = {u for u in users if val.keep(u)}
+    in_train = {u for u in users if train.keep(u)}
+    assert not (in_val & in_train), "没有人同时在两边"
+    assert in_val | in_train == set(users), "没有人掉在外面"
+    assert 0 < len(in_val) < len(users), f"40 个用户 30% 应该切出一批人，得到 {len(in_val)}"
+
+
+def test_complement_still_uses_its_own_salt(panel) -> None:
+    """补集也不和低资源阶梯共用哈希（审视（三））。"""
+    users = [str(u) for u in panel.features["user_id"].unique()]
+    ladder = {u for u in users if UserFilter(fraction=0.3, purpose="ladder").keep(u)}
+    val = {u for u in users if UserFilter(fraction=0.3, purpose="val_split").keep(u)}
+    assert ladder != val
+
+
+def test_complement_of_everything_is_empty(panel) -> None:
+    everyone = UserFilter(fraction=1.0, purpose="val_split", complement=True)
+    assert not any(everyone.keep(str(u)) for u in panel.features["user_id"].unique())

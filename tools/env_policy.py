@@ -46,7 +46,13 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(d.import_name for d in DEPENDENCIES)
 #: 本仓自己的顶层包。03 §5：不 import 包外代码。
 OWN_PACKAGES: frozenset[str] = frozenset(
     {"panel_io", "evaluator", "tools", "adapters", "model", "gbdt", "ledger", "rsi"}
+    #: 两个入口是顶层模块，不是包。`tools/selftest.py` import 它们，白名单检查要认。
+    | {m.removesuffix(".py") for m in ("train.py", "predict.py")}
 )
+
+#: 两个对外入口（03 §1）。它们在仓库根上，不属于任何包，所以静态扫描要单独带上它们
+#: ——入口恰恰是最该查「只从显式参数读取」这条的地方。
+ENTRY_MODULES: tuple[str, ...] = ("train.py", "predict.py")
 
 #: 业务代码所在的目录，静态扫描只看这些（tests/ 和 tools/ 另有规矩）。
 BUSINESS_PACKAGES: tuple[str, ...] = (
@@ -67,7 +73,7 @@ READONLY_DIRS: tuple[str, ...] = ("contracts",)
 #: 其余路径一律只读。注意：这是"相对仓库根"的名字，部署时由挂载决定实际位置。
 WRITABLE_DIRS: tuple[str, ...] = ("out", "runs", "ledger", "tmp")
 
-#: 交付进内网的目录（05 §2）。rsi/ 不随包走。
+#: 交付进内网的目录（05 §2）。rsi/ 不随包走。两个入口是顶层文件，见 ENTRY_MODULES。
 DELIVERED_DIRS: tuple[str, ...] = (
     "contracts",
     "panel_io",

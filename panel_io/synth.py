@@ -47,6 +47,13 @@ class SynthConfig:
     n_static_enum: int = 1
     tasks: tuple[str, ...] = ("churn",)
     positive_rate: float = 0.25
+    #: 标签里有多少是特征能解释的，0…1。默认 0.0：标签与特征独立，校验器用不着信号。
+    #:
+    #: M3 的 `selftest` 要的是另一件事。标签完全随机时验证 AUC 恒在 0.5 附近，于是
+    #: "特征根本没接到预测头上"这种接线错误从指标上看不出来——跑通了，却什么都没验到。
+    #: 调高这个值，标签就按 `c_000` 的用户均值单调倾斜，验证 AUC 应当明显高于 0.5。
+    #: 它只改标签取值，面板仍然完全合法，`validate` 一条违规都不该报。
+    label_signal: float = 0.0
     absent_rate: float = 0.2
     #: 历史标签列里有多少比例是"标签未知"（置空）。01 §6 要求未知与负例分开表示。
     hist_unknown_rate: float = 0.15
@@ -110,6 +117,21 @@ class SynthPanel:
             self.source(),
             tasks=tuple(self.eval_users),
         )
+
+
+def _feature_rank(features: pd.DataFrame, column: str, users: list[str]) -> np.ndarray:
+    """每个用户在场周期上某一列的均值，换成 0…1 的分位。给 `label_signal` 用。
+
+    只看 `present = 1` 的行：缺席期那一列按 01 §6 填 0，把它算进均值等于让"缺了几期"
+    主导信号，而这里要的是一个干净的、单调的特征—标签关系。
+    """
+    present = features.loc[features["present"] == 1, ["user_id", column]]
+    means = present.groupby(present["user_id"].astype(str))[column].mean()
+    values = means.reindex(users).to_numpy(dtype="float64")
+    values = np.nan_to_num(values, nan=float(np.nanmin(values)) if np.isfinite(values).any() else 0.0)
+    order = np.argsort(np.argsort(values, kind="stable"), kind="stable")
+    denom = max(len(users) - 1, 1)
+    return order.astype(np.float64) / denom
 
 
 def _user_ids(n: int) -> list[str]:
@@ -209,10 +231,21 @@ def make_panel(cfg: SynthConfig | None = None) -> SynthPanel:
         "user_id": pd.Series(np.array(users, dtype=object), dtype=object),
         "split": pd.Series(split, dtype=object),
     }
+    # 标签信号的来源：每个用户在场周期上 c_000 的均值，换成 0…1 的分位。
+    signal_rank = _feature_rank(features, numeric_names[0], users) if cfg.label_signal > 0 else None
+
     tasks_json: list[dict[str, Any]] = []
     eval_users: dict[str, pd.DataFrame] = {}
     for t, task in enumerate(cfg.tasks):
-        label = (rng.random(cfg.n_users) < cfg.positive_rate).astype(np.int8)
+        draw = rng.random(cfg.n_users)
+        if signal_rank is None:
+            label = (draw < cfg.positive_rate).astype(np.int8)
+        else:
+            # 混进特征分位，再按正例率取分位做阈值：信号强弱都不改正例率
+            s = float(min(max(cfg.label_signal, 0.0), 1.0))
+            mixed = (1.0 - s) * draw + s * signal_rank
+            cut = float(np.quantile(mixed, 1.0 - cfg.positive_rate))
+            label = (mixed >= cut).astype(np.int8)
         # 两端各钉一个，保证 train 和 test 都同时有正例和负例（01 §10）
         label[0] = 1
         label[1] = 0

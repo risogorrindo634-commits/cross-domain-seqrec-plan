@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tools import doctor
+from tools import doctor, env_policy
 from tools.env_policy import (
     ALLOWED_IMPORTS,
     BUSINESS_PACKAGES,
@@ -240,3 +240,44 @@ def test_cli_strict_exits_non_zero_while_warnings_stand() -> None:
         check=False,
     )
     assert proc.returncode != 0
+
+
+# --------------------------------------------------------------------------- #
+# 仓库根上的两个入口也要扫（M3）
+# --------------------------------------------------------------------------- #
+
+
+def test_entry_modules_are_scanned_for_imports(tmp_path: Path) -> None:
+    """`train.py` / `predict.py` 在仓库根上，不属于任何包，但它们是业务代码。
+
+    03 §1 对读写范围的要求恰恰最该查入口。早一版的扫描只看包目录，于是入口里写什么
+    都没人管。
+    """
+    root = _fake_repo(tmp_path, "import pandas\n")
+    (root / "train.py").write_text("import requests\n", encoding="utf-8")
+    check = doctor.check_imports(root)
+    assert check.status == "fail"
+    assert any("train.py" in item and "requests" in item for item in check.items)
+
+
+def test_entry_modules_are_scanned_for_hardcoded_paths(tmp_path: Path) -> None:
+    root = _fake_repo(tmp_path, "X = 1\n")
+    (root / "predict.py").write_text('PANEL = "/mnt/data/panel"\n', encoding="utf-8")
+    check = doctor.check_no_hardcoded_paths(root)
+    assert check.status == "fail"
+    assert any("predict.py" in item for item in check.items)
+
+
+def test_clean_entry_modules_pass(tmp_path: Path) -> None:
+    root = _fake_repo(tmp_path, "X = 1\n")
+    (root / "train.py").write_text("import argparse\nfrom pathlib import Path\n", encoding="utf-8")
+    (root / "predict.py").write_text("import json\n", encoding="utf-8")
+    assert doctor.check_imports(root).status == "pass"
+    assert doctor.check_no_hardcoded_paths(root).status == "pass"
+
+
+def test_the_two_entries_exist_in_the_real_repo() -> None:
+    """03 §1：新仓对外只提供两个入口。扫描列表和仓库里的文件要对上。"""
+    root = doctor.repo_root()
+    for name in env_policy.ENTRY_MODULES:
+        assert (root / name).is_file(), f"03 §1 要求的入口 {name} 不在仓库里"
