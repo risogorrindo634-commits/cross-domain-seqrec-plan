@@ -161,7 +161,12 @@ def test_holdout_does_not_fit_or_reuse_users(vk_panel, tmp_path, monkeypatch):
     new = pool[cohort(pool, 1)][:120]
     assert not cohort(new).any()
     with pytest.raises(ValueError):
-        cohort(pool, 2)
+        cohort(pool, 3)
+    assert not (cohort(pool, 2) & (cohort(pool) | cohort(pool, 1))).any()
+    with pytest.raises(ValueError, match="复核视图"):
+        build(root / "weeks/weekly.parquet", tmp_path / "bad2", "vk", old, neural=True)
+    with pytest.raises(ValueError, match="必须复用"):
+        aggregate(root / "input", root / "items.parquet", tmp_path / "bad3", 1, neural=True)
     before = pool[cohort(pool)][:120]
     mapping = dict(zip(before, new, strict=True))
     events = tmp_path / "inputs"
@@ -184,3 +189,21 @@ def test_holdout_does_not_fit_or_reuse_users(vk_panel, tmp_path, monkeypatch):
     build(weeks / "weekly.parquet", out, "vk", weeks / "clusters.json", holdout=True)
     assert not (out / "train").exists()
     assert check_panel(out / "inference/B03", dict(clusters=file_hash(old))).n > 0
+
+
+def test_activity_requires_known_count_columns(vk_panel):
+    from dataclasses import replace
+
+    pytest.importorskip("torch")
+    from model.activity import check_activity
+    from model.errors import ModelError
+    from panel_io.meta import PanelMeta
+
+    meta = PanelMeta.load(vk_panel / "train/B02")
+    check_activity(meta, "drop_50", "multi")
+    with pytest.raises(ModelError):
+        check_activity(meta, "other", "multi")
+    with pytest.raises(ModelError):
+        check_activity(replace(meta, dataset="unknown"), "drop_50", "qualified")
+    with pytest.raises(ModelError):
+        check_activity(replace(meta, columns=meta.columns[1:]), "drop_50", "multi")

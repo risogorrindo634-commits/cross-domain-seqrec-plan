@@ -40,7 +40,7 @@ RESULT_FILE = "result_0.csv"
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
     "projection": ("enc.", "mix."),  # 按域
     "body": ("body.", "readout."),  # 共享
-    "head": ("head.", "skip."),  # 按任务，skip 是线性捷径
+    "head": ("head.", "skip.", "activity."),  # 按任务，skip 是线性捷径
     "norm": ("norm.",),  # 永远重拟合，不继承
 }
 
@@ -92,6 +92,7 @@ class ModelConfig:
     input_layer: str = "columns"
     #: 线性捷径（04 §2.3 那条不经过混合的通路）
     use_shortcut: bool = True
+    activity: str = "off"
     #: 任务头。M3 只有一个任务，M4 之后是多任务一个主干多个头。
     tasks: tuple[str, ...] = ()
 

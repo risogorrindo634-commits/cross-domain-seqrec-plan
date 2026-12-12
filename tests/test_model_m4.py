@@ -594,3 +594,35 @@ def test_histogram_remains_on_host():
     assert bins.edges.device.type == "meta"
     assert bins.counts.device.type == "cpu"
     assert "counts" not in bins.state_dict()
+
+
+@pytest.mark.parametrize("mode", ["qualified", "multi"])
+def test_activity_branch_uses_only_observed_history(mode):
+    plan = make_plan(n_periods=12)
+    net = build(plan, input_layer="projection", n_bins=0, activity=mode)
+    batch = make_batch(plan)
+    logits = net(batch)
+    changed = batch.numeric.clone()
+    changed[0, 0] = 1000
+    torch.testing.assert_close(logits, net(batch._replace(numeric=changed, label=None)))
+    logits.sum().backward()
+    assert net.activity.project[0].weight.grad.abs().sum() > 0
+    assert not net.param_counts().get("(未分组)")
+    with pytest.raises(ModelError, match="十二周"):
+        build(make_plan(n_periods=8), activity=mode)
+
+
+def test_activity_scales_and_empty_history():
+    from model.activity import Activity
+
+    branch = Activity("qualified", 8, 0)
+    raw = torch.zeros(2, 12, 3)
+    raw[0, :, 2] = torch.tensor([1, 2, 3, 4] * 2 + [5, 0, 0, 0])
+    present = torch.ones(2, 12, 1)
+    features = branch.features(torch.log1p(raw), present)
+    assert torch.isfinite(features).all()
+    torch.testing.assert_close(features[0, :3], torch.log1p(torch.tensor([10., 10., 5.])))
+    raw[:, :, :2] = 999
+    torch.testing.assert_close(features, branch.features(torch.log1p(raw), present))
+    with pytest.raises(ModelError):
+        Activity("bad", 8, 0)

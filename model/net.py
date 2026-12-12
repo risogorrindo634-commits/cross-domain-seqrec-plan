@@ -44,6 +44,7 @@ from typing import Mapping, Sequence
 import torch
 from torch import nn
 
+from model.activity import Activity
 from model.batch import TensorBatch, masked_mean
 from model.columns import ColumnPlan
 from model.config import NEVER_INHERITED, PARAM_GROUPS, WEIGHTS_FILE, ModelConfig
@@ -211,6 +212,12 @@ class PanelNet(nn.Module):
         self.head = nn.Linear(cfg.d_model, 1)
         self.skip = nn.Linear(plan.n_numeric + 1, 1) if cfg.use_shortcut else None
 
+        self.activity = None
+        if cfg.activity != "off":
+            if plan.n_periods != 12 or plan.numeric[:3] != ("c_000", "c_001", "c_002"):
+                raise ModelError("01 §3：活动分支要求十二周和三列计数")
+            self.activity = Activity(cfg.activity, cfg.d_model, cfg.dropout)
+
     # ------------------------------------------------------------------ 前向
 
     @property
@@ -264,6 +271,8 @@ class PanelNet(nn.Module):
         pooled = masked_mean(h, batch.present, dim=1)
         r = self.readout(torch.cat([anchor, pooled], dim=-1))
         static = self.mix.static(self.norm.static(batch.static_num), batch.static_enum)
+        if self.activity is not None:
+            r = r + self.activity(batch.numeric, batch.present)
         logit = self.head(self.act(r + static)).squeeze(-1)
         return logit + self.shortcut(batch)
 

@@ -78,7 +78,9 @@ def mask_monthly(raw, e):
     return np.delete(source, 18, axis=2)
 
 
-def build(path, root, scale, clusters=None, *, holdout=False):
+def build(path, root, scale, clusters=None, *, holdout=False, neural=False):
+    if neural and not holdout:
+        raise ValueError("06 §3.2：纯网络独立用户只能生成复核视图")
     layout = LAYOUTS[scale]
     if holdout and layout != VK:
         raise ValueError("06 §3.2：当前独立用户复核仅登记 VK")
@@ -114,7 +116,7 @@ def build(path, root, scale, clusters=None, *, holdout=False):
         if not frame.week.between(0, weeks - 1).all():
             raise ValueError("01 §3：周号越界")
         idx, ids = pd.factorize(frame.uid, sort=True)
-        if layout == VK and not cohort(np.asarray(ids), int(holdout)).all():
+        if layout == VK and not cohort(np.asarray(ids), 2 if neural else int(holdout)).all():
             raise ValueError("06 §3.2：周表混入未登记的用户桶")
         users = [f"u{int(i):010}" for i in ids]
         raw = np.zeros((len(ids), weeks, width), dtype=np.float32)
@@ -214,5 +216,6 @@ if __name__ == "__main__":
     p.add_argument("scale", choices=tuple(LAYOUTS))
     p.add_argument("--clusters", type=Path)
     p.add_argument("--holdout", action="store_true", help="仅生成 VK 独立用户复核面板 B03")
+    p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
     args = p.parse_args()
-    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout)
+    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural)

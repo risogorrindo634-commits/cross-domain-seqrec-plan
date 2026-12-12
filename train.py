@@ -45,6 +45,7 @@ from model.loop import (
     train_epochs,
 )
 from model.columns import ColumnPlan
+from model.activity import check_activity
 from model.net import PanelNet, load_init, save_model
 from panel_io.hashing import SALTS
 from panel_io.meta import PanelMeta
@@ -187,6 +188,7 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed, column_chunks=recipe.model.column_chunks,
     )]
 
+    check_activity(primary, args.task, recipe.model.activity)
     plan = ColumnPlan.from_meta(primary)
     n_numeric = plan.n_numeric
     model = PanelNet(recipe.model, meta_fingerprint(primary), plan=plan)
