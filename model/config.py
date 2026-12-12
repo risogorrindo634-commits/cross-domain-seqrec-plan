@@ -56,22 +56,42 @@ class ConfigError(ValueError):
 class ModelConfig:
     """重建模型需要的全部参数（03 §1：`config.json` 要能重建模型）。
 
-    M3 的 `PanelNet` 是骨架，只用到 `d_model` 和 `dropout`；`d_col`、`kernel`、
-    `n_layers`、`n_heads` 先按方案的签名留着，M4 实装按列时间编码和主干时直接用。
+    M4 比 M3 多四个字段，都是加法——没有这几项的老 `config.json` 照常读得进来：
+
+    - `enc_layers`：按列时间编码的层数。和主体的 `n_layers` 分开，因为方案给的是两个数
+      （编码器 2 层 kernel 3，主体 2–4 层 d=128），一个字段担两件事早晚会写错一个。
+    - `input_layer`：`columns` 是两条轴，`projection` 是**段 1 要的一次投影对照**
+      （「相对段 0 不到 +0.002 就停下重想输入层」要有个东西可比）。
+    - `use_shortcut`：线性捷径的开关。它要能单独消融，因为方案说「加了捷径之后融合增益
+      明显收窄」本身就是一条结论，而 `ablation` 字段只进报告、不改代码路径。
+    - `recompute_chunks`：反向时重算列令牌。见下面那条注释，它是 M4 第三条验收
+      （700 列下显存在卡内）真正的那个旋钮。
     """
 
     d_model: int = 32
     d_col: int = 8
     kernel: int = 3
+    #: 主体（P 步上的 Transformer）的层数
     n_layers: int = 2
     n_heads: int = 2
     dropout: float = 0.0
-    #: 分段线性嵌入的分段数（M4）。0 表示不用，M3 的骨架就是 0。
-    n_bins: int = 0
+    #: 分段线性嵌入的分段数（M4）。0 是「每列一个标量投影」的对照，不是关掉输入层。
+    n_bins: int = 8
     #: 按位置归一化向合并估计的收缩系数（方案 `PerPositionNormalizer`）。
     norm_shrink: float = 0.5
     #: 列轴分块数。读取器给出唯一一份切法，这里只记录用了几块（M4 的显存验收要它）。
+    #: 1 就是方案 风险 2 要的「不分块的对照」。
     column_chunks: int = 1
+    #: 反向时重算每一块列令牌，而不是留着（M4）。分块只压住前向的峰值，训练时每一块的
+    #: 中间量都还要留给反向——700 列上实测只省两成。开了这个才真正把训练峰值压下来，
+    #: 代价是多一遍前向。默认关：默认那条路就是实测和测试覆盖的那条。
+    recompute_chunks: bool = False
+    #: 按列时间编码的层数（M4）
+    enc_layers: int = 2
+    #: 输入层：`columns`（两条轴）或 `projection`（段 1 的一次投影对照）
+    input_layer: str = "columns"
+    #: 线性捷径（04 §2.3 那条不经过混合的通路）
+    use_shortcut: bool = True
     #: 任务头。M3 只有一个任务，M4 之后是多任务一个主干多个头。
     tasks: tuple[str, ...] = ()
 
@@ -216,6 +236,26 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         train_json["init_groups"] = groups
     train = TrainConfig(**train_json)
 
+    if model.input_layer not in ("columns", "projection"):
+        raise ConfigError(
+            "model.input_layer 只认 'columns'（两条轴）和 'projection'（段 1 的一次投影对照），"
+            f" 得到 {model.input_layer!r}"
+        )
+    if model.n_bins < 0:
+        raise ConfigError("n_bins 不能是负数（0 是「每列一个标量投影」的对照）")
+    if model.column_chunks < 1:
+        raise ConfigError("column_chunks 必须 ≥ 1（1 就是不分块的对照）")
+    if not isinstance(model.recompute_chunks, bool):
+        raise ConfigError("recompute_chunks 要是 true 或 false")
+    if model.recompute_chunks and model.column_chunks < 2:
+        raise ConfigError(
+            "recompute_chunks 要配 column_chunks ≥ 2：只有一块的话重算的是整条列轴，"
+            " 白跑一遍前向而省不下显存"
+        )
+    if model.enc_layers < 0 or model.n_layers < 0:
+        raise ConfigError("层数不能是负数")
+    if model.d_col <= 0 or model.d_model <= 0:
+        raise ConfigError("d_col 和 d_model 必须是正数")
     if train.epochs <= 0:
         raise ConfigError("epochs 必须是正数")
     if not 0.0 < train.val_fraction < 1.0:

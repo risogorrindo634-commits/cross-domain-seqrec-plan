@@ -44,6 +44,7 @@ from model.loop import (
     seed_everything,
     train_epochs,
 )
+from model.columns import ColumnPlan
 from model.net import PanelNet, load_init, save_model
 from panel_io.hashing import SALTS
 from panel_io.meta import PanelMeta
@@ -153,15 +154,11 @@ def main(argv: list[str] | None = None) -> int:
         for meta, _ in [(primary, primary_path), *pretrain]
     ]
 
-    n_numeric = len(primary.columns_of("numeric"))
-    model = PanelNet(
-        recipe.model,
-        meta_fingerprint(primary),
-        n_numeric=n_numeric,
-        n_periods=primary.n_periods,
-    ).to(device)
+    plan = ColumnPlan.from_meta(primary)
+    n_numeric = plan.n_numeric
+    model = PanelNet(recipe.model, meta_fingerprint(primary), plan=plan).to(device)
 
-    n_norm_batches = fit_normalizer(model, norm_readers, device)
+    norm_batches = fit_normalizer(model, norm_readers, device)
 
     # 3. --init：按组继承权重，并把那个模型登记的 data_usage 原样挂进来（01 §9）。
     inherited_usage = None
@@ -249,6 +246,9 @@ def main(argv: list[str] | None = None) -> int:
         "n_numeric": n_numeric,
         "n_periods": primary.n_periods,
         "panel": primary.panel_id,
+        # 03 §1：config.json 要能重建模型。M4 的输入层按列建参数，所以列清单也要在里面
+        # （`predict` 仍然从面板的 meta 重算一份，再靠 meta_fingerprint 对账）。
+        "columns": plan.to_json(),
     }
     (out / CONFIG_FILE).write_text(
         json.dumps(config_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -268,8 +268,15 @@ def main(argv: list[str] | None = None) -> int:
         "recipe_sha256": recipe.sha256,
         "model": {
             "n_params": model.n_params,
+            "params_by_group": model.param_counts(),
             "meta_fingerprint": model.meta_fingerprint,
             "config_file": CONFIG_FILE,
+            "input_layer": recipe.model.input_layer,
+            "use_shortcut": recipe.model.use_shortcut,
+            "n_bins": recipe.model.n_bins,
+            # 方案 要改的（二）：跨域对齐靠的是语义组，组表不一样就对不上。写进来让它看得见
+            "column_groups": list(plan.groups),
+            "n_tokens": plan.n_tokens,
         },
         "epochs": [row.to_json() for row in history],
         "metrics": {
@@ -282,9 +289,14 @@ def main(argv: list[str] | None = None) -> int:
         "timing": {
             "total_seconds": round(time.perf_counter() - started, 3),
             "epoch_seconds": [round(r.seconds, 3) for r in history],
-            "norm_stats_batches": n_norm_batches,
+            "norm_stats_batches": norm_batches["norm_stats"],
+            "bin_edges_batches": norm_batches["bins"],
         },
-        "memory": peak_memory(device),
+        "memory": {
+            **peak_memory(device),
+            # M4 第三条验收（700 列下按列轴分块后显存在卡内）要的那个估算
+            "column_tokens": model.memory_estimate(recipe.train.batch_size),
+        },
         "environment": {
             "python": platform.python_version(),
             "torch": torch.__version__,

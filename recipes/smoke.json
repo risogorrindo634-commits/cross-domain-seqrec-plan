@@ -1,0 +1,20 @@
+{
+  "name": "smoke",
+  "note": "自检配方：在合成面板上把 train / predict 跑通。规模刻意取小，不是真实训练的起点。M4 起这里的模型是真模型（两条轴 + 分段线性嵌入 + 捷径），所以学习率和轮数按它调过，见 tools/selftest.py 的 DEFAULT_RECIPE 注释。",
+  "model": {
+    "d_model": 16,
+    "d_col": 8,
+    "n_bins": 8,
+    "n_layers": 1,
+    "enc_layers": 1,
+    "n_heads": 2,
+    "dropout": 0.0,
+    "norm_shrink": 0.5
+  },
+  "train": {
+    "epochs": 12,
+    "batch_size": 64,
+    "lr": 0.003,
+    "val_fraction": 0.25
+  }
+}

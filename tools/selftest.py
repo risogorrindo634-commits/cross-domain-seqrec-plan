@@ -31,20 +31,26 @@ from pathlib import Path
 from typing import Any, Callable
 
 #: 带信号的合成面板上，验证 AUC 至少要到这个数。
-#: 0.60 是留给 40 个用户的小面板的余量，不是对模型的要求——M3 的网刻意什么都不建模。
+#: 0.60 是留给小面板的余量，不是对模型的要求：自检查的是接线，不是精度。
 MIN_VAL_AUC = 0.60
 
 #: 03 §3：同一硬件、同一种子、同一面板，两次 train 的验证指标差异要在 1e-4 以内。
 REPRO_TOLERANCE = 1e-4
 
-#: 自检默认用的 recipe。内置缺省值（epochs 6、lr 1e-3）是按真实规模定的，在 240 个用户的
-#: 合成面板上只有几十个梯度步，学不动——于是"特征接到了预测头上"那一条会以一个和接线
-#: 无关的理由失败。自检要查接线，所以用一份专为小面板调过的配方。
-DEFAULT_RECIPE = "m3_smoke.json"
+#: 自检默认用的 recipe。内置缺省值（epochs 6、lr 1e-3）是按真实规模定的，在小合成面板上
+#: 只有几十个梯度步，学不动——于是"特征接到了预测头上"那一条会以一个和接线无关的理由
+#: 失败。自检要查接线，所以用一份专为小面板调过的配方。
+#:
+#: M4 把模型从骨架换成了真模型，这份配方跟着改过两处，理由都是「和接线无关的失败」：
+#: 学习率从 0.05 降到 0.003（骨架是个线性模型，0.05 扛得住；两条轴加主干的 Transformer
+#: 在 0.05 上直接发散，验证 AUC 掉到 0.5 以下），轮数从 6 提到 12。同时把自检面板的
+#: 用户数从 240 提到 1200：M4 的网有几千个参数，180 个训练用户上它会把训练集背下来，
+#: 而 60 个验证用户上的 AUC 本身的抖动就有 ±0.15，于是这一条会随机失败。
+DEFAULT_RECIPE = "smoke.json"
 
 
 def default_recipe() -> Path | None:
-    """`recipes/m3_smoke.json` 的位置，按本文件的位置推（03 §1：不写死任何目录）。"""
+    """`recipes/smoke.json` 的位置，按本文件的位置推（03 §1：不写死任何目录）。"""
     path = Path(__file__).resolve().parent.parent / "recipes" / DEFAULT_RECIPE
     return path if path.is_file() else None
 
@@ -65,7 +71,7 @@ class _Run:
     report: dict[str, Any]
 
 
-def _synth_panel(root: Path, *, seed: int = 0, n_users: int = 240) -> Path:
+def _synth_panel(root: Path, *, seed: int = 0, n_users: int = 1200) -> Path:
     """造一个带标签信号的合法合成面板，落到磁盘（01 §4）。"""
     from panel_io.synth import SynthConfig, make_panel
     from panel_io.validate import validate_panel

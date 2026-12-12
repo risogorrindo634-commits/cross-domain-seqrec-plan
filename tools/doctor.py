@@ -287,8 +287,11 @@ NPU_OPS_TO_PROBE: tuple[tuple[str, str], ...] = (
     ("scaled_dot_product_attention", "融合注意力；本仓一律显式写 matmul + softmax"),
     ("nan_to_num", "数值列清洗"),
     ("searchsorted", "分段线性嵌入要查分段点"),
-    ("index_select", "按列轴分块"),
-    ("cumsum", "指标与配对比较"),
+    ("index_select", "按列轴分块；枚举列查表也走它，不用 nn.Embedding"),
+    ("cumsum", "指标与配对比较；分段点从 CDF 上读"),
+    ("index_add", "分段点的直方图，和跨列混合里按语义组的均值池化（M4）"),
+    ("cummax", "把分段点撑开到至少 MIN_BIN_WIDTH，常数列上不除以 0（M4）"),
+    ("einsum", "分段线性嵌入和注意力池化的按列缩并（M4）"),
 )
 
 
