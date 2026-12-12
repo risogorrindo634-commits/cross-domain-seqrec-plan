@@ -4,25 +4,23 @@ from pathlib import Path
 import argparse
 import subprocess
 import sys
+from adapters.layout import LAYOUTS
 from model.config import load_recipe
 from panel_io.meta import PanelMeta
 from rsi.run import TASK, SEEDS, read, atomic, digest, file_hash, recipes, verify_trial, exclusive
-
-
-def panel_name(scale, anchor):
-    return f"yambda_{scale}/{anchor}"
 
 
 def guard(report, seed, scale, task=TASK):
     if (
         report.get("seed") != seed
         or report.get("task") != task
-        or report.get("panels") != [panel_name(scale, "A02")]
+        or report.get("panels") != [LAYOUTS[scale].panel(2)]
         or report.get("unsafe_read")
     ):
         raise ValueError("03 §1：种子、任务、面板或权限异常")
     uses = report.get("data_usage", [])
-    expected = {("norm_stats", "features", 19, None), ("finetune", "labels:" + task, 23, "train")}
+    end = LAYOUTS[scale].ends[1]
+    expected = {("norm_stats", "features", end, None), ("finetune", "labels:" + task, end + 4, "train")}
     if (
         len(uses) != 2
         or any(u["panel"] != report["panels"][0] for u in uses)
@@ -52,6 +50,7 @@ def preflight(root, panel):
     scale = plan["scale"]
     if (
         scale not in SEEDS
+        or plan["question"] != LAYOUTS[scale].question
         or plan["seeds"] != SEEDS[scale]
         or plan["task"] != TASK
         or plan["max_runs"] != 2 * len(plan["seeds"])
@@ -68,7 +67,7 @@ def preflight(root, panel):
     ):
         raise ValueError("03 §4.2：试验不完整或超出预算")
     meta = PanelMeta.load(panel)
-    if meta.panel_id != panel_name(scale, "A03") or meta.feature_end != 27:
+    if meta.panel_id != LAYOUTS[scale].panel(3) or meta.feature_end != LAYOUTS[scale].ends[2]:
         raise ValueError("02 §6：评测锚点错误")
     listed = meta.tasks[TASK].eval_users
     for arm in plan["recipes"]:
@@ -95,8 +94,8 @@ def preflight(root, panel):
             if (
                 pred["panel"] != meta.panel_id
                 or pred["task"] != TASK
-                or pred["model_latest_cutoff"] != 23
-                or pred["model_dataset"] != panel_name(scale, "A02")
+                or pred["model_latest_cutoff"] != LAYOUTS[scale].ends[1] + 4
+                or pred["model_dataset"] != LAYOUTS[scale].panel(2)
                 or pred["n_users"] != listed.n
                 or pred["eval_users"]["sha256"] != listed.sha256
             ):

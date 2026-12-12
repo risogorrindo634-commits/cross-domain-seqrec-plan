@@ -487,6 +487,13 @@ def _check_eval_users(ctx: _Ctx) -> list[Violation]:
 
 @_rule("backfilled_declared", "01 §10", "meta 里已填写 backfilled（没有回填列时为空列表）")
 def _check_backfilled(ctx: _Ctx) -> list[Violation]:
+    # 01 §3.1：这版 VK 输入的第 18 号源列是合成月末回填值。正式视图只有
+    # 18 个安全来源的四组变换，若未先移除金丝雀，宽度或登记至少有一项不符。
+    if ctx.meta.dataset == "vk_ur01_eighth" and (
+        [(b.source_index,b.action) for b in ctx.meta.backfilled] != [(18,"dropped")]
+        or len(ctx.meta.columns)!=72 or "c_072" in ctx.features.columns
+    ):
+        return [_v("backfilled_declared","01 §3.1：金丝雀列未按登记剔除")]
     if not ctx.meta.has_backfilled_key:
         return [
             _v(

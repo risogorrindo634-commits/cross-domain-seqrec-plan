@@ -64,8 +64,8 @@ def verify_view(path: Path, panel_id: str, role: str) -> bool:
     """校验来自只读准备目录的视图，防止旧回执对应到被改过的分片。"""
     file = path / "receipt.json"
     if not file.exists():
-        if panel_id.startswith("yambda_"):
-            raise ValueError("01 §8：Yambda 须使用准备端生成的隔离视图")
+        if panel_id.startswith(("yambda_", "vk_")):
+            raise ValueError("01 §8：桥面板须使用准备端生成的隔离视图")
         return False
     if json.loads(file.read_text()) != {"validated": panel_id, "role": role, "files": manifest(path)}:
         raise ValueError("01 §10：视图角色或文件与数据准备回执不一致")

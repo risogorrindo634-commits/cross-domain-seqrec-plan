@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+from adapters.layout import LAYOUTS, VK
 from adapters.yambda import FIELDS, WEEKS
 from panel_io.tables import canonical_user_digest
 from panel_io.views import export_view, manifest
@@ -19,8 +20,8 @@ WIDTH = len(FIELDS)
 GROUPS = ["活跃"] * 5 + ["反馈"] * 4 + ["比例", "比例", "时长", "间隔", "比例"]
 
 
-def split_of(uid):
-    digest = hashlib.blake2b(("yambda/split/v1|" + uid).encode(), digest_size=8).digest()
+def split_of(uid, domain="yambda"):
+    digest = hashlib.blake2b(("/".join((domain, "split", "v1|" + uid))).encode(), digest_size=8).digest()
     return "test" if int.from_bytes(digest, "big") % 5 == 0 else "train"
 
 
@@ -33,7 +34,7 @@ def target(q, e):
 
 
 def features(data):
-    """14 列原值和仅在窗口内回看的四周均值、标准差、最大值。缺席期输出零。"""
+    """各列原值和仅在窗口内回看的四周均值、标准差、最大值。缺席期输出零。"""
     present = data[:, :, 0] > 0
     x = np.log1p(data)
     parts = [x]
@@ -65,33 +66,79 @@ def users_per_part(path, limit=4096):
         yield pending
 
 
-def build(path, root, scale):
+def mask_monthly(raw, e):
+    """每四周末发布整月事件总量并回填。三锚点统一剔除这列，避免跨窗列定义变化。"""
+    weeks = np.arange(e - 11, e + 1)
+    release = weeks // 4 * 4 + 3
+    monthly = raw[:, :24, 0].reshape(len(raw), 6, 4).sum(2)
+    source = np.concatenate([raw[:, weeks], monthly[:, weeks // 4, None]], axis=2)
+    # 月中锚点所见的原始值确实含有未来事件。先剔除再做滚动统计。
+    if np.any(release > e) and source.shape[2] != 19:
+        raise ValueError("01 §3.1：金丝雀列位置与登记不一致")
+    return np.delete(source, 18, axis=2)
+
+
+def build(path, root, scale, clusters=None):
+    layout = LAYOUTS[scale]
+    anchors = layout.anchors
+    fields, groups, weeks = FIELDS, GROUPS, WEEKS
+    fitted = []
+    if layout == VK:
+        from adapters.vk import FIELDS as vk_fields
+
+        fields, weeks = vk_fields, 26
+        groups = ["活跃"] * 3 + ["反馈"] * 6 + ["时长"] * 5 + ["时长簇"] * 4
+        if clusters is None:
+            raise ValueError("01 §9：需要冻结簇定义")
+        info = json.loads(clusters.read_text())
+        if info["max_period"] != 11 or len(info["centers"]) != 4:
+            raise ValueError("01 §9：时长簇截止期或数量不符")
+        fitted = [
+            dict(
+                name="duration_clusters",
+                max_period=11,
+                sha256=hashlib.sha256(clusters.read_bytes()).hexdigest(),
+            )
+        ]
+    width = len(fields)
     root.mkdir(parents=True, exist_ok=False)
-    columns = [f"c_{i:03}" for i in range(4 * WIDTH)]
-    labels = {a: [] for a in ANCHORS}
-    for a in ANCHORS:
+    columns = [f"c_{i:03}" for i in range(4 * width)]
+    labels = {a: [] for a in anchors}
+    for a in anchors:
         (root / "full" / a / "features").mkdir(parents=True)
     for part, frame in enumerate(users_per_part(path)):
         if frame.duplicated(["uid", "week"]).any():
             raise ValueError("01 §6：同一用户同一周重现")
+        if not frame.week.between(0, weeks - 1).all():
+            raise ValueError("01 §3：周号越界")
         idx, ids = pd.factorize(frame.uid, sort=True)
         users = [f"u{int(i):010}" for i in ids]
-        raw = np.zeros((len(ids), WEEKS, WIDTH), dtype=np.float32)
-        raw[idx, frame.week.to_numpy()] = frame[list(FIELDS)].to_numpy()
-        for a, e in ANCHORS.items():
+        raw = np.zeros((len(ids), weeks, width), dtype=np.float32)
+        raw[idx, frame.week.to_numpy()] = frame[list(fields)].to_numpy()
+        for a, e in anchors.items():
             # 锚点之前从未出现的用户不能靠未来事件进入特征表。
             keep = raw[:, : e + 1, 0].sum(1) > 0
             u = np.asarray(users)[keep]
             y = target(raw[keep, :, 2], e)
-            labels[a].append(pd.DataFrame(dict(user_id=u, split=[split_of(i) for i in u], drop_50=y)))
-            f, present = features(raw[keep, e - 11 : e + 1])
+            labels[a].append(
+                pd.DataFrame(
+                    dict(
+                        user_id=u,
+                        split=[split_of(i, "vk" if layout == VK else "yambda") for i in u],
+                        drop_50=y,
+                    )
+                )
+            )
+            f, present = features(
+                mask_monthly(raw[keep], e) if layout == VK else raw[keep, e - 11 : e + 1]
+            )
             x = pd.DataFrame(f.reshape(-1, len(columns)), columns=columns)
             x.insert(0, "present", present.ravel().astype("int8"))
             x.insert(0, "period", np.tile(np.arange(12, dtype="int16"), len(u)))
             x.insert(0, "user_id", np.repeat(u, 12))
             x.to_parquet(root / "full" / a / "features" / f"part-{part:05}.parquet", index=False)
     summary = {}
-    for a, e in ANCHORS.items():
+    for a, e in anchors.items():
         d = root / "full" / a
         lab = pd.concat(labels[a], ignore_index=True)
         lab.to_parquet(d / "labels.parquet", index=False)
@@ -117,7 +164,7 @@ def build(path, root, scale):
         )
         meta = dict(
             contract_version="0.4",
-            dataset="yambda_" + scale,
+            dataset=layout.dataset,
             anchor=a,
             period_unit="week",
             n_periods=12,
@@ -127,18 +174,19 @@ def build(path, root, scale):
                 dict(
                     name=k,
                     kind="numeric",
-                    group=GROUPS[i % WIDTH],
-                    transform="log1p" if i < WIDTH else "none",
+                    group=groups[i % width],
+                    transform="log1p" if i < width else "none",
                 )
                 for i, k in enumerate(columns)
             ],
             static=[],
             tasks=[task],
             split_source="adapter",
-            backfilled=[],
+            backfilled=[dict(source_index=18, action="dropped")] if layout == VK else [],
+            fitted=fitted,
         )
         (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-        training = a != "A03"
+        training = e != layout.ends[2]
         dest = root / ("train" if training else "inference") / a
         export_view(d, dest, training=training)
         summary[a] = dict(
@@ -147,7 +195,7 @@ def build(path, root, scale):
             eval_users=len(listed),
             digest=spec["sha256"],
         )
-        if a == "A01":
+        if e == layout.ends[0]:
             summary[a]["train_positive_rate"] = float(lab.loc[lab.split == "train", TASK].mean())
         print(a, summary[a], flush=True)
     (root / "build.json").write_text(
@@ -159,6 +207,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("weekly", type=Path)
     p.add_argument("out", type=Path)
-    p.add_argument("scale", choices=("50m", "500m"))
+    p.add_argument("scale", choices=tuple(LAYOUTS))
+    p.add_argument("--clusters", type=Path)
     args = p.parse_args()
-    build(args.weekly, args.out, args.scale)
+    build(args.weekly, args.out, args.scale, args.clusters)

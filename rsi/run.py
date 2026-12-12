@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 
+from adapters.layout import LAYOUTS, VK, check_clusters
+
 TASK = "drop_50"
 ARTIFACTS = (
     "train_report.json",
@@ -19,7 +21,7 @@ ARTIFACTS = (
     "config.json",
     "model.safetensors",
 )
-SEEDS = {"50m": [17], "500m": [17, 29, 43]}
+SEEDS = {"50m": [17], "500m": [17, 29, 43], "vk": [17, 29, 43]}
 ARMS = {"linear": 0, "ple": 8}
 
 
@@ -117,13 +119,16 @@ def exclusive(root):
 def execute(args):
     root = args.out
     seeds = SEEDS[args.scale]
-    train_id, pred_id = [f"yambda_{args.scale}/{a}" for a in ("A02", "A03")]
+    layout = LAYOUTS[args.scale]
+    train_id, pred_id = layout.panel(2), layout.panel(3)
     for path, name, role in [(args.train, train_id, "train"), (args.predict, pred_id, "inference")]:
         receipt = read(path / "receipt.json")
         if receipt["validated"] != name or receipt["role"] != role:
             raise ValueError("01 §9：数据源、锚点或角色不符")
+    if layout == VK:
+        check_clusters([args.train, args.predict])
     plan = dict(
-        question="YAM-DROP-001",
+        question=layout.question,
         task=TASK,
         scale=args.scale,
         expect="更高",
@@ -226,7 +231,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     for key in ("train", "predict", "out"):
         p.add_argument("--" + key, type=Path, required=True)
-    p.add_argument("--scale", choices=["50m", "500m"], required=True)
+    p.add_argument("--scale", choices=tuple(SEEDS), required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--image", required=True)
     p.add_argument("--budget", type=int, required=True)
