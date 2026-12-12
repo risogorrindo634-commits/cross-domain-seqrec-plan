@@ -33,3 +33,9 @@ python -m rsi.run --scale vk --train "$FIT" --predict "$INFER" --out "$RUN" \
 python -m rsi.check --root "$RUN" --panel "$EVAL" --out "$REPORT"
 python -m rsi.audit --runs "$RUN" --out "$COSTS"
 ```
+
+### 多卡并发
+
+在同一 Linux 容器中只暴露分配给本次试验的卡。多卡执行前先核验每个 ASCEND_RT_VISIBLE_DEVICES 编号对应单独的可见设备。向 rsi.run 传入 `--slots 4` 可同时跑四个独立单卡作业。每个进程使用自己的逻辑 0 号卡，批大小与优化步数不变。默认串行。如先用 --pilot 跑完第一趟，移除 --pilot 并加 --slots 4 即可分两批完成剩余五趟。
+
+执行器按未完成的作业数均分剩余卡秒，下一批按实际耗时重新计算。任一作业失败，同批作业结算后停止。外层独占运行目录，线程间串行更新账本。运行计划里的 version 对应冻结的训练代码，试验中途更新调度器时另记 runner_sha256。并行缩短的是等待时间，预算按各个作业的卡秒累加。单个模型的分布式训练不在此选项范围内。

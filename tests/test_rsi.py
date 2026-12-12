@@ -153,3 +153,44 @@ def test_cost_rollup_counts_failures_and_locked_review(tmp_path):
     atomic(tmp_path / "trials.json", trials)
     with pytest.raises(ValueError):
         summarize([tmp_path])
+
+
+def test_parallel_failure_settles_wave_without_retry(tmp_path, monkeypatch):
+    """并发失败时已启动的同批作业均要计费，后续批不能启动。"""
+    import threading
+    import subprocess
+    from argparse import Namespace
+    from rsi.run import train_pair, atomic, read
+
+    for name, role in [("A02", "train"), ("A03", "inference")]:
+        d = tmp_path / name
+        d.mkdir()
+        atomic(d / "receipt.json", dict(role=role, validated=f"yambda_500m/{name}"))
+    args = Namespace(
+        out=tmp_path / "runs",
+        scale="500m",
+        train=tmp_path / "A02",
+        predict=tmp_path / "A03",
+        version="test",
+        image="test",
+        budget=100,
+        pilot=False,
+        slots=4,
+    )
+    slots = set()
+    barrier = threading.Barrier(4, timeout=10)
+
+    def fail(cmd, **kwargs):
+        assert kwargs["timeout"] <= 100 / 6
+        slots.add(cmd[1])
+        barrier.wait()
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        train_pair(args)
+    assert slots == {f"ASCEND_RT_VISIBLE_DEVICES={i}" for i in range(4)}
+    events = read(args.out / "trials.json")
+    assert len(events) == 4 and all(e["state"] == "failed" and e["seconds"] > 0 for e in events)
+    with pytest.raises(RuntimeError):
+        train_pair(args)
