@@ -27,12 +27,15 @@ panel-io = "panel_io.cli:main"
 panel-eval = "evaluator.cli:main"
 panel-doctor = "tools.doctor:main"
 panel-selftest = "tools.selftest:main"
+panel-download = "adapters.download:main"
+panel-land = "adapters.land:main"
+panel-build-panel = "adapters.build_panel:main"
 ascend-check = "tools.ascend_check:main"
 panel-train = "train:main"
 panel-predict = "predict:main"
 
 [tool.setuptools]
-packages = ["panel_io", "evaluator", "ledger", "model", "tools"]
+packages = ["panel_io", "evaluator", "ledger", "model", "tools", "adapters", "adapters.yambda", "adapters.vk_lsvd"]
 py-modules = ["train", "predict"]
 
 [tool.pytest.ini_options]
