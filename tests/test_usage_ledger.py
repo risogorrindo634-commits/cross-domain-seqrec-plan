@@ -317,3 +317,12 @@ def test_data_use_json_follows_the_contract_shape():
         panel="yambda_500m/A01", use="pretrain", reads="features", cutoff=19, dataset="yambda_500m"
     )
     assert "split" not in features.to_json(), "读特征没有 split，不要填一个空的进去"
+
+
+def test_feature_reader_never_opens_labels(panel, ledger, monkeypatch):
+    def forbidden():
+        pytest.fail("01 §9：特征读取触碰了标签表")
+
+    monkeypatch.setattr(ledger.source_of(panel.meta()), "labels", forbidden)
+    reader = ledger.open_features(panel.meta(), "norm_stats")
+    assert reader.n_users and next(iter(reader)).label is None

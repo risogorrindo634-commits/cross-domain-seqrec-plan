@@ -1,0 +1,169 @@
+"""Yambda 观测窗口、用户分片、视图隔离及秩融合的反例。"""
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+pa = pytest.importorskip("pyarrow")
+import pyarrow.parquet as pq
+
+from adapters.panels import WIDTH, features, target, users_per_part, split_of, build
+from adapters.yambda import WEEK, WEEKS, aggregate, summarize
+from gbdt.fusion import fuse
+from gbdt.yambda import read_matrix
+from panel_io.views import verify_view, manifest
+
+
+def events(uid, ts, kind="listen", ratio=50):
+    return dict(
+        uid=uid,
+        timestamp=ts,
+        event_type=kind,
+        played_ratio_pct=ratio,
+        track_length_seconds=100,
+        is_organic=True,
+        item_id=4,
+    )
+
+
+def test_boundaries_and_repeated_tracks():
+    a = pa.Table.from_pylist(
+        [
+            events(1, 0, ratio=49),
+            events(1, WEEK - 1),
+            events(1, WEEK),
+            events(1, WEEK, "like"),
+            events(2, WEEK),
+        ]
+    )
+    one, two, three = summarize(a).to_pylist()
+    assert (one["days"], one["tracks"], one["qualified"], one["listens"]) == (2, 1, 1, 2)
+    assert one["seconds"] == 99
+    assert (two["week"], two["likes"], two["qualified"], three["days"]) == (1, 1, 1, 1)
+
+
+@pytest.mark.parametrize("event", [events(2, -1), events(1, 5), events(2, 5, "skip")])
+def test_malformed_event(event):
+    with pytest.raises(ValueError):
+        summarize(pa.Table.from_pylist([events(2, 4), event]))
+
+
+def test_batch_boundaries_and_incomplete_weeks(tmp_path):
+    src = tmp_path / "input.parquet"
+    out = tmp_path / "weekly.parquet"
+    rows = [events(i, j * WEEK) for i in range(1, 4) for j in range(WEEKS + 1)]
+    pq.write_table(pa.Table.from_pylist(rows), src)
+    aggregate(src, out, batch_size=3)
+    assert pq.read_table(out).num_rows == 3 * WEEKS
+    parts = list(users_per_part(out, limit=1))
+    assert [len(part) for part in parts] == [WEEKS] * 3
+    pq.write_table(pa.Table.from_pylist(rows[:3]), src)
+    with pytest.raises(ValueError, match="整周"):
+        aggregate(src, out)
+    assert pq.read_table(out).num_rows == 3 * WEEKS
+
+
+def test_label_observation_and_strict_inequality():
+    q = np.zeros((4, 16))
+    q[:, 11] = [19, 20, 20, 21]
+    q[:, 15] = [0, 9, 10, 10]
+    y = target(q, 11)
+    assert pd.isna(y[0]) and list(y[1:]) == [1, 0, 1]
+    with pytest.raises(ValueError, match="观察期"):
+        target(q[:, :15], 11)
+
+
+def test_no_backfill_or_future():
+    data = np.ones((1, 12, WIDTH))
+    data[:, 6, :] = 0
+    x, present = features(data)
+    assert not present[0, 6] and not x[0, 6].any()
+    data[:, 7:] = 8000
+    assert np.array_equal(features(data)[0][:, :7], x[:, :7])
+
+
+def test_panel_rebuild_and_isolation(tmp_path):
+    rows = [
+        events(i, w * WEEK + j)
+        for i in range(40)
+        for w in range(WEEKS)
+        for j in range(1 if i % 2 and w % 8 >= 4 else 6)
+    ]
+    rows.append(events(100, WEEK * 22))
+    path = tmp_path / "weeks.parquet"
+    pq.write_table(summarize(pa.Table.from_pylist(rows)), path)
+    root = tmp_path / "p"
+    build(path, root, "50m")
+    with pytest.raises(ValueError, match="截止期"):
+        read_matrix(root / "train/A02", "A02")
+    build(path, tmp_path / "q", "50m")
+    assert (root / "build.json").read_bytes() == (tmp_path / "q/build.json").read_bytes()
+    train = root / "train/A02"
+    pred = root / "inference/A03"
+    assert verify_view(train, "yambda_50m/A02", "train")
+    assert verify_view(pred, "yambda_50m/A03", "inference")
+    assert not (pred / "labels.parquet").exists()
+    assert "positive_rate" not in (pred / "meta.json").read_text()
+    lab = pd.read_parquet(train / "labels.parquet")
+    assert set(lab.split) == {"train"} and set(lab.user_id.map(split_of)) == {"train"}
+    assert len(pd.read_parquet(root / "full/A01/labels.parquet")) == 40
+    assert len(pd.read_parquet(root / "full/A03/labels.parquet")) == 41
+    assert set(lab.user_id).isdisjoint(pd.read_parquet(pred / "eval_users/drop_50.parquet").user_id)
+    with pytest.raises(ValueError):
+        verify_view(root / "full/A03", "yambda_50m/A03", "train")
+    with pytest.raises(ValueError):
+        verify_view(pred, "yambda_50m/A03", "train")
+    lab.to_parquet(pred / "labels.parquet")
+    with pytest.raises(ValueError, match="回执"):
+        verify_view(pred, "yambda_50m/A03", "inference")
+    receipt = pred / "receipt.json"
+    receipt.write_text(json.dumps(dict(json.loads(receipt.read_text()), files=manifest(pred))))
+    with pytest.raises(ValueError, match="不得带标签"):
+        verify_view(pred, "yambda_50m/A03", "inference")
+
+
+def test_duplicate_user_week(tmp_path):
+    path = tmp_path / "weeks.parquet"
+    pq.write_table(pa.table({"uid": [1, 1], "week": [2, 2]}), path)
+    with pytest.raises(ValueError, match="重现"):
+        build(path, tmp_path / "p", "50m")
+
+
+def test_rank_fusion():
+    x = pd.Series([0.1, 0.1, 0.7], index=list("abc"))
+    y = pd.Series([0.1, 0.2, 0.4], index=list("cba"))
+    np.testing.assert_allclose(fuse(x, y), [4.5 / 6, 3.5 / 6, 4 / 6])
+    for bad in [y.iloc[:2], y.rename(index={"b": "a"}), y * 100, y * np.nan]:
+        with pytest.raises(ValueError):
+            fuse(x, bad)
+
+
+def test_baseline_checks_anchor_and_layout(tmp_path):
+    rows = [
+        events(i, w * WEEK + j)
+        for i in range(40)
+        for w in range(WEEKS)
+        for j in range(1 if i % 2 and w % 8 >= 4 else 6)
+    ]
+    path = tmp_path / "weeks.parquet"
+    pq.write_table(summarize(pa.Table.from_pylist(rows)), path)
+    root = tmp_path / "p"
+    build(path, root, "500m")
+    train = root / "train/A02"
+    with pytest.raises(ValueError, match="截止期"):
+        read_matrix(train, "A01")
+    users, activity, x, y = read_matrix(train, "A02")
+    assert len(users) == len(y) and x.shape == (len(users), 12 * (4 * WIDTH + 1) + 4)
+    assert np.allclose(activity[:, 0], 24)
+    ids, _, _, y = read_matrix(root / "inference/A03", "A03")
+    assert y is None and set(users).isdisjoint(ids)
+    fragment = next((train / "features").glob("*.parquet"))
+    bad = pd.read_parquet(fragment).iloc[::-1]
+    fragment.unlink()
+    bad.to_parquet(fragment, index=False)
+    receipt = train / "receipt.json"
+    receipt.write_text(json.dumps(dict(json.loads(receipt.read_text()), files=manifest(train))))
+    with pytest.raises(ValueError, match="连续"):
+        read_matrix(train, "A02")

@@ -82,7 +82,8 @@ class ColumnTemporalEncoder(nn.Module):
             x = x.permute(0, 2, 3, 1).reshape(b * c, d, p)
             x = pw(dw(x))
             x = x.reshape(b, c, d, p).permute(0, 3, 1, 2)
-            h = h + self.act(x)
+            # 昇腾 GELU 要求输入连续，转置后显式整理内存。
+            h = h + self.act(x.contiguous())
         return h
 
 

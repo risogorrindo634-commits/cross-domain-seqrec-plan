@@ -12,7 +12,7 @@
 里有一条静态扫描在守这件事：它扫 `train.py`、`predict.py` 和 `model/`，一旦出现
 `PanelReader(` 就报错。
 
-M3 是骨架。`model/net.py` 的 `PanelNet` 刻意什么都不建模，M4 才实装。
+只启用已实现的单任务、单锚点监督训练。
 """
 
 from __future__ import annotations
@@ -50,6 +50,7 @@ from panel_io.hashing import SALTS
 from panel_io.meta import PanelMeta
 from panel_io.reader import UserFilter
 from panel_io.validate import validate_source
+from panel_io.views import verify_view
 
 #: 03 §1 登记的契约版本，进报告，方便日后对账。
 CONTRACT_VERSIONS = {"01": "0.4", "02": "0.4", "03": "0.3"}
@@ -94,7 +95,8 @@ def _validate_panels(metas: Sequence[tuple[PanelMeta, Path]], ledger: UsageLedge
     """每个面板先过一遍 01 §10 的校验。不符合 01 的输入直接报错（03 §5）。"""
     report: list[dict[str, Any]] = []
     for meta, path in metas:
-        violations = validate_source(meta, ledger.source_of(meta))
+        prepared = verify_view(path, meta.panel_id, "train")
+        violations = [] if prepared else validate_source(meta, ledger.source_of(meta))
         if violations:
             lines = "\n".join(f"  - {v.rule}：{v.detail}" for v in violations[:10])
             raise TrainError(
@@ -133,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     device = resolve_device(args.devices)
     seed_everything(args.seed)
 
-    primary, primary_path = panels[0]
+    primary, _ = panels[0]
     if len(panels) > 1:
         # 多面板联合训练要先对齐列定义，再按样本自己的锚点算 usable（方案 joint_loss）。
         # M3 不做：它会把 M4 的多任务头和锚点掩码提前写成猜测。
@@ -142,52 +144,9 @@ def main(argv: list[str] | None = None) -> int:
             " usable 掩码（方案 joint_loss），随 M4 的多任务头一起做；M3 先用一个面板"
         )
 
-    # 2. 拟合归一化统计量：读特征，截止期 = feature_end（01 §9）。
-    norm_readers = [
-        ledger.open_features(
-            meta,
-            "norm_stats",
-            batch_size=recipe.train.batch_size,
-            seed=args.seed,
-            column_chunks=recipe.model.column_chunks,
-        )
-        for meta, _ in [(primary, primary_path), *pretrain]
-    ]
-
-    plan = ColumnPlan.from_meta(primary)
-    n_numeric = plan.n_numeric
-    model = PanelNet(recipe.model, meta_fingerprint(primary), plan=plan).to(device)
-
-    norm_batches = fit_normalizer(model, norm_readers, device)
-
-    # 3. --init：按组继承权重，并把那个模型登记的 data_usage 原样挂进来（01 §9）。
-    inherited_usage = None
-    inherited_weights = None
-    if args.init is not None:
-        inherited_usage = ledger.inherit(args.init)
-        inherited_weights = load_init(model, args.init, recipe.train.init_groups)
-
-    # 4. 预训练：只读特征（03 §1：--pretrain-panel 只读特征，可以没有标签）。
-    #    M3 的骨架没有自监督目标，所以这里只在 recipe 要求时读一遍并登记，不假装训了。
-    pretrain_note = None
-    if recipe.train.pretrain_epochs > 0:
-        if not pretrain:
-            raise TrainError("recipe 里 pretrain_epochs > 0，但没有给 --pretrain-panel")
-        for meta, _ in pretrain:
-            ledger.open_features(
-                meta,
-                "pretrain",
-                batch_size=recipe.train.batch_size,
-                seed=args.seed,
-                shuffle=True,
-                column_chunks=recipe.model.column_chunks,
-            )
-        pretrain_note = (
-            "按 recipe 读了预训练面板的特征并登记，但 M3 的骨架没有自监督目标，"
-            "权重没有被预训练改动；预训练目标在 M4 随模型实装一起做"
-        )
-
-    # 5. 监督训练：读标签，截止期 = 该任务的 available_at（01 §9）。
+    if pretrain or recipe.train.pretrain_epochs:
+        raise TrainError("03 §1：尚未实现自监督目标，不接受预训练面板或预训练轮数")
+    # 2. 监督训练：读标签，截止期 = 该任务的 available_at（01 §9）。
     #    split 只能是 'train'——账本对 'test' 直接抛错（01 §8 规则 2）。
     #    验证集按 user_id 的确定性哈希从 train 里切（01 §8 规则 2 允许），用 val_split
     #    这个盐，不与低资源阶梯共用（方案 审视（三））。
@@ -221,6 +180,27 @@ def main(argv: list[str] | None = None) -> int:
             f"面板 {primary.panel_id} 上任务 {args.task!r} 的 split = 'train' 人群切完验证集"
             " 之后是空的；调小 val_fraction 或者检查 labels 表"
         )
+    # 资格由已经过账本检查的读取器给出。避免特征侧自行翻标签、重新计算训练人群。
+    fitting = UserFilter(eligible=train_reader.selected_users)
+    norm_readers = [ledger.open_features(
+        primary, "norm_stats", user_filter=fitting, batch_size=recipe.train.batch_size,
+        seed=args.seed, column_chunks=recipe.model.column_chunks,
+    )]
+
+    plan = ColumnPlan.from_meta(primary)
+    n_numeric = plan.n_numeric
+    model = PanelNet(recipe.model, meta_fingerprint(primary), plan=plan)
+
+    norm_batches = fit_normalizer(model, norm_readers, device)
+    model.to(device)
+
+    # 3. --init：按组继承权重，并把那个模型登记的 data_usage 原样挂进来（01 §9）。
+    inherited_usage = None
+    inherited_weights = None
+    if args.init is not None:
+        inherited_usage = ledger.inherit(args.init)
+        inherited_weights = load_init(model, args.init, recipe.train.init_groups)
+
     if not args.quiet:
         print(
             f"train: {primary.panel_id} / {args.task}，"
@@ -328,8 +308,6 @@ def main(argv: list[str] | None = None) -> int:
             "dir": inherited_usage.from_init,
             "weights": None if inherited_weights is None else inherited_weights.to_json(),
         }
-    if pretrain_note is not None:
-        report["pretrain_note"] = pretrain_note
     if args.unsafe_read or ledger.unsafe_reads:
         # 方案 风险 1 的戳。打开过开关就记，哪怕一次都没真的绕过——「这一轮允许绕过」
         # 本身就是读报告的人该看见的事。

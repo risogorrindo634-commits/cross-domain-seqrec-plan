@@ -595,3 +595,54 @@ def test_selftest_passes_end_to_end(tmp_path):
     failed = [f"{r.name}: {r.detail}" for r in results if not r.ok]
     assert not failed, "selftest 没全过：" + "；".join(failed)
     assert len(results) == 8
+
+
+def test_fit_statistics_only_on_supervised_training_users(trained):
+    reads = json.loads((trained / TRAIN_REPORT_FILE).read_text())["ledger"]["reads"]
+    norm, = [r for r in reads if r["use"] == "norm_stats"]
+    train, val = [r for r in reads if r["use"] == "finetune"]
+    assert norm["n_users"] == train["n_users"] < train["n_users"] + val["n_users"]
+
+
+def test_model_task_must_match(trained, tmp_path, panel_dir):
+    import shutil
+    model = tmp_path / "model"
+    shutil.copytree(trained, model)
+    config = model / CONFIG_FILE
+    config.write_text(json.dumps(dict(json.loads(config.read_text()), task="other")))
+    with pytest.raises(predict_entry.PredictError, match="单头"):
+        predict_entry.main(["--panel", str(panel_dir), "--task", "churn", "--model", str(model),
+                            "--out", str(tmp_path / "out")])
+
+
+def test_holdout_features_cannot_change_statistics(tmp_path):
+    """固定拟合样本，任意放大验证与测试特征也不能改变均值或分段点。"""
+    from safetensors.torch import load_file
+    from panel_io.hashing import keep_fraction
+    from panel_io.views import export_view
+
+    panel = make_panel(SynthConfig(n_users=300, n_periods=6, n_numeric=3, tasks=("churn",), seed=11))
+    holdout = {r.user_id for r in panel.labels.itertuples()
+               if r.split == "test" or keep_fraction(r.user_id, 0.25, "val_split")}
+    assert holdout
+    recipe = json.loads(SMOKE_RECIPE.read_text())
+    recipe["train"]["epochs"] = 1
+    path = tmp_path / "recipe.json"
+    path.write_text(json.dumps(recipe))
+    def fit(name):
+        full = tmp_path / name
+        panel.write(full)
+        view = tmp_path / (name + "_view")
+        export_view(full, view, training=True)
+        out = tmp_path / (name + "_out")
+        train_entry.main(["--panel",str(view),"--out",str(out),"--seed","11","--task","churn",
+                          "--recipe",str(path),"--quiet"])
+        return load_file(str(out / WEIGHTS_FILE))
+    before=fit("base")
+    features=panel.features
+    mask=features.user_id.isin(holdout) & (features.present==1)
+    assert mask.any()
+    features.loc[mask,"c_000"]+=1000
+    after=fit("perturbed")
+    for key in ("norm.mean","norm.std","norm.bins.edges"):
+        assert torch.equal(before[key],after[key])

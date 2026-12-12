@@ -587,3 +587,10 @@ def test_the_operator_scan_would_catch_a_relapse():
         if isinstance(n, ast.Attribute) and n.attr in FORBIDDEN_CALLS
     ]
     assert found == ["scaled_dot_product_attention"]
+
+
+def test_histogram_remains_on_host():
+    bins = QuantileBins(n_cols=4, n_bins=8).to("meta")
+    assert bins.edges.device.type == "meta"
+    assert bins.counts.device.type == "cpu"
+    assert "counts" not in bins.state_dict()
