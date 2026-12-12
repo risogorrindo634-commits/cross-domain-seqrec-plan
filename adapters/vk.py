@@ -32,12 +32,14 @@ FIELDS = (
 )
 
 
-def cohort(ids):
+def cohort(ids, bucket=0):
     """整数混合后固定取八分之一，与训练、验证切分无关。"""
+    if bucket not in (0, 1):
+        raise ValueError("06 §3.2：仅登记首轮和独立复核两个样本")
     x = ids.astype(np.uint64) + np.uint64(0x9E3779B97F4A7C15)
     x = (x ^ (x >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> 27)) * np.uint64(0x94D049BB133111EB)
-    return ((x ^ (x >> 31)) & 7) == 0
+    return ((x ^ (x >> 31)) & 7) == bucket
 
 
 def durations(items):
@@ -50,7 +52,7 @@ def durations(items):
     return lut
 
 
-def sample(file, week, lut, out):
+def sample(file, week, lut, out, bucket=0):
     path = out / f"part-{week:02}.parquet"
     cols = ["user_id", "item_id", "timespent", *FLAGS]
     writer = None
@@ -59,12 +61,12 @@ def sample(file, week, lut, out):
         for b in pq.ParquetFile(file).iter_batches(batch_size=1048576, columns=cols, use_threads=False):
             if any(c.null_count for c in b.columns):
                 raise ValueError("01 §6：交互字段缺失")
-            mask = cohort(b.column(0).to_numpy())
+            mask = cohort(b.column(0).to_numpy(), bucket)
             u, i, t, *flags = [c.to_numpy(zero_copy_only=False)[mask] for c in b.columns]
             if (i >= len(lut)).any() or (lut[i] == 0).any():
                 raise ValueError("01 §6：物品未匹配有效时长")
             d = lut[i]
-            if week <= 11:
+            if bucket == 0 and week <= 11:
                 # 仅使用训练侧用户，验证及未来事件不能影响簇边界。
                 keys, inv = np.unique(u, return_inverse=True)
                 fit = np.array([fit_user(int(k)) for k in keys], dtype=bool)
@@ -141,15 +143,28 @@ def summarize(path, week, c):
     )
 
 
-def aggregate(events, items, out, workers):
+def aggregate(events, items, out, workers, frozen=None):
     out.mkdir(parents=True, exist_ok=False)
     files = [events / ("train" if w < 25 else "validation") / f"week_{w:02}.parquet" for w in range(26)]
     if not all(p.is_file() for p in files):
         raise ValueError("01 §3：缺少训练或验证周")
+    # 复核样本固定为另一桶，簇定义只从首轮读取，绝不在复核人群重新拟合。
+    bucket = int(frozen is not None)
+    if frozen is not None:
+        info = json.loads(frozen.read_text())
+        c = np.asarray(info["centers"], dtype=float)
+        if (
+            info["max_period"] != 11
+            or c.shape != (4,)
+            or not np.isfinite(c).all()
+            or not (np.diff(c) > 0).all()
+        ):
+            raise ValueError("01 §9：首轮冻结簇的拟合期或中心错误")
     lut = durations(items)
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        hist = list(pool.map(lambda w: sample(files[w], w, lut, out), range(26)))
-        c = centers(dict(enumerate(hist[:12])))
+        hist = list(pool.map(lambda w: sample(files[w], w, lut, out, bucket), range(26)))
+        if frozen is None:
+            c = centers(dict(enumerate(hist[:12])))
         frames = list(pool.map(lambda w: summarize(out / f"part-{w:02}.parquet", w, c), range(26)))
     weekly = pd.concat(frames, ignore_index=True).sort_values(["uid", "week"])
     weekly.to_parquet(out / "weekly.parquet", index=False)
@@ -159,7 +174,11 @@ def aggregate(events, items, out, workers):
         users=int(weekly.uid.nunique()),
         events=int(weekly.events.astype("int64").sum()),
     )
-    (out / "clusters.json").write_text(json.dumps(info, indent=2))
+    if frozen is None:
+        (out / "clusters.json").write_text(json.dumps(info, indent=2))
+    else:
+        (out / "clusters.json").write_bytes(frozen.read_bytes())
+        (out / "holdout.json").write_text(json.dumps(dict(info, bucket=bucket), indent=2))
     print(info, flush=True)
 
 
@@ -168,4 +187,5 @@ if __name__ == "__main__":
     for key in ("events", "items", "out"):
         p.add_argument("--" + key, type=Path, required=True)
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--frozen", type=Path, help="只在复核时传入首轮的时长簇文件")
     aggregate(**vars(p.parse_args()))

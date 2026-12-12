@@ -78,13 +78,15 @@ def mask_monthly(raw, e):
     return np.delete(source, 18, axis=2)
 
 
-def build(path, root, scale, clusters=None):
+def build(path, root, scale, clusters=None, *, holdout=False):
     layout = LAYOUTS[scale]
-    anchors = layout.anchors
+    if holdout and layout != VK:
+        raise ValueError("06 §3.2：当前独立用户复核仅登记 VK")
+    anchors = {"B03": 21} if holdout else layout.anchors
     fields, groups, weeks = FIELDS, GROUPS, WEEKS
     fitted = []
     if layout == VK:
-        from adapters.vk import FIELDS as vk_fields
+        from adapters.vk import FIELDS as vk_fields, cohort
 
         fields, weeks = vk_fields, 26
         groups = ["活跃"] * 3 + ["反馈"] * 6 + ["时长"] * 5 + ["时长簇"] * 4
@@ -112,6 +114,8 @@ def build(path, root, scale, clusters=None):
         if not frame.week.between(0, weeks - 1).all():
             raise ValueError("01 §3：周号越界")
         idx, ids = pd.factorize(frame.uid, sort=True)
+        if layout == VK and not cohort(np.asarray(ids), int(holdout)).all():
+            raise ValueError("06 §3.2：周表混入未登记的用户桶")
         users = [f"u{int(i):010}" for i in ids]
         raw = np.zeros((len(ids), weeks, width), dtype=np.float32)
         raw[idx, frame.week.to_numpy()] = frame[list(fields)].to_numpy()
@@ -209,5 +213,6 @@ if __name__ == "__main__":
     p.add_argument("out", type=Path)
     p.add_argument("scale", choices=tuple(LAYOUTS))
     p.add_argument("--clusters", type=Path)
+    p.add_argument("--holdout", action="store_true", help="仅生成 VK 独立用户复核面板 B03")
     args = p.parse_args()
-    build(args.weekly, args.out, args.scale, args.clusters)
+    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout)

@@ -142,3 +142,45 @@ def test_guard_uses_vk_cutoffs():
     r["data_usage"][1]["cutoff"] = 23
     with pytest.raises(ValueError):
         guard(r, 17, "vk")
+
+
+def test_holdout_does_not_fit_or_reuse_users(vk_panel, tmp_path, monkeypatch):
+    from adapters import vk
+    from rsi.holdout import check_panel
+    from rsi.run import file_hash
+
+    root = vk_panel.parent
+    old = root / "weeks/clusters.json"
+    with pytest.raises(ValueError, match="用户桶"):
+        build(root / "weeks/weekly.parquet", tmp_path / "bad", "vk", old, holdout=True)
+    with pytest.raises(ValueError, match="未登记"):
+        check_panel(vk_panel / "inference/B03", dict(clusters=file_hash(old)))
+    with pytest.raises(ValueError, match="拟合|冻结"):
+        check_panel(vk_panel / "inference/B03", dict(clusters="bad"))
+    pool = np.arange(3200, dtype="uint32")
+    new = pool[cohort(pool, 1)][:120]
+    assert not cohort(new).any()
+    with pytest.raises(ValueError):
+        cohort(pool, 2)
+    before = pool[cohort(pool)][:120]
+    mapping = dict(zip(before, new, strict=True))
+    events = tmp_path / "inputs"
+    for src in (root / "input").glob("*/*.parquet"):
+        dst = events / src.relative_to(root / "input")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        data = pd.read_parquet(src)
+        data["user_id"] = data.user_id.map(mapping)
+        data.to_parquet(dst, index=False)
+
+    def forbidden(*args):
+        pytest.fail("01 §9：复核数据不能拟合簇")
+
+    monkeypatch.setattr(vk, "centers", forbidden)
+    monkeypatch.setattr(vk, "fit_user", forbidden)
+    weeks = tmp_path / "weeks"
+    aggregate(events, root / "items.parquet", weeks, 2, old)
+    assert old.read_bytes() == (weeks / "clusters.json").read_bytes()
+    out = tmp_path / "new"
+    build(weeks / "weekly.parquet", out, "vk", weeks / "clusters.json", holdout=True)
+    assert not (out / "train").exists()
+    assert check_panel(out / "inference/B03", dict(clusters=file_hash(old))).n > 0

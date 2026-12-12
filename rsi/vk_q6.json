@@ -1,0 +1,13 @@
+{
+ "id":"M8-Q6-VK-01",
+ "model":"PLE8 + GBDT 平均秩等权融合",
+ "reference":"GBDT，按已结束的 VK 首轮两个单模型的平均 AUC 事先选定",
+ "expect":"更高","judge_on":"oot","task":"drop_50",
+ "population":"VK ur0.1 同一哈希低三位为 1 的用户，仅 B03 原 test 切分有资格用户，旧样本低三位为 0",
+ "fit":"复用首轮 B02 权重、树模型和时长簇。只做推理，不重训",
+ "seeds":[17,29,43],"noise":"同组对照三种子 AUC 样本标准差，02 §6",
+ "n_boot":1000,"bootstrap_seed":0,
+ "secondary":["融合对 PLE8","分段融合对线性融合","PLE8 对 GBDT（Q5 不低于，delta=0.002）"],
+ "stop":"固定用户、权重与配方，一次主判定后停止。不得据此重选基线或增加种子",
+ "base":"c4a7a391733eaac68644396fd17e6e3f5b010b99"
+}
