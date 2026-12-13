@@ -19,7 +19,9 @@ def check_activity(meta, task, mode):
         or [(c.name, c.kind, c.transform) for c in meta.columns[:3]]
         != [(f"c_{i:03}", "numeric", "log1p") for i in range(3)]
     ):
-        raise ModelError("01 §3、§8：活动分支要求桥数据的十二周对数计数列和 drop_50 任务")
+        raise ModelError(
+            "01 §3、§8：活动分支要求桥数据的十二周对数计数列和 drop_50 任务"
+        )
 
 
 class Activity(nn.Module):
@@ -39,11 +41,13 @@ class Activity(nn.Module):
 
     def features(self, numeric, present):
         # 先屏蔽缺席期再还原计数。四周总量必须先求和再取对数。
-        logs = numeric[:, :, self.start:3] * present
+        logs = numeric[:, :, self.start : 3] * present
         counts = torch.expm1(logs).reshape(logs.size(0), 3, 4, 3 - self.start)
         total = counts.sum(2)
         scale = torch.log1p(total)
-        change = torch.cat((scale[:, 1:] - scale[:, :-1], scale[:, 2:] - scale[:, :1]), 1)
+        change = torch.cat(
+            (scale[:, 1:] - scale[:, :-1], scale[:, 2:] - scale[:, :1]), 1
+        )
         # 加一平滑让整窗无事件时仍有定义。保留周序，使末周突降与首周突降可区分。
         share = counts / (1 + total.unsqueeze(2))
         relative = logs - torch.log1p(total[:, -1:] / 4)
@@ -54,3 +58,38 @@ class Activity(nn.Module):
 
     def forward(self, numeric, present):
         return self.project(self.features(numeric, present))
+
+
+class WindowEncoder(nn.Module):
+    """共享四周编码器。辅助头只看局部历史，不能看到主网络的全窗表示。"""
+
+    def __init__(self, width):
+        super().__init__()
+        self.project = nn.Sequential(
+            nn.Linear(40, width), nn.GELU(), nn.Linear(width, width)
+        )
+        self.forecast = nn.Linear(width, 1)
+
+    def encode(self, logs, present):
+        # 每个窗口独立定标，不能让用于监督的后四周进入尺度估计。
+        counts = torch.expm1(logs)
+        total = counts.sum(dim=-2, keepdim=True)
+        relative = logs - torch.log1p(total / 4)
+        share = counts / (1 + total)
+        features = torch.cat((logs, relative, share, present), dim=-1)
+        return self.project(features.flatten(-2))
+
+    def forward(self, numeric, present):
+        mask = present[:, -4:]
+        return self.encode(numeric[:, -4:, :3] * mask, mask)
+
+    def historical(self, numeric, present):
+        """五对历史窗口，输入起点为第 0 至 4 周，目标最晚到第 11 周。"""
+        logs = numeric[:, :, :3] * present
+        x = torch.stack([logs[:, i : i + 4] for i in range(5)], dim=1)
+        mask = torch.stack([present[:, i : i + 4] for i in range(5)], dim=1)
+        pred = self.forecast(self.encode(x, mask)).squeeze(-1)
+        future = torch.stack([logs[:, i + 4 : i + 8, 2] for i in range(5)], dim=1)
+        base = torch.expm1(x[..., 2]).sum(-1)
+        target = torch.log1p(torch.expm1(future).sum(-1)) - torch.log1p(base)
+        return pred, target.detach()

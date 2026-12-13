@@ -626,3 +626,41 @@ def test_activity_scales_and_empty_history():
     torch.testing.assert_close(features, branch.features(torch.log1p(raw), present))
     with pytest.raises(ModelError):
         Activity("bad", 8, 0)
+
+
+def test_forecast_cannot_see_its_target():
+    from model.activity import WindowEncoder
+
+    encoder = WindowEncoder(16)
+    x = torch.zeros(2, 12, 3)
+    mask = torch.ones(2, 12, 1)
+    pred, target = encoder.historical(x, mask)
+    assert pred.shape == target.shape == (2, 5)
+    for i in range(5):
+        changed = x.clone()
+        changed[:, i + 4:i + 8, 2] = torch.log1p(torch.tensor(2.))
+        p, y = encoder.historical(changed, mask)
+        torch.testing.assert_close(p[:, i], pred[:, i])
+        torch.testing.assert_close(y[:, i], torch.full((2,), np.log(9), dtype=torch.float32))
+    assert not target.requires_grad
+
+
+def test_auxiliary_ignores_unusable_and_trains_shared_encoder():
+    from model.loop import historical_loss
+
+    plan = make_plan(n_periods=12)
+    batch = make_batch(plan, b=3)
+    model = build(plan, activity="qualified", window_encoder=True, input_layer="projection", n_bins=0)
+    numeric = batch.numeric.clone().requires_grad_(True)
+    batch = batch._replace(numeric=numeric, pad_mask=torch.tensor([0., 1., 1.]),
+                           label=torch.tensor([1., float("nan"), 0.]))
+    loss = historical_loss(model, batch)
+    loss.backward()
+    assert numeric.grad[:2].abs().sum() == 0
+    assert model.window.project[0].weight.grad.abs().sum() > 0
+    assert model.window.forecast.weight.grad.abs().sum() > 0
+    assert historical_loss(model, batch._replace(label=None)).item() == 0
+    with torch.no_grad():
+        before = model(batch)
+        model.window.forecast.weight.add_(100)
+        torch.testing.assert_close(before, model(batch))

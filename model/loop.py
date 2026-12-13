@@ -168,6 +168,16 @@ def masked_bce(logit: torch.Tensor, batch: TensorBatch) -> tuple[torch.Tensor, f
     return (per_sample * mask).sum() / n, n
 
 
+def historical_loss(model: PanelNet, batch: TensorBatch) -> torch.Tensor:
+    """每个用户的五个窗口等权。补位和主任务标签未知者均不提供监督。"""
+    if model.window is None:
+        raise TrainError("03 §1：历史预测缺少四周编码器")
+    pred, target = model.window.historical(batch.numeric, batch.present)
+    per_user = nn.functional.smooth_l1_loss(pred, target, reduction="none").mean(dim=1)
+    mask = usable_mask(batch)
+    return (per_user * mask).sum() / mask.sum().clamp_min(1)
+
+
 def fit_normalizer(
     model: PanelNet, readers: Iterable[PanelReader], device: torch.device
 ) -> dict[str, int]:
@@ -266,6 +276,8 @@ def train_epochs(
             optimizer.zero_grad(set_to_none=True)
             loss, n = masked_bce(model(batch), batch)
             if n > 0:
+                if cfg.forecast_weight:
+                    loss = loss + cfg.forecast_weight * historical_loss(model, batch)
                 loss.backward()
                 optimizer.step()
             total += float(loss.item()) * n

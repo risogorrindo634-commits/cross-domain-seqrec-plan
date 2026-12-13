@@ -44,7 +44,7 @@ from typing import Mapping, Sequence
 import torch
 from torch import nn
 
-from model.activity import Activity
+from model.activity import Activity, WindowEncoder
 from model.batch import TensorBatch, masked_mean
 from model.columns import ColumnPlan
 from model.config import NEVER_INHERITED, PARAM_GROUPS, WEIGHTS_FILE, ModelConfig
@@ -218,6 +218,10 @@ class PanelNet(nn.Module):
                 raise ModelError("01 §3：活动分支要求十二周和三列计数")
             self.activity = Activity(cfg.activity, cfg.d_model, cfg.dropout)
 
+        if cfg.window_encoder and cfg.activity != "qualified":
+            raise ModelError("01 §3：四周编码器要求有效观看历史分支")
+        self.window = WindowEncoder(cfg.d_model) if cfg.window_encoder else None
+
     # ------------------------------------------------------------------ 前向
 
     @property
@@ -273,6 +277,8 @@ class PanelNet(nn.Module):
         static = self.mix.static(self.norm.static(batch.static_num), batch.static_enum)
         if self.activity is not None:
             r = r + self.activity(batch.numeric, batch.present)
+        if self.window is not None:
+            r = r + self.window(batch.numeric, batch.present)
         logit = self.head(self.act(r + static)).squeeze(-1)
         return logit + self.shortcut(batch)
 
