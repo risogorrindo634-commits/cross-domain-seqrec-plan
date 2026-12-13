@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if config_payload.get("task") != args.task:
         raise PredictError("03 §1：请求任务与单头模型训练任务不一致")
-    check_activity(meta, args.task, cfg.activity)
+    check_activity(meta, args.task, cfg.activity, cfg.daily_encoder)
     fingerprint = meta_fingerprint(meta)
     trained_on = config_payload.get("meta_fingerprint")
     if trained_on and trained_on != fingerprint:

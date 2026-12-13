@@ -728,3 +728,30 @@ def test_residual_recipe_guards(tmp_path):
             load_recipe(path)
     with pytest.raises(ModelError, match="投影"):
         build(make_plan(), hinge=True)
+
+
+def test_daily_order_mask_gradient_and_schema(tmp_path):
+    from model.config import ConfigError, load_recipe
+    from model.errors import ModelError
+    from model.intraweek import DailyEncoder
+
+    x = torch.zeros(1, 12, 85)
+    present = torch.ones(1, 12, 1)
+    x[0, 0] = 100
+    present[0, 0] = 0
+    x[0, 1, 56] = 4
+    x[0, 11, 76] = 20
+    days = DailyEncoder.sequence(x, present)
+    assert days[0, 7, 0] == 1 and days[0, 83, 2] == 2 and days.sum() == 3
+    cfg = dict(activity="qualified", daily_encoder=True, input_layer="projection", n_bins=0)
+    with pytest.raises(ModelError, match="十二周完整"):
+        build(make_plan(n_periods=12, n_numeric=77), **cfg)
+    plan = make_plan(n_periods=12, n_numeric=85)
+    net = build(plan, **cfg)
+    net(make_batch(plan)).sum().backward()
+    assert net.daily.filters[0].weight.grad.abs().sum() > 0
+    assert not net.param_counts().get("(未分组)")
+    path = tmp_path / "bad.json"
+    path.write_text('{"model":{"daily_encoder":"false"}}')
+    with pytest.raises(ConfigError, match="日序列"):
+        load_recipe(path)

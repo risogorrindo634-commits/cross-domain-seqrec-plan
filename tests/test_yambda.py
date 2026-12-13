@@ -167,3 +167,47 @@ def test_baseline_checks_anchor_and_layout(tmp_path):
     receipt.write_text(json.dumps(dict(json.loads(receipt.read_text()), files=manifest(train))))
     with pytest.raises(ValueError, match="连续"):
         read_matrix(train, "A02")
+
+
+def test_session_boundaries_and_feedback():
+    rows = [events(1, 0), events(1, 1799), events(1, 2000, "like"),
+            events(1, 3599, ratio=20), events(1, WEEK - 1), events(1, WEEK),
+            events(2, WEEK, "like")]
+    a, b, c = summarize(pa.Table.from_pylist(rows), detail=True).to_pylist()
+    assert (a["plays_0"], a["complete_0"], a["time_0"], a["plays_6"]) == (3, 2, 120, 1)
+    assert (a["sessions"], a["singletons"], a["longest_plays"], a["last_plays"]) == (3, 2, 2, 1)
+    assert (a["longest_span"], a["last_span"], a["last_gap"]) == (1799, 0, WEEK - 3600)
+    assert b["sessions"] == 1 and b["max_gap"] == 0
+    assert c["sessions"] == c["plays_0"] == 0
+
+
+def test_intraweek_cutoff_and_schema(tmp_path):
+    from dataclasses import replace
+    from model.activity import check_activity
+    from model.errors import ModelError
+    from panel_io.meta import PanelMeta
+
+    path = tmp_path / "events.parquet"
+    rows = [events(i, w * WEEK + j) for i in range(40) for w in range(WEEKS)
+            for j in range(1 if i % 2 and w % 8 >= 4 else (30 if w == 20 else 6))]
+    frame = summarize(pa.Table.from_pylist(rows), detail=True).to_pandas()
+    frame.to_parquet(path)
+    for level, width in (("daily", 77), ("session", 85)):
+        build(path, tmp_path / level, "500m", detail=level)
+        anchor = tmp_path / level / "full/A02"
+        meta = PanelMeta.load(anchor)
+        x = pd.read_parquet(anchor / "features")
+        assert len(meta.columns) == width
+        assert np.allclose(x.c_056, x.c_001) and x.c_056.max() < 2
+        assert (x.c_057 == 0).all()
+    check_activity(meta, "drop_50", "qualified", True)
+    for bad in (replace(meta, dataset="vk_ur01_eighth"), replace(meta, columns=meta.columns[:-1]),
+                replace(meta, columns=meta.columns[:56] + meta.columns[56:][::-1])):
+        with pytest.raises(ModelError, match="日序列"):
+            check_activity(bad, "drop_50", "qualified", True)
+    with pytest.raises(ValueError, match="周内细分"):
+        build(path, tmp_path / "invalid", "vk", detail="session")
+    frame.loc[0, "plays_0"] += 1
+    frame.to_parquet(path)
+    with pytest.raises(ValueError, match="周汇总"):
+        build(path, tmp_path / "broken", "500m", detail="daily")

@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+from adapters.intraweek import DAILY, SESSIONS
 from adapters.layout import LAYOUTS, VK
 from adapters.yambda import FIELDS, WEEKS
 from panel_io.tables import canonical_user_digest
@@ -107,7 +108,12 @@ def training_parts(path, clusters, extra):
 
 
 
-def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None, confirm=False):
+def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None, confirm=False, detail=None):
+    if detail is not None and (scale != "500m" or detail not in ("daily", "session")):
+        raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列或会话")
+    additional = DAILY if detail else ()
+    if detail == "session":
+        additional += SESSIONS
     if confirm and (not holdout or neural or scale != "vk"):
         raise ValueError("01 §8：桶 3 确认只允许独立的 VK 复核视图")
     if extra is not None and (scale != "vk" or holdout or neural):
@@ -141,7 +147,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         ]
     width = len(fields)
     root.mkdir(parents=True, exist_ok=False)
-    columns = [f"c_{i:03}" for i in range(4 * width)]
+    columns = [f"c_{i:03}" for i in range(4 * width + len(additional))]
     labels = {a: [] for a in anchors}
     for a in anchors:
         (root / "full" / a / "features").mkdir(parents=True)
@@ -161,6 +167,14 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         users = [f"u{int(i):010}" for i in ids]
         raw = np.zeros((len(ids), weeks, width), dtype=np.float32)
         raw[idx, frame.week.to_numpy()] = frame[list(fields)].to_numpy()
+        if additional:
+            values = frame[list(additional)].to_numpy(dtype=np.float32)
+            totals = values[:, :len(DAILY)].reshape(len(frame), 3, 7).sum(2)
+            if (not np.isfinite(values).all() or (values < 0).any()
+                    or not np.allclose(totals, frame[["listens", "qualified", "seconds"]], rtol=1e-6)):
+                raise ValueError("01 §3：周内明细非法或与周汇总不符")
+            within = np.zeros((len(ids), weeks, len(additional)), dtype=np.float32)
+            within[idx, frame.week.to_numpy()] = values
         for a, e in anchors.items():
             # 锚点之前从未出现的用户不能靠未来事件进入特征表。
             keep = raw[:, : e + 1, 0].sum(1) > 0
@@ -178,6 +192,10 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             f, present = features(
                 mask_monthly(raw[keep], e) if layout == VK else raw[keep, e - 11 : e + 1]
             )
+            if additional:
+                # 和主干共用观察边界，保留原列位置及滚动统计定义。
+                daily = np.log1p(within[keep, e - 11 : e + 1])
+                f = np.concatenate((f, daily), axis=2)
             x = pd.DataFrame(f.reshape(-1, len(columns)), columns=columns)
             x.insert(0, "present", present.ravel().astype("int8"))
             x.insert(0, "period", np.tile(np.arange(12, dtype="int16"), len(u)))
@@ -222,8 +240,10 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 dict(
                     name=k,
                     kind="numeric",
-                    group=groups[i % width],
-                    transform="log1p" if i < width else "none",
+                    group=groups[i % width] if i < 4 * width else (
+                        "周内日序列" if i < 4 * width + len(DAILY) else "会话"
+                    ),
+                    transform="log1p" if i < width or i >= 4 * width else "none",
                 )
                 for i, k in enumerate(columns)
             ],
@@ -261,5 +281,6 @@ if __name__ == "__main__":
     p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
     p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
     p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
+    p.add_argument("--detail", choices=("daily", "session"))
     args = p.parse_args()
-    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural, extra=args.extra, confirm=args.confirm)
+    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural, extra=args.extra, confirm=args.confirm, detail=args.detail)

@@ -38,7 +38,7 @@ RESULT_FILE = "result_0.csv"
 #: `norm` 永远重拟合、不继承：按位置的归一化统计量是在新面板上算的，继承过来就等于把
 #: 旧面板的分布带进来，而那份分布有自己的截止期。
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
-    "projection": ("enc.", "mix.", "hinge."),  # 按域
+    "projection": ("enc.", "mix.", "hinge.", "daily."),  # 按域
     "body": ("body.", "readout.", "residual."),  # 共享
     "head": ("head.", "skip.", "activity.", "window."),  # 按任务，skip 是线性捷径
     "norm": ("norm.",),  # 永远重拟合，不继承
@@ -94,6 +94,7 @@ class ModelConfig:
     use_shortcut: bool = True
     activity: str = "off"
     window_encoder: bool = False
+    daily_encoder: bool = False
     residual: str = "off"
     hinge: bool = False
     #: 任务头。M3 只有一个任务，M4 之后是多任务一个主干多个头。
@@ -251,6 +252,8 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         raise ConfigError("03 §1：残差层只支持 off、plain、gated")
     if type(model.hinge) is not bool or (model.hinge and model.input_layer != "projection"):
         raise ConfigError("03 §1：折线特征开关须为布尔值且只能在投影输入层启用")
+    if type(model.daily_encoder) is not bool or (model.daily_encoder and model.activity != "qualified"):
+        raise ConfigError("01 §3：日序列编码器须用布尔开关并启用有效收听分支")
     if type(model.window_encoder) is not bool or (model.window_encoder and model.activity != "qualified"):
         raise ConfigError("01 §3：四周编码器只适用于有效观看历史分支")
     if type(train.forecast_weight) not in (int, float) or not 0 <= train.forecast_weight <= 1:
