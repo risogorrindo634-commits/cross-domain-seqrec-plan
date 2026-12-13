@@ -52,6 +52,7 @@ from model.encoder import ColumnTokenEncoder, peak_token_bytes
 from model.errors import ModelError
 from model.mixer import ColumnMixer, SingleProjection, mix_columns
 from model.norm import PerPositionNormalizer
+from model.residual import HingeProjection, ResidualBlock
 
 __all__ = [
     "InheritedUsage",
@@ -222,6 +223,17 @@ class PanelNet(nn.Module):
             raise ModelError("01 §3：四周编码器要求有效观看历史分支")
         self.window = WindowEncoder(cfg.d_model) if cfg.window_encoder else None
 
+        if cfg.residual not in ("off", "plain", "gated"):
+            raise ModelError("03 §1：残差层类型未知")
+        if cfg.hinge and cfg.input_layer != "projection":
+            raise ModelError("03 §1：折线特征只能配合投影输入层")
+        self.residual = nn.Sequential()
+        if cfg.residual != "off":
+            self.residual = nn.Sequential(*[
+                ResidualBlock(cfg.d_model, cfg.dropout, cfg.residual == "gated") for _ in range(2)
+            ])
+        self.hinge = HingeProjection(plan.n_numeric, cfg.d_model) if cfg.hinge else None
+
     # ------------------------------------------------------------------ 前向
 
     @property
@@ -254,7 +266,10 @@ class PanelNet(nn.Module):
                 self.column_chunks,
                 recompute=self.cfg.recompute_chunks,
             )
-        return self.mix(batch, numeric_norm)  # type: ignore[operator]
+        projected = self.mix(batch, numeric_norm)  # type: ignore[operator]
+        if self.hinge is not None:
+            projected = projected + self.hinge(numeric_norm, batch.present)
+        return projected
 
     def shortcut(self, batch: TensorBatch) -> torch.Tensor:
         """锚点期（period = P−1）的数值列一层线性到 logit。(B,) 。
@@ -279,7 +294,7 @@ class PanelNet(nn.Module):
             r = r + self.activity(batch.numeric, batch.present)
         if self.window is not None:
             r = r + self.window(batch.numeric, batch.present)
-        logit = self.head(self.act(r + static)).squeeze(-1)
+        logit = self.head(self.act(self.residual(r + static))).squeeze(-1)
         return logit + self.shortcut(batch)
 
     # ------------------------------------------------------------------ 报告

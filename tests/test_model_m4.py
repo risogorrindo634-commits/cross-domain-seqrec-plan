@@ -677,3 +677,54 @@ def test_cosine_schedule_has_fixed_endpoints():
     assert all(a > b for a, b in zip(values, values[1:]))
     assert epoch_lr(TrainConfig(epochs=1, cosine_decay=True), 1) == TrainConfig().lr
     assert epoch_lr(TrainConfig(), 6) == TrainConfig().lr
+
+
+@pytest.mark.parametrize("mode,hinge", [("plain", False), ("gated", False), ("gated", True)])
+def test_residual_single_network_gradients(mode, hinge):
+    plan = make_plan(n_periods=12)
+    batch = make_batch(plan)
+    model = build(plan, input_layer="projection", n_bins=0, activity="qualified",
+                  hinge=hinge, residual=mode)
+    logits = model(batch)
+    assert logits.shape == (batch.batch_size,)
+    torch.testing.assert_close(logits, model(batch._replace(label=None)))
+    logits.sum().backward()
+    assert not model.param_counts().get("(未分组)")
+    for block in model.residual:
+        assert block.up.weight.grad.abs().sum() > 0
+        if mode == "gated":
+            assert block.gate.weight.grad.abs().sum() > 0
+        with torch.no_grad():
+            block.down.weight.zero_()
+            block.down.bias.zero_()
+        x = torch.rand(5, 16)
+        torch.testing.assert_close(block(x), x)
+    if hinge:
+        assert model.hinge.project.weight.grad.abs().sum() > 0
+
+
+def test_hinge_missing_week_differs_from_observed_zero():
+    from model.residual import HingeProjection
+
+    layer = HingeProjection(1, 3)
+    with torch.no_grad():
+        layer.project.weight.copy_(torch.eye(3))
+    x = torch.tensor([[[0.], [0.], [2.], [-2.]]])
+    present = torch.tensor([[[0.], [1.], [1.], [1.]]])
+    expected = torch.tensor([[[0., 0., 0.], [1., 0., 0.], [3., 2., 1.], [0., 0., 0.]]])
+    torch.testing.assert_close(layer(x, present), expected)
+    with pytest.raises(ModelError, match="数值列"):
+        HingeProjection(0, 3)
+
+
+def test_residual_recipe_guards(tmp_path):
+    import json
+    from model.config import ConfigError, load_recipe
+
+    path = tmp_path / "recipe.json"
+    for options in ({"residual": "unknown"}, {"hinge": True}, {"hinge": "on"}):
+        path.write_text(json.dumps({"model": options}))
+        with pytest.raises(ConfigError):
+            load_recipe(path)
+    with pytest.raises(ModelError, match="投影"):
+        build(make_plan(), hinge=True)
