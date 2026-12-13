@@ -755,3 +755,39 @@ def test_daily_order_mask_gradient_and_schema(tmp_path):
     path.write_text('{"model":{"daily_encoder":"false"}}')
     with pytest.raises(ConfigError, match="日序列"):
         load_recipe(path)
+
+
+def test_listen_masks_shared_gradient_and_ablations(tmp_path):
+    from dataclasses import replace
+    from model.config import ConfigError, load_recipe
+    from model.errors import ModelError
+    from panel_io.listens import CARDINALITIES, NUMERIC
+
+    plan = make_plan(n_numeric=NUMERIC, n_enum=24, n_hist=0, n_periods=12)
+    cfg = dict(input_layer="projection", activity="qualified", n_bins=0)
+    with pytest.raises(ModelError, match="曲目"):
+        build(plan, listen_mode="item", **cfg)
+    plan = replace(plan, enum_n_values=CARDINALITIES)
+    batch = make_batch(plan)
+    changed = batch._replace(enum=torch.zeros_like(batch.enum))
+    for mode in ("flat", "sequence", "item", "compact"):
+        net = build(plan, listen_mode=mode, **cfg)
+        logits = net(batch)
+        if mode not in ("item", "compact"):
+            torch.testing.assert_close(logits, net(changed))
+            continue
+        assert not torch.allclose(logits, net(changed))
+        assert not net.param_counts().get("(未分组)")
+        logits.sum().backward()
+        assert net.listens.items.table.grad.abs().sum() > 0
+        if mode == "compact":
+            assert net.listens.items.table.shape[1] == 2
+            assert net.listens.compact[1].weight.grad.abs().sum() > 0
+        assert net.listens.signal.weight.grad.abs().sum() > 0
+        empty = batch._replace(numeric=torch.zeros_like(batch.numeric))
+        assert not net.listens(empty).any()
+        assert not net.listens(batch)[0, 0].any()
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"model":{"listen_mode":"item"}}')
+    with pytest.raises(ConfigError, match="收听模式"):
+        load_recipe(bad)

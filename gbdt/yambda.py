@@ -72,7 +72,14 @@ def val_mask(users):
     return np.array([keep_fraction(u, 0.25, "val_split") for u in users])
 
 
-def fit(x, y, seed, leaves, rounds):
+def categorical_indices(meta):
+    """展平后每周首位是出席标记，末尾的四个汇总量不属于枚举。"""
+    return [t * (1 + len(meta.columns)) + j
+            for t in range(meta.n_periods)
+            for j, col in enumerate(meta.columns, 1) if col.kind == "enum"]
+
+
+def fit(x, y, seed, leaves, rounds, categories=()):
     import lightgbm as lgb
 
     params = dict(
@@ -89,7 +96,7 @@ def fit(x, y, seed, leaves, rounds):
         force_col_wise=True,
         seed=seed,
     )
-    return lgb.train(params, lgb.Dataset(x, label=y), num_boost_round=rounds)
+    return lgb.train(params, lgb.Dataset(x, label=y, categorical_feature=list(categories)), num_boost_round=rounds)
 
 
 def run(train, inference, out, scale="500m"):
@@ -99,6 +106,10 @@ def run(train, inference, out, scale="500m"):
     first, second, third = layout.anchors
     if layout == VK:
         check_clusters([train / first, train / second, inference])
+    metas = [open_panel(p)[0] for p in (train / first, train / second, inference)]
+    if any(m.columns != metas[0].columns for m in metas[1:]):
+        raise ValueError("01 §3：基线跨锚点特征定义不同")
+    categories = categorical_indices(metas[0])
     out.mkdir(parents=True, exist_ok=False)
     u, simple, x, y = read_matrix(train / first, first)
     val = val_mask(u)
@@ -106,7 +117,7 @@ def run(train, inference, out, scale="500m"):
     for leaves in (7, 31):
         for rounds in (50, 150):
             start = time.monotonic()
-            model = fit(x[~val], y[~val], 17, leaves, rounds)
+            model = fit(x[~val], y[~val], 17, leaves, rounds, categories)
             scores = model.predict(x[val], num_threads=8)
             trials.append(
                 dict(
@@ -132,7 +143,8 @@ def run(train, inference, out, scale="500m"):
             dest = out / name / f"seed_{seed}"
             dest.mkdir(parents=True)
             start = time.monotonic()
-            model = fit(features[fit_mask], y[fit_mask], seed, leaves, rounds)
+            model = fit(features[fit_mask], y[fit_mask], seed, leaves, rounds,
+                        categories if name == "gbdt" else ())
             pred = model.predict(target, num_threads=8)
             model.save_model(str(dest / "trees.txt"))
             pd.DataFrame({"USER_ID": ids, TASK: pred}).to_csv(
@@ -158,6 +170,7 @@ def run(train, inference, out, scale="500m"):
                 data_usage=uses,
                 leaves=leaves,
                 rounds=rounds,
+                categorical_count=len(categories) if name == "gbdt" else 0,
                 params=model.params,
                 version=lgb.__version__,
             )

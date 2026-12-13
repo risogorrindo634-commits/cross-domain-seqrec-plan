@@ -37,7 +37,7 @@ M4 把方案 要改的（一）那一节实装成四块，对外的三样东西�
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -46,6 +46,8 @@ from torch import nn
 
 from model.activity import Activity, WindowEncoder
 from model.intraweek import DailyEncoder
+from model.listens import ListenEncoder
+from panel_io.listens import CARDINALITIES, NUMERIC
 from model.batch import TensorBatch, masked_mean
 from model.columns import ColumnPlan
 from model.config import NEVER_INHERITED, PARAM_GROUPS, WEIGHTS_FILE, ModelConfig
@@ -197,7 +199,14 @@ class PanelNet(nn.Module):
             self.mix: nn.Module = ColumnMixer(plan, d_col=cfg.d_col, d_model=cfg.d_model)
         else:
             self.enc = nn.Identity()
-            self.mix = SingleProjection(plan, d_model=cfg.d_model)
+            projection_plan = plan
+            if cfg.listen_mode != "off":
+                if (plan.n_periods != 12 or plan.n_numeric != NUMERIC
+                        or plan.enum_n_values != CARDINALITIES):
+                    raise ModelError("01 §6：收听模式需要完整的十二周事件与曲目列")
+                # 三组共用数值投影。曲目只经共享查表进入事件分支，避免按槽位再学一套向量。
+                projection_plan = replace(plan, enum=(), enum_n_values=(), enum_group_ids=())
+            self.mix = SingleProjection(projection_plan, d_model=cfg.d_model)
 
         # body.* / readout.*：共享
         self.body = PanelBody(
@@ -240,6 +249,9 @@ class PanelNet(nn.Module):
                 ResidualBlock(cfg.d_model, cfg.dropout, cfg.residual == "gated") for _ in range(2)
             ])
         self.hinge = HingeProjection(plan.n_numeric, cfg.d_model) if cfg.hinge else None
+        self.listens = None
+        if cfg.listen_mode in ("sequence", "item", "compact"):
+            self.listens = ListenEncoder(cfg.d_model, cfg.dropout, cfg.listen_mode)
 
     # ------------------------------------------------------------------ 前向
 
@@ -276,6 +288,8 @@ class PanelNet(nn.Module):
         projected = self.mix(batch, numeric_norm)  # type: ignore[operator]
         if self.hinge is not None:
             projected = projected + self.hinge(numeric_norm, batch.present)
+        if self.listens is not None:
+            projected = projected + self.listens(batch)
         return projected
 
     def shortcut(self, batch: TensorBatch) -> torch.Tensor:

@@ -10,6 +10,8 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from adapters.intraweek import DAILY, SESSIONS
+from adapters.listens import EVENTS, checked_items
+from panel_io.listens import CARDINALITIES, BASE
 from adapters.layout import LAYOUTS, VK
 from adapters.yambda import FIELDS, WEEKS
 from panel_io.tables import canonical_user_digest
@@ -109,11 +111,16 @@ def training_parts(path, clusters, extra):
 
 
 def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None, confirm=False, detail=None):
-    if detail is not None and (scale != "500m" or detail not in ("daily", "session")):
-        raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列或会话")
+    if detail is not None and (scale != "500m" or detail not in ("daily", "session", "listens")):
+        raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列、会话或收听事件")
     additional = DAILY if detail else ()
-    if detail == "session":
+    if detail in ("session", "listens"):
         additional += SESSIONS
+    enums = []
+    if detail == "listens":
+        additional += EVENTS
+        enums = [dict(name=f"c_{i:03}", kind="enum", group="曲目", n_values=m)
+                 for i, m in enumerate(CARDINALITIES, start=4 * WIDTH + len(additional))]
     if confirm and (not holdout or neural or scale != "vk"):
         raise ValueError("01 §8：桶 3 确认只允许独立的 VK 复核视图")
     if extra is not None and (scale != "vk" or holdout or neural):
@@ -175,6 +182,10 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 raise ValueError("01 §3：周内明细非法或与周汇总不符")
             within = np.zeros((len(ids), weeks, len(additional)), dtype=np.float32)
             within[idx, frame.week.to_numpy()] = values
+        if enums:
+            items = np.empty((len(ids), weeks, len(enums)), dtype=np.int32)
+            items[:] = CARDINALITIES
+            items[idx, frame.week.to_numpy()] = checked_items(frame)
         for a, e in anchors.items():
             # 锚点之前从未出现的用户不能靠未来事件进入特征表。
             keep = raw[:, : e + 1, 0].sum(1) > 0
@@ -197,6 +208,9 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 daily = np.log1p(within[keep, e - 11 : e + 1])
                 f = np.concatenate((f, daily), axis=2)
             x = pd.DataFrame(f.reshape(-1, len(columns)), columns=columns)
+            if enums:
+                tracks = items[keep, e - 11 : e + 1].reshape(-1, len(enums))
+                x = pd.concat([x, pd.DataFrame(tracks, columns=[c["name"] for c in enums])], axis=1)
             x.insert(0, "present", present.ravel().astype("int8"))
             x.insert(0, "period", np.tile(np.arange(12, dtype="int16"), len(u)))
             x.insert(0, "user_id", np.repeat(u, 12))
@@ -241,12 +255,12 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                     name=k,
                     kind="numeric",
                     group=groups[i % width] if i < 4 * width else (
-                        "周内日序列" if i < 4 * width + len(DAILY) else "会话"
+                        "周内日序列" if i < 4 * width + len(DAILY) else ("会话" if i < BASE else "收听事件")
                     ),
                     transform="log1p" if i < width or i >= 4 * width else "none",
                 )
                 for i, k in enumerate(columns)
-            ],
+            ] + enums,
             static=[],
             tasks=[task],
             split_source="adapter",
@@ -281,6 +295,6 @@ if __name__ == "__main__":
     p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
     p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
     p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
-    p.add_argument("--detail", choices=("daily", "session"))
+    p.add_argument("--detail", choices=("daily", "session", "listens"))
     args = p.parse_args()
     build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural, extra=args.extra, confirm=args.confirm, detail=args.detail)
