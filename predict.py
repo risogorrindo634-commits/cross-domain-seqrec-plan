@@ -44,6 +44,7 @@ from model.loop import TrainError, meta_fingerprint, resolve_device, score_reade
 from model.columns import ColumnPlan
 from model.activity import check_activity
 from model.listens import check_listens
+from panel_io.session import check_session
 from model.net import ModelError, PanelNet, load_weights
 
 #: 02 §1：分数保留 6 位小数。
@@ -104,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         check_days(meta)
         if cfg.hierarchy == "context":
             check_context(meta)
+    check_session(meta, args.task, cfg.behavior)
     check_listens(meta, args.task, cfg.listen_mode)
     check_activity(meta, args.task, cfg.activity, cfg.daily_encoder)
     fingerprint = meta_fingerprint(meta)

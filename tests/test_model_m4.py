@@ -810,3 +810,38 @@ def test_hierarchy_gradient_empty_and_wrong_width():
             assert net.hierarchy.context.weight.grad.abs().sum() > 0
         with pytest.raises(ModelError, match="分层编码器"):
             build(plan, hierarchy="context" if mode == "behavior" else "behavior", **options)
+
+
+def test_session_order_does_not_bypass_ablation(tmp_path):
+    from model.config import ConfigError, load_recipe
+    from model.errors import ModelError
+    from panel_io.session import WIDTH, SUMMARY, BASELINE, INTEREST
+
+    plan = make_plan(n_numeric=WIDTH,n_enum=0,n_hist=0,n_periods=12)
+    batch = make_batch(plan)
+    cfg = dict(input_layer="projection",activity="qualified",n_bins=0,use_shortcut=False,hinge=True)
+    with pytest.raises(ModelError,match="会话模式"):
+        build(make_plan(n_periods=12),behavior="ordered",**cfg)
+    altered = batch.numeric.clone()
+    altered[:,:,SUMMARY:] = altered[:,:,SUMMARY:].reshape(5,12,3,8,5).flip(3).flatten(2)
+    for mode in ("interest","quality","bag","ordered"):
+        net=build(plan,behavior=mode,**cfg)
+        x=altered.clone()
+        if mode=="interest":
+            x[:,:,BASELINE+INTEREST:SUMMARY] = 42
+        logits=net(batch)
+        changed=net(batch._replace(numeric=x))
+        if mode=="ordered":
+            assert not torch.allclose(logits,changed)
+        else:
+            torch.testing.assert_close(logits,changed,rtol=1e-5,atol=1e-6)
+        logits.sum().backward()
+        assert net.behavior.trend[0].weight.grad.abs().sum() > 0
+        assert not net.param_counts().get("(未分组)")
+        if mode in ("bag","ordered"):
+            assert net.behavior.kernel.weight.grad.abs().sum() > 0
+            assert not net.behavior.encode_events(torch.zeros_like(x),batch.present).any()
+    path=tmp_path/"bad.json"
+    path.write_text('{"model":{"behavior":"ordered"}}')
+    with pytest.raises(ConfigError,match="会话模式"):
+        load_recipe(path)

@@ -48,6 +48,8 @@ from model.activity import Activity, WindowEncoder
 from model.intraweek import DailyEncoder
 from model.listens import ListenEncoder
 from model.hierarchy import WeeklyHierarchy
+from model.session import BehaviorEncoder
+from panel_io.session import WIDTH as SESSION_WIDTH
 from panel_io.item_context import BASE, WIDTH
 from panel_io.listens import CARDINALITIES, NUMERIC
 from model.batch import TensorBatch, masked_mean
@@ -190,6 +192,12 @@ class PanelNet(nn.Module):
         )
 
         self.base_width = plan.n_numeric
+        if cfg.behavior != "off":
+            if (plan.n_periods != 12 or plan.numeric != tuple(f"c_{i:03}" for i in range(SESSION_WIDTH))
+                    or plan.n_enum or plan.n_hist or cfg.input_layer != "projection" or cfg.use_shortcut):
+                raise ModelError("01 §3：会话模式要求完整事件布局和独立投影")
+            # 新信号只经各自的分支进入，避免消融中被原投影或折线分支旁路读取。
+            self.base_width = BASE
         if cfg.hierarchy != "off":
             expected = WIDTH if cfg.hierarchy == "context" else BASE
             if (plan.n_periods != 12 or plan.numeric != tuple(f"c_{i:03}" for i in range(expected))
@@ -263,6 +271,9 @@ class PanelNet(nn.Module):
                 ResidualBlock(cfg.d_model, cfg.dropout, cfg.residual == "gated") for _ in range(2)
             ])
         self.hinge = HingeProjection(self.base_width, cfg.d_model) if cfg.hinge else None
+        self.behavior = None
+        if cfg.behavior != "off":
+            self.behavior = BehaviorEncoder(cfg.d_model, cfg.dropout, cfg.behavior)
         self.hierarchy = None
         if cfg.hierarchy != "off":
             self.hierarchy = WeeklyHierarchy(cfg.d_model, cfg.dropout, cfg.hierarchy == "context")
@@ -310,6 +321,8 @@ class PanelNet(nn.Module):
             projected = projected + self.listens(batch)
         if self.hierarchy is not None:
             projected = projected + self.hierarchy(batch)
+        if self.behavior is not None:
+            projected = projected + self.behavior(batch)
         return projected
 
     def shortcut(self, batch: TensorBatch) -> torch.Tensor:
