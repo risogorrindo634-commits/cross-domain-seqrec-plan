@@ -28,7 +28,7 @@ FIELDS = (
 )
 
 
-def summarize(batch):
+def summarize(batch, *, detail=False):
     """输入只含完整用户。按周计数，曲目数按用户、周和物品联合去重。"""
 
     def col(name):
@@ -78,16 +78,22 @@ def summarize(batch):
         ((wk[start] + 1) * WEEK - t[end - 1]) / 3600,
         q / np.maximum(n, 1),
     )
+    extra = {}
+    if detail:
+        from adapters.intraweek import summarize_detail
+        extra = summarize_detail(t, row, listen, listen & (ratio >= 50),
+                                 duration.astype(float) * ratio / 100, len(start))
     return pa.table(
         dict(
             uid=u[start],
             week=wk[start],
+            **extra,
             **{k: v.astype(np.float32) for k, v in zip(FIELDS, values, strict=True)},
         )
     )
 
 
-def aggregate(path, out, batch_size=524288):
+def aggregate(path, out, batch_size=524288, *, detail=False):
     """保留每批末用户，防止跨批次拆开同一用户。先按时间过滤再计算特征。"""
     out.parent.mkdir(parents=True, exist_ok=True)
     temp = out.with_suffix(".partial")
@@ -99,7 +105,7 @@ def aggregate(path, out, batch_size=524288):
         nonlocal previous, writer
         if b.num_rows == 0:
             return
-        table = summarize(b)
+        table = summarize(b, detail=detail)
         if table["uid"][0].as_py() <= previous:
             raise ValueError("01 §3：跨批用户乱序")
         previous = table["uid"][-1].as_py()
@@ -134,5 +140,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("events", type=Path)
     p.add_argument("weekly", type=Path)
+    p.add_argument("--detail", action="store_true", help="追加周内日序列和会话摘要")
     a = p.parse_args()
-    aggregate(a.events, a.weekly)
+    aggregate(a.events, a.weekly, detail=a.detail)

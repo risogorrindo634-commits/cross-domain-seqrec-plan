@@ -45,6 +45,7 @@ import torch
 from torch import nn
 
 from model.activity import Activity, WindowEncoder
+from model.intraweek import DailyEncoder
 from model.batch import TensorBatch, masked_mean
 from model.columns import ColumnPlan
 from model.config import NEVER_INHERITED, PARAM_GROUPS, WEIGHTS_FILE, ModelConfig
@@ -221,6 +222,12 @@ class PanelNet(nn.Module):
 
         if cfg.window_encoder and cfg.activity != "qualified":
             raise ModelError("01 §3：四周编码器要求有效观看历史分支")
+        self.daily = None
+        if cfg.daily_encoder:
+            if (cfg.activity != "qualified" or plan.n_periods != 12
+                    or plan.numeric != tuple(f"c_{i:03}" for i in range(85))):
+                raise ModelError("01 §3：日序列编码器需要十二周完整会话面板")
+            self.daily = DailyEncoder(cfg.d_model, cfg.dropout)
         self.window = WindowEncoder(cfg.d_model) if cfg.window_encoder else None
 
         if cfg.residual not in ("off", "plain", "gated"):
@@ -292,6 +299,8 @@ class PanelNet(nn.Module):
         static = self.mix.static(self.norm.static(batch.static_num), batch.static_enum)
         if self.activity is not None:
             r = r + self.activity(batch.numeric, batch.present)
+        if self.daily is not None:
+            r = r + self.daily(batch.numeric, batch.present)
         if self.window is not None:
             r = r + self.window(batch.numeric, batch.present)
         logit = self.head(self.act(self.residual(r + static))).squeeze(-1)
