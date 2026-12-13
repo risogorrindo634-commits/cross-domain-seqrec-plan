@@ -78,13 +78,46 @@ def mask_monthly(raw, e):
     return np.delete(source, 18, axis=2)
 
 
-def build(path, root, scale, clusters=None, *, holdout=False, neural=False):
+def training_parts(path, clusters, extra):
+    """保留原桶完整切分，额外两桶仅补充训练用户。只读到 B01 标签截止周。"""
+    from adapters.vk import cohort
+
+    if len(extra) != 2:
+        raise ValueError("06 §3.2：扩样需要两个额外用户桶")
+    blocks = []
+    for bucket, (source, frozen) in enumerate([(path, clusters), *extra]):
+        if frozen.read_bytes() != clusters.read_bytes():
+            raise ValueError("01 §9：扩样时长簇不一致")
+        for frame in users_per_part(source):
+            ids = frame.uid.unique()
+            if not cohort(ids, bucket).all():
+                raise ValueError("06 §3.2：扩样周表混桶或顺序错误")
+            kept = frame.loc[frame.week <= 15]
+            if bucket:
+                train = [i for i in ids if split_of(f"u{int(i):010}", "vk") == "train"]
+                kept = kept.loc[kept.uid.isin(train)]
+            if not kept.empty:
+                blocks.append(kept)
+    # 01 §6：哈希桶内有序不能保证全局有序。按用户分片，避免跨片切断历史。
+    combined = pd.concat(blocks, ignore_index=True).sort_values(["uid", "week"])
+    keys = combined.uid.unique()
+    offsets = combined.uid.searchsorted(keys[::4096]).tolist() + [len(combined)]
+    for start, end in zip(offsets, offsets[1:]):
+        yield combined.iloc[start:end]
+
+
+
+def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None):
+    if extra is not None and (scale != "vk" or holdout or neural):
+        raise ValueError("01 §8：扩样只用于 VK 训练开发")
     if neural and not holdout:
         raise ValueError("06 §3.2：纯网络独立用户只能生成复核视图")
     layout = LAYOUTS[scale]
     if holdout and layout != VK:
         raise ValueError("06 §3.2：当前独立用户复核仅登记 VK")
     anchors = {"B03": 21} if holdout else layout.anchors
+    if extra is not None:
+        anchors = {"B01": 11}
     fields, groups, weeks = FIELDS, GROUPS, WEEKS
     fitted = []
     if layout == VK:
@@ -110,13 +143,14 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False):
     labels = {a: [] for a in anchors}
     for a in anchors:
         (root / "full" / a / "features").mkdir(parents=True)
-    for part, frame in enumerate(users_per_part(path)):
+    parts = users_per_part(path) if extra is None else training_parts(path, clusters, extra)
+    for part, frame in enumerate(parts):
         if frame.duplicated(["uid", "week"]).any():
             raise ValueError("01 §6：同一用户同一周重现")
         if not frame.week.between(0, weeks - 1).all():
             raise ValueError("01 §3：周号越界")
         idx, ids = pd.factorize(frame.uid, sort=True)
-        if layout == VK and not cohort(np.asarray(ids), 2 if neural else int(holdout)).all():
+        if layout == VK and extra is None and not cohort(np.asarray(ids), 2 if neural else int(holdout)).all():
             raise ValueError("06 §3.2：周表混入未登记的用户桶")
         users = [f"u{int(i):010}" for i in ids]
         raw = np.zeros((len(ids), weeks, width), dtype=np.float32)
@@ -217,5 +251,6 @@ if __name__ == "__main__":
     p.add_argument("--clusters", type=Path)
     p.add_argument("--holdout", action="store_true", help="仅生成 VK 独立用户复核面板 B03")
     p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
+    p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
     args = p.parse_args()
-    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural)
+    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural, extra=args.extra)

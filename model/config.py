@@ -123,6 +123,7 @@ class TrainConfig:
     lr: float = 1e-3
     weight_decay: float = 0.0
     forecast_weight: float = 0.0
+    cosine_decay: bool = False
     #: 从 `split = 'train'` 里按 `user_id` 的确定性哈希切出来的验证集占比
     #: （01 §8 规则 2 允许；用 `panel_io.hashing` 的 `val_split` 盐，不与阶梯共用）。
     val_fraction: float = 0.25
@@ -248,6 +249,8 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         raise ConfigError("01 §3：四周编码器只适用于有效观看历史分支")
     if type(train.forecast_weight) not in (int, float) or not 0 <= train.forecast_weight <= 1:
         raise ConfigError("03 §1：历史预测权重应在 0 到 1 之间")
+    if type(train.cosine_decay) is not bool:
+        raise ConfigError("03 §1：余弦退火开关必须为布尔值")
     if train.forecast_weight and not model.window_encoder:
         raise ConfigError("03 §1：历史预测需要四周编码器")
     if model.n_bins < 0:

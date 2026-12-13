@@ -664,3 +664,16 @@ def test_auxiliary_ignores_unusable_and_trains_shared_encoder():
         before = model(batch)
         model.window.forecast.weight.add_(100)
         torch.testing.assert_close(before, model(batch))
+
+
+def test_cosine_schedule_has_fixed_endpoints():
+    from model.config import TrainConfig
+    from model.loop import epoch_lr
+
+    cfg = TrainConfig(lr=0.002, epochs=10, cosine_decay=True)
+    values = [epoch_lr(cfg, i) for i in range(1, 11)]
+    assert values[0] == cfg.lr
+    assert values[-1] == pytest.approx(cfg.lr / 10)
+    assert all(a > b for a, b in zip(values, values[1:]))
+    assert epoch_lr(TrainConfig(epochs=1, cosine_decay=True), 1) == TrainConfig().lr
+    assert epoch_lr(TrainConfig(), 6) == TrainConfig().lr
