@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+from adapters import session
+from panel_io.session import group as session_group
 from adapters.intraweek import DAILY, SESSIONS
 from adapters.listens import EVENTS, checked_items
 from panel_io.listens import CARDINALITIES, BASE
@@ -111,11 +113,13 @@ def training_parts(path, clusters, extra):
 
 
 def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None, confirm=False, detail=None):
-    if detail is not None and (scale != "500m" or detail not in ("daily", "session", "listens")):
+    if detail is not None and (scale != "500m" or detail not in ("daily", "session", "listens", "behavior")):
         raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列、会话或收听事件")
     additional = DAILY if detail else ()
-    if detail in ("session", "listens"):
+    if detail in ("session", "listens", "behavior"):
         additional += SESSIONS
+    if detail == "behavior":
+        additional += session.FIELDS
     enums = []
     if detail == "listens":
         additional += EVENTS
@@ -207,6 +211,8 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 # 和主干共用观察边界，保留原列位置及滚动统计定义。
                 daily = np.log1p(within[keep, e - 11 : e + 1])
                 f = np.concatenate((f, daily), axis=2)
+            if detail == "behavior":
+                session.mask_lags(f[:, :, BASE:])
             x = pd.DataFrame(f.reshape(-1, len(columns)), columns=columns)
             if enums:
                 tracks = items[keep, e - 11 : e + 1].reshape(-1, len(enums))
@@ -254,7 +260,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 dict(
                     name=k,
                     kind="numeric",
-                    group=groups[i % width] if i < 4 * width else (
+                    group=session_group(i) if detail == "behavior" and i >= BASE else groups[i % width] if i < 4 * width else (
                         "周内日序列" if i < 4 * width + len(DAILY) else ("会话" if i < BASE else "收听事件")
                     ),
                     transform="log1p" if i < width or i >= 4 * width else "none",
@@ -295,6 +301,6 @@ if __name__ == "__main__":
     p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
     p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
     p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
-    p.add_argument("--detail", choices=("daily", "session", "listens"))
+    p.add_argument("--detail", choices=("daily", "session", "listens", "behavior"))
     args = p.parse_args()
     build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural, extra=args.extra, confirm=args.confirm, detail=args.detail)

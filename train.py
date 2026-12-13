@@ -47,6 +47,7 @@ from model.loop import (
 from model.columns import ColumnPlan
 from model.activity import check_activity
 from model.listens import check_listens
+from panel_io.session import check_session
 from model.net import PanelNet, load_init, save_model
 from panel_io.hashing import SALTS
 from panel_io.meta import PanelMeta
@@ -197,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         check_days(primary)
         if recipe.model.hierarchy == "context":
             check_context(primary)
+    check_session(primary, args.task, recipe.model.behavior)
     check_listens(primary, args.task, recipe.model.listen_mode)
     check_activity(primary, args.task, recipe.model.activity, recipe.model.daily_encoder)
     plan = ColumnPlan.from_meta(primary)

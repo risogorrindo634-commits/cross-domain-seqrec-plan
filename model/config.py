@@ -38,7 +38,7 @@ RESULT_FILE = "result_0.csv"
 #: `norm` 永远重拟合、不继承：按位置的归一化统计量是在新面板上算的，继承过来就等于把
 #: 旧面板的分布带进来，而那份分布有自己的截止期。
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
-    "projection": ("enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy."),  # 按域
+    "projection": ("enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy.", "behavior."),  # 按域
     "body": ("body.", "readout.", "residual."),  # 共享
     "head": ("head.", "skip.", "activity.", "window."),  # 按任务，skip 是线性捷径
     "norm": ("norm.",),  # 永远重拟合，不继承
@@ -97,6 +97,7 @@ class ModelConfig:
     daily_encoder: bool = False
     listen_mode: str = "off"
     hierarchy: str = "off"
+    behavior: str = "off"
     residual: str = "off"
     hinge: bool = False
     #: 任务头。M3 只有一个任务，M4 之后是多任务一个主干多个头。
@@ -254,6 +255,12 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         raise ConfigError("03 §1：残差层只支持 off、plain、gated")
     if type(model.hinge) is not bool or (model.hinge and model.input_layer != "projection"):
         raise ConfigError("03 §1：折线特征开关须为布尔值且只能在投影输入层启用")
+    if model.behavior not in ("off", "interest", "quality", "bag", "ordered") or (
+        model.behavior != "off" and (model.activity != "qualified" or model.input_layer != "projection"
+            or model.hierarchy != "off" or model.listen_mode != "off" or model.use_shortcut
+            or model.daily_encoder or model.window_encoder)
+    ):
+        raise ConfigError("01 §3：会话模式需要独立的有效收听投影主干，关闭其他事件分支和捷径")
     if model.hierarchy not in ("off", "behavior", "context") or (
         model.hierarchy != "off" and (model.activity != "qualified" or model.input_layer != "projection"
             or model.daily_encoder or model.listen_mode != "off" or model.use_shortcut)

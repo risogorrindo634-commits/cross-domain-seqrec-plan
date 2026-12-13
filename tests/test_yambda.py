@@ -317,3 +317,61 @@ def test_full_context_freeze_and_unknown(tmp_path):
     (frozen / "items.safetensors").write_bytes(b"broken")
     with pytest.raises(ValueError, match="摘要"):
         load_context(frozen, 19)
+
+
+def test_sessions_repeats_streaks_and_order():
+    from adapters.session import FIELDS
+    rows = [dict(events(1, t, ratio=r), item_id=k) for t, r, k in
+            [(0, 10, 2), (1, 0, 2), (2, 90, 3), (1802, 10, 3), (1802, 0, 4),
+             (WEEK, 95, 4)]]
+    rows += [events(2, WEEK), events(3, WEEK, "like")]
+    x = summarize(pa.Table.from_pylist(rows), sessions=True).to_pandas()[list(FIELDS)].to_numpy()
+    assert x[0, 0] == pytest.approx(2/5)
+    assert x[0, 8] == pytest.approx(4/5)
+    assert x[0, 12] == 2 and x[0, 15] == 0.5
+    assert x[1, 1] == 1 and x[2, 1] == 0 and not x[3].any()
+    slots = x[0, 16:].reshape(3, 8, 5)
+    assert not slots[0].any()
+    assert slots[1, -3:, 1].tolist() == [10, 0, 90]
+    assert slots[2, -2:, 0].tolist() == [1, 1]
+
+
+def test_session_tail_and_lag_mask():
+    from adapters.session import FIELDS, mask_lags
+    rows = [events(1, s*3000+i, ratio=10*s+i) for s in range(4) for i in range(10)]
+    x = summarize(pa.Table.from_pylist(rows), sessions=True).to_pandas()[list(FIELDS)].to_numpy()
+    assert x[0, 16:].reshape(3,8,5)[:,0,1].tolist() == [12,22,32]
+    lags = np.ones((2,12,8))
+    mask_lags(lags)
+    for k in range(4):
+        assert not lags[:,:k,k].any() and lags[:,k:,k].all()
+
+
+def test_session_panel_and_audit(tmp_path):
+    from dataclasses import replace
+    from gbdt.session_audit import read, sensitivity
+    from ledger.usage import UsageLedger
+    from panel_io.session import check_session
+
+    rows = [events(i, w*WEEK+j, ratio=99 if w>=20 else 50)
+            for i in range(40) for w in range(WEEKS)
+            for j in range(1 if i % 2 and w % 8 >= 4 else 6)]
+    path = tmp_path/"weeks.parquet"
+    pq.write_table(summarize(pa.Table.from_pylist(rows), sessions=True), path)
+    base = tmp_path/"session"
+    build(path, base, "500m", detail="behavior")
+    ledger = UsageLedger()
+    meta, ids, features, y = read(ledger,base/"train/A02","A02",19)
+    assert all(split_of(i)=="train" for i in ids)
+    assert not features[:,0,87].any() and (features[:,1,87]>0).all()
+    assert not features[:,:,95].any()
+    assert ledger.to_json()[0]["cutoff"]==23
+    with pytest.raises(ValueError,match="会话"):
+        check_session(replace(meta,columns=meta.columns[:-1]), "drop_50","ordered")
+    with pytest.raises(ValueError,match="训练视图"):
+        read(UsageLedger(),base/"inference/A03","A02",19)
+    h=np.array([20,20])
+    future=np.array([9,10])
+    assert sensitivity(h,future,np.array([1,0]))=={"45":0.0,"50":0.5,"55":1.0}
+    with pytest.raises(ValueError,match="原始标签"):
+        sensitivity(h,future,np.array([1,1]))
