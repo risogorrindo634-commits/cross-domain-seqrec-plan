@@ -211,3 +211,51 @@ def test_intraweek_cutoff_and_schema(tmp_path):
     frame.to_parquet(path)
     with pytest.raises(ValueError, match="周汇总"):
         build(path, tmp_path / "broken", "500m", detail="daily")
+
+
+def test_listen_tail_order_and_missing_codes():
+    from adapters.listens import checked_items
+    from panel_io.listens import MODULI
+
+    rows = [dict(events(1, i // 2), item_id=i) for i in range(14)]
+    rows.extend([events(1, WEEK, "like"), events(2, WEEK)])
+    frame = summarize(pa.Table.from_pylist(rows), listens=True).to_pandas()
+    codes = checked_items(frame)
+    assert list(codes[0, :12]) == list(range(2, 14))
+    assert frame.gap_0[0] == 2 and frame.gap_1[0] == 1
+    assert frame.age_0[0] == WEEK - 1 and frame.gap_11[2] == 0
+    assert codes[1, 0] == codes[2, 10] == MODULI[0]
+    assert codes[2, 11] == codes[2, 23] == 4
+    frame.loc[2, f"track_{MODULI[0]}_11"] = MODULI[0]
+    with pytest.raises(ValueError, match="占位"):
+        checked_items(frame)
+    rows[3]["item_id"] = MODULI[0] * MODULI[1]
+    with pytest.raises(ValueError, match="联合编码"):
+        summarize(pa.Table.from_pylist(rows), listens=True)
+
+
+def test_listen_view_and_tree_categories(tmp_path):
+    from dataclasses import replace
+    from gbdt.yambda import categorical_indices
+    from model.listens import check_listens
+    from model.errors import ModelError
+    from panel_io.meta import PanelMeta
+
+    rows = [dict(events(i, w * WEEK + j), item_id=999 if w >= 20 else 7)
+            for i in range(40) for w in range(WEEKS)
+            for j in range(1 if i % 2 and w % 8 >= 4 else 6)]
+    path = tmp_path / "weeks.parquet"
+    pq.write_table(summarize(pa.Table.from_pylist(rows), listens=True), path)
+    root = tmp_path / "panel"
+    build(path, root, "500m", detail="listens")
+    anchor = root / "train/A02"
+    meta = PanelMeta.load(anchor)
+    check_listens(meta, "drop_50", "item")
+    for bad in (replace(meta, dataset="unknown"), replace(meta, columns=meta.columns[:-1]),
+                replace(meta, columns=meta.columns[:-1] + (replace(meta.columns[-1], n_values=9),))):
+        with pytest.raises(ModelError, match="曲目"):
+            check_listens(bad, "drop_50", "item")
+    _, _, x, _ = read_matrix(anchor, "A02")
+    cols = categorical_indices(meta)
+    assert len(cols) == 288 and cols[0] == 146 and cols[-1] == x.shape[1] - 5
+    assert (x[:, cols[11::24]] == 7).all()

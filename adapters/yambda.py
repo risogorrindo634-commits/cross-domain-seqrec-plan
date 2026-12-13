@@ -28,7 +28,7 @@ FIELDS = (
 )
 
 
-def summarize(batch, *, detail=False):
+def summarize(batch, *, detail=False, listens=False):
     """输入只含完整用户。按周计数，曲目数按用户、周和物品联合去重。"""
 
     def col(name):
@@ -79,10 +79,14 @@ def summarize(batch, *, detail=False):
         q / np.maximum(n, 1),
     )
     extra = {}
-    if detail:
+    if detail or listens:
         from adapters.intraweek import summarize_detail
         extra = summarize_detail(t, row, listen, listen & (ratio >= 50),
                                  duration.astype(float) * ratio / 100, len(start))
+    if listens:
+        from adapters.listens import tail_events
+        extra.update(tail_events(row, t, listen, ratio, duration, col("is_organic"),
+                                 col("item_id"), len(start)))
     return pa.table(
         dict(
             uid=u[start],
@@ -93,7 +97,7 @@ def summarize(batch, *, detail=False):
     )
 
 
-def aggregate(path, out, batch_size=524288, *, detail=False):
+def aggregate(path, out, batch_size=524288, *, detail=False, listens=False):
     """保留每批末用户，防止跨批次拆开同一用户。先按时间过滤再计算特征。"""
     out.parent.mkdir(parents=True, exist_ok=True)
     temp = out.with_suffix(".partial")
@@ -105,7 +109,7 @@ def aggregate(path, out, batch_size=524288, *, detail=False):
         nonlocal previous, writer
         if b.num_rows == 0:
             return
-        table = summarize(b, detail=detail)
+        table = summarize(b, detail=detail, listens=listens)
         if table["uid"][0].as_py() <= previous:
             raise ValueError("01 §3：跨批用户乱序")
         previous = table["uid"][-1].as_py()
@@ -141,5 +145,6 @@ if __name__ == "__main__":
     p.add_argument("events", type=Path)
     p.add_argument("weekly", type=Path)
     p.add_argument("--detail", action="store_true", help="追加周内日序列和会话摘要")
+    p.add_argument("--listens", action="store_true", help="同时保留周末尾收听序列和曲目编码")
     a = p.parse_args()
-    aggregate(a.events, a.weekly, detail=a.detail)
+    aggregate(a.events, a.weekly, detail=a.detail, listens=a.listens)
