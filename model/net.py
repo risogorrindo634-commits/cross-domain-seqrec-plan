@@ -47,6 +47,8 @@ from torch import nn
 from model.activity import Activity, WindowEncoder
 from model.intraweek import DailyEncoder
 from model.listens import ListenEncoder
+from model.hierarchy import WeeklyHierarchy
+from panel_io.item_context import BASE, WIDTH
 from panel_io.listens import CARDINALITIES, NUMERIC
 from model.batch import TensorBatch, masked_mean
 from model.columns import ColumnPlan
@@ -187,6 +189,15 @@ class PanelNet(nn.Module):
             n_static=plan.n_static_numeric,
         )
 
+        self.base_width = plan.n_numeric
+        if cfg.hierarchy != "off":
+            expected = WIDTH if cfg.hierarchy == "context" else BASE
+            if (plan.n_periods != 12 or plan.numeric != tuple(f"c_{i:03}" for i in range(expected))
+                    or plan.n_enum or plan.n_hist or cfg.input_layer != "projection" or cfg.use_shortcut):
+                raise ModelError("01 §3：分层编码器要求对应的十二周日轨迹面板")
+            # 两组使用相同的行为主干，避免将高维曲目列直接交给线性投影。
+            self.base_width = BASE
+
         # enc.* / mix.*：按域
         if cfg.input_layer == "columns":
             self.enc: nn.Module = ColumnTokenEncoder(
@@ -200,6 +211,9 @@ class PanelNet(nn.Module):
         else:
             self.enc = nn.Identity()
             projection_plan = plan
+            if self.base_width != plan.n_numeric:
+                projection_plan = replace(plan, numeric=plan.numeric[:BASE],
+                                          numeric_group_ids=plan.numeric_group_ids[:BASE])
             if cfg.listen_mode != "off":
                 if (plan.n_periods != 12 or plan.n_numeric != NUMERIC
                         or plan.enum_n_values != CARDINALITIES):
@@ -248,7 +262,10 @@ class PanelNet(nn.Module):
             self.residual = nn.Sequential(*[
                 ResidualBlock(cfg.d_model, cfg.dropout, cfg.residual == "gated") for _ in range(2)
             ])
-        self.hinge = HingeProjection(plan.n_numeric, cfg.d_model) if cfg.hinge else None
+        self.hinge = HingeProjection(self.base_width, cfg.d_model) if cfg.hinge else None
+        self.hierarchy = None
+        if cfg.hierarchy != "off":
+            self.hierarchy = WeeklyHierarchy(cfg.d_model, cfg.dropout, cfg.hierarchy == "context")
         self.listens = None
         if cfg.listen_mode in ("sequence", "item", "compact"):
             self.listens = ListenEncoder(cfg.d_model, cfg.dropout, cfg.listen_mode)
@@ -285,11 +302,14 @@ class PanelNet(nn.Module):
                 self.column_chunks,
                 recompute=self.cfg.recompute_chunks,
             )
+        numeric_norm = numeric_norm[:, :, :self.base_width]
         projected = self.mix(batch, numeric_norm)  # type: ignore[operator]
         if self.hinge is not None:
             projected = projected + self.hinge(numeric_norm, batch.present)
         if self.listens is not None:
             projected = projected + self.listens(batch)
+        if self.hierarchy is not None:
+            projected = projected + self.hierarchy(batch)
         return projected
 
     def shortcut(self, batch: TensorBatch) -> torch.Tensor:

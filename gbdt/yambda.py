@@ -109,6 +109,11 @@ def run(train, inference, out, scale="500m"):
     metas = [open_panel(p)[0] for p in (train / first, train / second, inference)]
     if any(m.columns != metas[0].columns for m in metas[1:]):
         raise ValueError("01 §3：基线跨锚点特征定义不同")
+    if any(c.group == "日曲目" for c in metas[0].columns):
+        from panel_io.item_context import check_context
+        _, fit_id, eval_id = [check_context(meta) for meta in metas]
+        if fit_id != eval_id:
+            raise ValueError("01 §9：推理端冻结曲目向量与训练端不同")
     categories = categorical_indices(metas[0])
     out.mkdir(parents=True, exist_ok=False)
     u, simple, x, y = read_matrix(train / first, first)

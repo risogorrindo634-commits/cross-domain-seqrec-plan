@@ -99,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if config_payload.get("task") != args.task:
         raise PredictError("03 §1：请求任务与单头模型训练任务不一致")
+    if cfg.hierarchy != "off":
+        from panel_io.item_context import check_days, check_context
+        check_days(meta)
+        if cfg.hierarchy == "context":
+            check_context(meta)
     check_listens(meta, args.task, cfg.listen_mode)
     check_activity(meta, args.task, cfg.activity, cfg.daily_encoder)
     fingerprint = meta_fingerprint(meta)

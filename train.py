@@ -192,6 +192,11 @@ def main(argv: list[str] | None = None) -> int:
         seed=args.seed, column_chunks=recipe.model.column_chunks,
     )]
 
+    if recipe.model.hierarchy != "off":
+        from panel_io.item_context import check_days, check_context
+        check_days(primary)
+        if recipe.model.hierarchy == "context":
+            check_context(primary)
     check_listens(primary, args.task, recipe.model.listen_mode)
     check_activity(primary, args.task, recipe.model.activity, recipe.model.daily_encoder)
     plan = ColumnPlan.from_meta(primary)
@@ -249,6 +254,9 @@ def main(argv: list[str] | None = None) -> int:
         "devices": args.devices,
         "device": str(device),
         "panels": [m.panel_id for m, _ in panels],
+        # 准备端拟合记录与模型经账本实际读取的面板分开报告。
+        "adapter_fitted": [dict(name=a.name, max_period=a.max_period, sha256=a.sha256)
+                           for a in primary.fitted],
         "pretrain_panels": [m.panel_id for m, _ in pretrain],
         "validated": validated,
         "recipe": recipe.to_json(),

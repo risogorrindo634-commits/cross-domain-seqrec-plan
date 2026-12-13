@@ -46,6 +46,10 @@ def meta_fingerprint(meta: PanelMeta) -> str:
     """
     h = hashlib.sha256()
     h.update(f"P={meta.n_periods}|unit={meta.period_unit}".encode())
+    # 冻结向量的坐标系必须跨训练、预测完全一致，列名相同不足以保证这一点。
+    if any(c.group == "日曲目" for c in meta.columns):
+        from panel_io.item_context import check_context
+        h.update(check_context(meta).encode())
     for c in meta.columns:
         h.update(f"\n{c.name}|{c.kind}|{c.transform}|{c.n_values}|{c.window}|{c.reveal_lag}|{c.group}".encode())
     for s in meta.static:
