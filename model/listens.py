@@ -33,14 +33,21 @@ def check_listens(meta, task, mode):
 class ListenEncoder(nn.Module):
     """每个位置读取本次及前两次收听，按有效事件池化后送入周主干。"""
 
-    def __init__(self, width, dropout, with_items):
+    def __init__(self, width, dropout, mode):
         super().__init__()
         self.signal = nn.Linear(CHANNELS, 32)
         self.local = nn.Sequential(nn.Linear(96, 32), nn.GELU(), nn.Dropout(dropout))
         self.output = nn.Linear(64, width, bias=False)
         self.register_buffer("scale", torch.tensor([13.0, 5.0, 6.0, 1.0, 13.0]))
         # 两张表跨位置共享。拼接两个分量，保持两组余数的角色可区分。
-        self.items = EnumEmbedding(MODULI, 16) if with_items else None
+        self.items = None
+        self.compact = None
+        if mode == "item":
+            self.items = EnumEmbedding(MODULI, 16)
+        elif mode == "compact":
+            # 稀疏曲目容易记住单个用户。限制单曲容量，并降低身份信号相对行为的幅度。
+            self.items = EnumEmbedding(MODULI, 2)
+            self.compact = nn.Sequential(nn.Dropout(0.5), nn.Linear(4, 32, bias=False))
 
     def forward(self, batch):
         x = batch.numeric[:, :, BASE:].reshape(-1, CHANNELS, SLOTS).transpose(1, 2)
@@ -48,7 +55,10 @@ class ListenEncoder(nn.Module):
         h = self.signal(x / self.scale)
         if self.items is not None:
             codes = batch.enum.reshape(-1, len(MODULI), SLOTS).transpose(1, 2)
-            h = h + self.items(codes).reshape(-1, SLOTS, 32)
+            tracks = self.items(codes).flatten(2)
+            if self.compact is not None:
+                tracks = self.compact(tracks) * 0.1
+            h = h + tracks
         h = h * mask
         padded = torch.cat((torch.zeros_like(h[:, :2]), h), dim=1)
         windows = torch.cat([padded[:, i : i + SLOTS] for i in range(3)], dim=-1)

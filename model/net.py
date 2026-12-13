@@ -250,8 +250,8 @@ class PanelNet(nn.Module):
             ])
         self.hinge = HingeProjection(plan.n_numeric, cfg.d_model) if cfg.hinge else None
         self.listens = None
-        if cfg.listen_mode in ("sequence", "item"):
-            self.listens = ListenEncoder(cfg.d_model, cfg.dropout, cfg.listen_mode == "item")
+        if cfg.listen_mode in ("sequence", "item", "compact"):
+            self.listens = ListenEncoder(cfg.d_model, cfg.dropout, cfg.listen_mode)
 
     # ------------------------------------------------------------------ 前向
 

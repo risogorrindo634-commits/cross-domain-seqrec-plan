@@ -770,16 +770,19 @@ def test_listen_masks_shared_gradient_and_ablations(tmp_path):
     plan = replace(plan, enum_n_values=CARDINALITIES)
     batch = make_batch(plan)
     changed = batch._replace(enum=torch.zeros_like(batch.enum))
-    for mode in ("flat", "sequence", "item"):
+    for mode in ("flat", "sequence", "item", "compact"):
         net = build(plan, listen_mode=mode, **cfg)
         logits = net(batch)
-        if mode != "item":
+        if mode not in ("item", "compact"):
             torch.testing.assert_close(logits, net(changed))
             continue
         assert not torch.allclose(logits, net(changed))
         assert not net.param_counts().get("(未分组)")
         logits.sum().backward()
         assert net.listens.items.table.grad.abs().sum() > 0
+        if mode == "compact":
+            assert net.listens.items.table.shape[1] == 2
+            assert net.listens.compact[1].weight.grad.abs().sum() > 0
         assert net.listens.signal.weight.grad.abs().sum() > 0
         empty = batch._replace(numeric=torch.zeros_like(batch.numeric))
         assert not net.listens(empty).any()

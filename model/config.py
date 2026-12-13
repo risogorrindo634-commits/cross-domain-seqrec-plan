@@ -253,7 +253,7 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         raise ConfigError("03 §1：残差层只支持 off、plain、gated")
     if type(model.hinge) is not bool or (model.hinge and model.input_layer != "projection"):
         raise ConfigError("03 §1：折线特征开关须为布尔值且只能在投影输入层启用")
-    if model.listen_mode not in ("off", "flat", "sequence", "item") or (
+    if model.listen_mode not in ("off", "flat", "sequence", "item", "compact") or (
         model.listen_mode != "off" and (model.activity != "qualified" or model.input_layer != "projection"
                                         or model.daily_encoder)
     ):
