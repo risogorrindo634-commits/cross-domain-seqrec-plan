@@ -646,3 +646,16 @@ def test_holdout_features_cannot_change_statistics(tmp_path):
     after=fit("perturbed")
     for key in ("norm.mean","norm.std","norm.bins.edges"):
         assert torch.equal(before[key],after[key])
+
+
+def test_require_npu_blocks_cpu_fallback(tmp_path, panel_dir, monkeypatch):
+    """03 §3：指定昇腾时，硬件不可用不能悄悄换到 CPU。"""
+    import torch
+
+    monkeypatch.setattr(train_entry, "resolve_device", lambda _: torch.device("cpu"))
+    with pytest.raises(TrainError, match="昇腾设备"):
+        train_entry.main([
+            "--panel", str(panel_dir), "--task", "churn", "--seed", "17",
+            "--out", str(tmp_path / "out"), "--require-npu",
+        ])
+    assert not (tmp_path / "out/train_report.json").exists()

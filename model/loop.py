@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Iterator
@@ -253,6 +254,14 @@ def evaluate(model: PanelNet, reader: PanelReader, device: torch.device) -> tupl
     )
 
 
+def epoch_lr(cfg: TrainConfig, epoch: int) -> float:
+    """固定轮次退火。首轮取原学习率，末轮取十分之一，不依赖验证表现。"""
+    if not cfg.cosine_decay or cfg.epochs == 1:
+        return cfg.lr
+    phase = math.pi * (epoch - 1) / (cfg.epochs - 1)
+    return cfg.lr * (0.55 + 0.45 * math.cos(phase))
+
+
 def train_epochs(
     model: PanelNet,
     *,
@@ -269,6 +278,8 @@ def train_epochs(
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     history: list[EpochMetrics] = []
     for epoch in range(1, cfg.epochs + 1):
+        for group in optimizer.param_groups:
+            group["lr"] = epoch_lr(cfg, epoch)
         started = time.perf_counter()
         model.train()
         total, n_total = 0.0, 0.0

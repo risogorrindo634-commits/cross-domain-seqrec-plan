@@ -59,7 +59,7 @@ def check_source(report, seed, recipe):
         raise ValueError("01 §9：要求 B01 固定配方、配对种子和训练侧用途")
 
 
-def validate(models, panel, recipes):
+def validate(models, panel, recipes, scale=False):
     import torch
 
     from ledger.usage import UsageLedger
@@ -90,8 +90,9 @@ def validate(models, panel, recipes):
     )
     scores = {}
     fingerprint = meta_fingerprint(meta)
-    for arm in "CEFG":
-        recipe = load_recipe(recipes / f"activity_{arm}.json", tasks=(TASK,))
+    prefix, arms = ("scale", "SLHJ") if scale else ("activity", "CEFG")
+    for arm in arms:
+        recipe = load_recipe(recipes / f"{prefix}_{arm}.json", tasks=(TASK,))
         scores[arm] = {}
         for seed in SEEDS:
             folder = models / arm / f"seed_{seed}"
@@ -125,6 +126,8 @@ if __name__ == "__main__":
     subs = parser.add_subparsers(required=True)
     for fn, names in [(reference, ["train"]), (validate, ["models", "recipes"])]:
         sub = subs.add_parser(fn.__name__)
+        if fn is validate:
+            sub.add_argument("--scale", action="store_true", help="验证扩样实验的四个结构")
         sub.set_defaults(fn=fn)
         for name in names:
             sub.add_argument("--" + name, type=Path, required=True)

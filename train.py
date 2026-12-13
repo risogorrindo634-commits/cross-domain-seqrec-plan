@@ -79,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="只读特征的面板，可以没有标签，用于预训练或拟合统计量；可重复",
     )
     p.add_argument("--init", type=Path, default=None, metavar="MODEL_DIR", help="从已有模型继续训练")
+    p.add_argument("--require-npu", action="store_true", help="未取得昇腾设备时立即停止")
     p.add_argument("--devices", type=int, default=1, help="卡数；M3 只支持 1")
     p.add_argument("--recipe", type=Path, default=None, help="recipe 文件（JSON）")
     p.add_argument(
@@ -134,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
 
     recipe = load_recipe(args.recipe, tasks=(args.task,))
     device = resolve_device(args.devices)
+    if args.require_npu and device.type != "npu":
+        raise TrainError("03 §3：本次要求昇腾设备，禁止自动回退到其他设备")
     seed_everything(args.seed)
 
     primary, _ = panels[0]

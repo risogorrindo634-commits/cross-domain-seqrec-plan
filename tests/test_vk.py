@@ -207,3 +207,30 @@ def test_activity_requires_known_count_columns(vk_panel):
         check_activity(replace(meta, dataset="unknown"), "drop_50", "qualified")
     with pytest.raises(ModelError):
         check_activity(replace(meta, columns=meta.columns[1:]), "drop_50", "multi")
+
+
+def test_training_expansion_keeps_only_train_and_b01(vk_panel, tmp_path):
+    root = vk_panel.parent / "weeks"
+    old = root / "clusters.json"
+    raw = pd.read_parquet(root / "weekly.parquet")
+    pool = np.arange(4800, dtype="uint32")
+    extras = []
+    for bucket in (1, 2):
+        table = tmp_path / f"bucket{bucket}.parquet"
+        mapping = dict(zip(raw.uid.unique(), pool[cohort(pool, bucket)][:raw.uid.nunique()], strict=True))
+        raw.assign(uid=raw.uid.map(mapping)).to_parquet(table, index=False)
+        extras.append((table, old))
+    out = tmp_path / "expanded"
+    build(root / "weekly.parquet", out, "vk", old, extra=extras)
+    assert [p.name for p in (out / "full").iterdir()] == ["B01"]
+    labels = pd.read_parquet(out / "full/B01/labels.parquet")
+    held = labels.loc[labels.split == "test", "user_id"].str.slice(1).astype(int).to_numpy()
+    assert len(held) and cohort(held).all()
+    training = pd.read_parquet(out / "train/B01/labels.parquet")
+    assert set(training.split) == {"train"}
+    nums = training.user_id.str.slice(1).astype(int).to_numpy()
+    assert all(cohort(nums, b).any() for b in (0, 1, 2))
+    with pytest.raises(ValueError, match="混桶"):
+        build(root / "weekly.parquet", tmp_path / "bad", "vk", old, extra=extras[::-1])
+    with pytest.raises(ValueError, match="训练开发"):
+        build(root / "weekly.parquet", tmp_path / "held", "vk", old, extra=extras, holdout=True)
