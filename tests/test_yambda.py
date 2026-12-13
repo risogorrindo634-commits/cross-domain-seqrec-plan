@@ -259,3 +259,61 @@ def test_listen_view_and_tree_categories(tmp_path):
     cols = categorical_indices(meta)
     assert len(cols) == 288 and cols[0] == 146 and cols[-1] == x.shape[1] - 5
     assert (x[:, cols[11::24]] == 7).all()
+
+
+def test_ssl_context_boundaries_and_cutoff(tmp_path):
+    from adapters.item_ssl import BINS, contexts, histories, fit
+
+    rows = [events(1, 0), events(1, 1, "like"), events(1, 2), events(1, 20 * WEEK), events(2, 1)]
+    path = tmp_path / "events.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    x = np.concatenate(list(histories(path, 19, batch_size=1)))
+    assert x[:, 0].tolist() == [1, 1, 2]
+    prev, following = contexts(x)
+    assert prev[0] == following[1] == prev[2] == following[2] == BINS
+    assert prev[1] == following[0] < BINS
+    with pytest.raises(ValueError, match="截止期"):
+        fit(path, tmp_path / "late", 27)
+    with pytest.raises(ValueError, match="历史周"):
+        fit(path, tmp_path / "missing", 11)
+
+
+def test_full_context_freeze_and_unknown(tmp_path):
+    from dataclasses import replace
+    from adapters.item_ssl import fit
+    from adapters.context_panel import build as extend, load_context
+    from panel_io.meta import PanelMeta
+    from model.loop import meta_fingerprint
+
+    rows = [dict(events(i, w * WEEK + j), item_id=j + (999 if w >= 20 else 0))
+            for i in range(40) for w in range(WEEKS)
+            for j in range(1 if i % 2 and w % 8 >= 4 else 6)]
+    path = tmp_path / "events.parquet"
+    table = pa.Table.from_pylist(rows)
+    pq.write_table(table, path)
+    weekly = tmp_path / "weekly.parquet"
+    pq.write_table(summarize(table, detail=True), weekly)
+    early, frozen = tmp_path / "early", tmp_path / "fit"
+    fit(path, early, 11)
+    fit(path, frozen, 19)
+    assert 999 not in load_context(frozen, 19)[0]
+    with pytest.raises(ValueError, match="摘要"):
+        load_context(frozen, 11)
+    source, output = tmp_path / "s", tmp_path / "t"
+    build(weekly, source, "500m", detail="session")
+    extend(path, source, early, frozen, output)
+    train = PanelMeta.load(output / "train/A02")
+    pred = PanelMeta.load(output / "inference/A03")
+    assert meta_fingerprint(train) == meta_fingerprint(pred)
+    x = pd.read_parquet(output / "inference/A03/features")
+    assert not x.loc[x.period >= 4, "c_085":].to_numpy().any()
+    assert x.loc[x.period < 4, "c_085":].to_numpy().any()
+    with pytest.raises(ValueError, match="截止期"):
+        meta_fingerprint(replace(pred, fitted=(replace(pred.fitted[0], max_period=27),)))
+    with pytest.raises(ValueError, match="逐日行为"):
+        meta_fingerprint(replace(pred, columns=pred.columns[:56] + pred.columns[56:77][::-1] + pred.columns[77:]))
+    swapped = replace(pred, fitted=(replace(pred.fitted[0], sha256="b"*64),))
+    assert meta_fingerprint(swapped) != meta_fingerprint(train)
+    (frozen / "items.safetensors").write_bytes(b"broken")
+    with pytest.raises(ValueError, match="摘要"):
+        load_context(frozen, 19)

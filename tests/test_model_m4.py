@@ -791,3 +791,22 @@ def test_listen_masks_shared_gradient_and_ablations(tmp_path):
     bad.write_text('{"model":{"listen_mode":"item"}}')
     with pytest.raises(ConfigError, match="收听模式"):
         load_recipe(bad)
+
+
+def test_hierarchy_gradient_empty_and_wrong_width():
+    from model.errors import ModelError
+    from panel_io.item_context import WIDTH, BASE
+
+    options = dict(input_layer="projection", activity="qualified", n_bins=0, use_shortcut=False)
+    for mode, width in (("behavior", BASE), ("context", WIDTH)):
+        plan = make_plan(n_numeric=width, n_enum=0, n_hist=0, n_periods=12)
+        batch = make_batch(plan)
+        net = build(plan, hierarchy=mode, **options)
+        net(batch).sum().backward()
+        assert net.hierarchy.behavior.weight.grad.abs().sum() > 0
+        assert not net.hierarchy(batch)[0, 0].any()
+        assert not net.param_counts().get("(未分组)")
+        if mode == "context":
+            assert net.hierarchy.context.weight.grad.abs().sum() > 0
+        with pytest.raises(ModelError, match="分层编码器"):
+            build(plan, hierarchy="context" if mode == "behavior" else "behavior", **options)
