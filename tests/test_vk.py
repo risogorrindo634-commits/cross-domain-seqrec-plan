@@ -161,7 +161,7 @@ def test_holdout_does_not_fit_or_reuse_users(vk_panel, tmp_path, monkeypatch):
     new = pool[cohort(pool, 1)][:120]
     assert not cohort(new).any()
     with pytest.raises(ValueError):
-        cohort(pool, 3)
+        cohort(pool, 4)
     assert not (cohort(pool, 2) & (cohort(pool) | cohort(pool, 1))).any()
     with pytest.raises(ValueError, match="复核视图"):
         build(root / "weeks/weekly.parquet", tmp_path / "bad2", "vk", old, neural=True)
@@ -234,3 +234,39 @@ def test_training_expansion_keeps_only_train_and_b01(vk_panel, tmp_path):
         build(root / "weekly.parquet", tmp_path / "bad", "vk", old, extra=extras[::-1])
     with pytest.raises(ValueError, match="训练开发"):
         build(root / "weekly.parquet", tmp_path / "held", "vk", old, extra=extras, holdout=True)
+
+
+def test_confirm_separates_new_users_from_training(vk_panel, tmp_path):
+    root = vk_panel.parent
+    clusters = root / "weeks/clusters.json"
+    ids = np.arange(4800, dtype="uint32")
+    held = ids[cohort(ids, 3)][:120]
+    assert not any(cohort(held, b).any() for b in range(3))
+    mapping = dict(zip(ids[cohort(ids)][:120], held, strict=True))
+    events = tmp_path / "confirm"
+    for src in (root / "input").glob("*/*.parquet"):
+        dst = events / src.relative_to(root / "input")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        frame = pd.read_parquet(src)
+        frame.assign(user_id=frame.user_id.map(mapping)).to_parquet(dst, index=False)
+    weeks = tmp_path / "weeks"
+    with pytest.raises(ValueError, match="冻结簇"):
+        aggregate(events, root / "items.parquet", weeks, 1, confirm=True)
+    aggregate(events, root / "items.parquet", weeks, 2, clusters, confirm=True)
+    out = tmp_path / "confirm-panels"
+    with pytest.raises(ValueError, match="复核视图"):
+        build(weeks / "weekly.parquet", out, "vk", clusters, confirm=True)
+    build(weeks / "weekly.parquet", out, "vk", clusters, holdout=True, confirm=True)
+    assert not (out / "train").exists()
+    assert {d.name for d in (out / "full").iterdir()} == {"B03"}
+    infer = out / "inference/B03"
+    assert not (infer / "labels.parquet").exists()
+    users, _, _, labels = read_matrix(infer, "B03")
+    assert len(users) and labels is None
+    with pytest.raises(ValueError, match="用户桶"):
+        build(root / "weeks/weekly.parquet", tmp_path / "mixed", "vk", clusters, holdout=True, confirm=True)
+    weekly = pd.read_parquet(weeks / "weekly.parquet")
+    partial = tmp_path / "partial.parquet"
+    weekly.loc[weekly.week != 25].to_parquet(partial)
+    with pytest.raises(ValueError, match="不完整"):
+        build(partial, tmp_path / "missing", "vk", clusters, holdout=True, confirm=True)

@@ -107,7 +107,9 @@ def training_parts(path, clusters, extra):
 
 
 
-def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None):
+def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None, confirm=False):
+    if confirm and (not holdout or neural or scale != "vk"):
+        raise ValueError("01 §8：桶 3 确认只允许独立的 VK 复核视图")
     if extra is not None and (scale != "vk" or holdout or neural):
         raise ValueError("01 §8：扩样只用于 VK 训练开发")
     if neural and not holdout:
@@ -144,13 +146,17 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
     for a in anchors:
         (root / "full" / a / "features").mkdir(parents=True)
     parts = users_per_part(path) if extra is None else training_parts(path, clusters, extra)
+    seen_weeks = set()
     for part, frame in enumerate(parts):
+        if confirm:
+            seen_weeks.update(frame.week.unique())
         if frame.duplicated(["uid", "week"]).any():
             raise ValueError("01 §6：同一用户同一周重现")
         if not frame.week.between(0, weeks - 1).all():
             raise ValueError("01 §3：周号越界")
         idx, ids = pd.factorize(frame.uid, sort=True)
-        if layout == VK and extra is None and not cohort(np.asarray(ids), 2 if neural else int(holdout)).all():
+        bucket = 3 if confirm else (2 if neural else int(holdout))
+        if layout == VK and extra is None and not cohort(np.asarray(ids), bucket).all():
             raise ValueError("06 §3.2：周表混入未登记的用户桶")
         users = [f"u{int(i):010}" for i in ids]
         raw = np.zeros((len(ids), weeks, width), dtype=np.float32)
@@ -177,6 +183,8 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             x.insert(0, "period", np.tile(np.arange(12, dtype="int16"), len(u)))
             x.insert(0, "user_id", np.repeat(u, 12))
             x.to_parquet(root / "full" / a / "features" / f"part-{part:05}.parquet", index=False)
+    if confirm and seen_weeks != set(range(weeks)):
+        raise ValueError("01 §8：独立确认周表不完整，不能把未观察周当成无事件")
     summary = {}
     for a, e in anchors.items():
         d = root / "full" / a
@@ -252,5 +260,6 @@ if __name__ == "__main__":
     p.add_argument("--holdout", action="store_true", help="仅生成 VK 独立用户复核面板 B03")
     p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
     p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
+    p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
     args = p.parse_args()
-    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural, extra=args.extra)
+    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural, extra=args.extra, confirm=args.confirm)

@@ -95,3 +95,16 @@ python -m rsi.temporal --panel "$B02" --out "$VAL" validate --models "$MODELS" -
 ```
 
 与同规模树对照核对开发验证用户名单及人数。三个种子平均验证 AUC 最高的结构优先，同分按 K、R、X、N 排序。开发筛选要求平均 AUC 相对树至少增加 0.003 且平均 AP 提高。另行报告与绝对增量 0.200 的距离。筛选与独立用户时间外判定分开，不能用开发比较代替正式结论。
+
+## 单独验证折线投影
+
+VK-NN-05 只把 J 的 hinge 打开，配方为 [hinge_J.json](recipes/hinge_J.json)。三个固定种子各训练十轮。种子 17 的附加复跑只用于复现检查。开发验证和原 J 使用同一份 B02 训练侧验证名单。用户从未出现在拟合或选型桶中的独立确认使用桶 3，固定原权重。
+
+B02 已用于选型，标签截止第 20 周。因此确认只使用 B03，特征截止第 21 周，标签截止第 25 周。准备端须冻结原时长簇。不要把缺周的周表交给面板构造器。
+
+```bash
+python -m adapters.vk --events "$EVENTS" --items "$ITEMS" --frozen "$K0" --out "$WEEKS" --confirm
+python -m adapters.panels "$WEEKS/weekly.parquet" "$PANELS" vk --holdout --confirm --clusters "$WEEKS/clusters.json"
+```
+
+训练视图仍为扩样 B01。树对照沿用跨期开发验证的训练人群、固定超参和种子，保存原树或重建并逐用户核对开发分数。只给独立的两个推理进程挂载 inference/B03 和各自的模型。树使用 read_matrix 的 B03 推理路径。网络评测报告保留拟合时的 data_usage 并追加选型时 UsageLedger 实际记录的 B02 训练侧验证用途，原训练产物只读。最后一次性用上文的 evaluator.cli compare 命令执行配对判定，分别报告契约结论和绝对 AUC 增量目标。
