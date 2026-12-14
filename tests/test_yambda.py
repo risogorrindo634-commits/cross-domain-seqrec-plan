@@ -415,6 +415,17 @@ def test_joint_panels_and_matching_tree_users(tmp_path):
     assert len(ids) == len(z) and set(ids).isdisjoint(seen) and unique == len(seen)
     assert [p["sha256"] for p in parts] == expected
     assert len(matrices(root / "train", inference, False)[-2]) == 1
+    # 真实扩量和小样本走相同周表。对照映射文件与原内存矩阵的每一行及每个列位置。
+    large = tmp_path / "scale"
+    build(path, large, "5b", detail="session", joint=True)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    disk = matrices(large / "train", large / "inference" / "A03", True, scratch=scratch)
+    assert isinstance(disk[0], np.memmap)
+    for actual, expected_matrix in zip(disk[:6], matrices(root / "train", inference, True)[:6]):
+        np.testing.assert_equal(np.asarray(actual), np.asarray(expected_matrix))
+    with pytest.raises(ValueError, match="截止期"):
+        matrices(large / "train", inference, True)
     with pytest.raises(ValueError, match="截止期"):
         read_matrix(root / "train" / "R13", "R15")
     frame.loc[frame.week != 16].to_parquet(path)

@@ -62,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--task", required=True, help="任务名")
     p.add_argument("--out", type=Path, required=True, help="产物目录，只写这里")
     p.add_argument("--batch-size", type=int, default=256, help="批大小；不影响结果")
+    p.add_argument("--require-npu", action="store_true", help="未取得昇腾设备时立即停止")
     p.add_argument("--quiet", action="store_true", help="不打印进度")
     return p
 
@@ -122,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # 2. 打分。读特征，碰不到 labels 表。
     device = resolve_device(1)
+    if args.require_npu and device.type != "npu":
+        raise PredictError("03 §3：本次要求昇腾推理，禁止自动回退到其他设备")
     seed_everything(0)
     model = PanelNet(cfg, fingerprint, plan=ColumnPlan.from_meta(meta)).to(device)
     load_weights(model, model_dir)

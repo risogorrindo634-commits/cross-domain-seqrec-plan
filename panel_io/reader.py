@@ -145,9 +145,18 @@ class PanelReader:
         self._static_num = tuple(s for s in meta.static if s.kind == "numeric")
         self._static_enum = tuple(s for s in meta.static if s.kind == "enum")
 
+        # 5B 视图由适配器保证按整人分片，特征只在迭代到该片时解码。
+        self._index = None
+        if isinstance(source, ParquetSource) and meta.dataset == "yambda_5b":
+            if self._enum or self._hist or meta.static:
+                raise ValueError("01 §6：5B 流式会话面板只登记数值列")
+            self._index = source.user_index(meta.n_periods)
         self._users = self._select_users()
         self._order = self._order_users()
-        self._tables = self._build_tables()
+        if self._index is None:
+            self._tables = self._build_tables()
+        else:
+            self._ordered_labels = self._aligned_labels(self._order)
 
     # ------------------------------------------------------------- 选用户
 
@@ -160,8 +169,10 @@ class PanelReader:
         return self.source.labels()
 
     def _select_users(self) -> list[str]:
-        features = self.source.features()
-        users = pd.unique(features["user_id"].astype(str))
+        if self._index is None:
+            users = pd.unique(self.source.features()["user_id"].astype(str))
+        else:
+            users = [u for _, part in self._index for u in part]
         keep = set(users)
         labels = self._labels()
         if self.split is not None:
@@ -178,6 +189,23 @@ class PanelReader:
         return [u for u in users if u in keep]
 
     def _order_users(self) -> list[str]:
+        if self._index is not None:
+            # 先洗分片顺序，再洗片内用户，避免全局置乱导致每批随机读上百个文件。
+            rng = np.random.default_rng(self.seed)
+            parts = list(self._index)
+            if self.shuffle:
+                rng.shuffle(parts)
+            keep = set(self._users)
+            self._blocks: list[tuple[Path, np.ndarray]] = []
+            order = []
+            for path, users in parts:
+                rows = np.array([i for i, u in enumerate(users) if u in keep], dtype=np.int64)
+                if len(rows):
+                    if self.shuffle:
+                        rng.shuffle(rows)
+                    self._blocks.append((path, rows))
+                    order.extend(users[i] for i in rows)
+            return order
         if not self.shuffle:
             return list(self._users)
         rng = np.random.default_rng(self.seed)
@@ -186,11 +214,26 @@ class PanelReader:
 
     # --------------------------------------------------------------- 取数
 
+    def _aligned_labels(self, users: list[str]) -> np.ndarray | None:
+        if self.task is None:
+            return None
+        labels = self._labels()
+        assert labels is not None
+        lab = labels.set_index("user_id").loc[users]
+        label = lab[self.task].to_numpy(dtype=np.float32, na_value=np.nan)
+        if not self.auxiliary:
+            return label
+        # 01 §9：不可见任务不取值，保留固定头位置。
+        return np.column_stack([label] + [
+            np.full_like(label, np.nan) if name is None
+            else lab[name].to_numpy(dtype=np.float32, na_value=np.nan)
+            for name in self.auxiliary
+        ])
+
     def _build_tables(self) -> dict[str, np.ndarray]:
         """把长表按 (user, period) 摊成稠密数组，一次做完，之后只切片。
 
-        真实规模下这里要换成按分片流式读（03 §4.1：数据按分片流式读，不得一次性全部
-        装入）。合成面板和单测的规模下，一次摊开更简单也更快。
+        合成面板和小规模开发面板保留已有的全局洗牌，5B 走分片迭代器。
         """
         features = self.source.features()
         features = features[features["user_id"].astype(str).isin(set(self._order))]
@@ -238,21 +281,7 @@ class PanelReader:
             if self._static_enum:
                 static_enum = s[[c.name for c in self._static_enum]].to_numpy(dtype=np.int64)
 
-        label = None
-        if self.task is not None:
-            labels = self._labels()
-            assert labels is not None
-            lab = labels[labels["user_id"].astype(str).isin(set(users_sorted))].copy()
-            lab["_row"] = lab["user_id"].astype(str).map(row_of)
-            lab = lab.sort_values("_row")
-            label = lab[self.task].to_numpy(dtype="float64", na_value=np.nan).astype(np.float32)
-            if self.auxiliary:
-                # 01 §9：按本锚点登记的任务读列。不可见任务不取值，保留固定头位置。
-                label = np.column_stack([label] + [
-                    np.full_like(label, np.nan) if name is None
-                    else lab[name].to_numpy(dtype=np.float32, na_value=np.nan)
-                    for name in self.auxiliary
-                ])
+        label = self._aligned_labels(users_sorted)
 
         return {
             "users": np.array(users_sorted, dtype=object),
@@ -303,7 +332,51 @@ class PanelReader:
         full, rest = divmod(self.n_users, self.batch_size)
         return full + (1 if rest else 0)
 
+    def _stream_batches(self) -> Iterator[PanelBatch]:
+        """03 §4.1：只保留当前分片和不足一批的尾部。整窗只补齐一次。"""
+        periods, size = self.meta.n_periods, self.batch_size
+        names = ["present", *(spec.name for spec in self._numeric)]
+        pending = None
+        start = 0
+        for path, rows in self._blocks:
+            frame = pd.read_parquet(path, columns=names)
+            values = frame.to_numpy(dtype=np.float32).reshape(-1, periods, len(names))[rows]
+            if pending is not None:
+                values = np.concatenate((pending, values))
+            boundary = len(values) // size * size
+            for offset in range(0, boundary, size):
+                yield self._stream_batch(values[offset:offset + size], start)
+                start += size
+            pending = values[boundary:].copy() if boundary != len(values) else None
+        if pending is not None:
+            yield self._stream_batch(pending, start)
+
+    def _stream_batch(self, values: np.ndarray, start: int) -> PanelBatch:
+        n, periods, width = values.shape
+        size = self.batch_size if self.pad_last else n
+        if n < size:
+            padded = np.zeros((size, periods, width), dtype=np.float32)
+            padded[:n] = values
+            values = padded
+        label = None
+        if self._ordered_labels is not None:
+            label = np.zeros((size, *self._ordered_labels.shape[1:]), dtype=np.float32)
+            label[:n] = self._ordered_labels[start:start + n]
+        return PanelBatch(
+            user_id=np.array(self._order[start:start + n] + [""] * (size - n), dtype=object),
+            numeric=values[:, :, 1:], present=values[:, :, :1],
+            enum=np.empty((size, periods, 0), dtype=np.int64),
+            hist_value=np.empty((size, periods, 0), dtype=np.float32),
+            hist_known=np.empty((size, periods, 0), dtype=np.float32),
+            static_num=np.empty((size, 0), dtype=np.float32),
+            static_enum=np.empty((size, 0), dtype=np.int64),
+            label=label, pad_mask=(np.arange(size) < n).astype(np.float32),
+        )
+
     def __iter__(self) -> Iterator[PanelBatch]:
+        if self._index is not None:
+            yield from self._stream_batches()
+            return
         t = self._tables
         row_of: dict[str, int] = t["row_of"]  # type: ignore[assignment]
         label = t["label"]

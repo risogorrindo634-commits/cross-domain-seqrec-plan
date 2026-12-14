@@ -130,9 +130,12 @@ def training_parts(path, clusters, extra):
 
 def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None,
           confirm=False, detail=None, joint=False):
-    if joint and (scale != "500m" or detail != "session"):
-        raise ValueError("01 §3：联合训练需要 Yambda 500m 的日序列与会话周表")
-    if detail is not None and (scale != "500m" or detail not in ("daily", "session", "listens", "behavior")):
+    if joint and (scale not in ("500m", "5b") or detail != "session"):
+        raise ValueError("01 §3：联合训练需要 Yambda 500m 或 5b 的日序列与会话周表")
+    if scale == "5b" and not joint:
+        raise ValueError("01 §3：5b 扩量仅登记联合训练的会话视图")
+    if not joint and detail is not None and (
+            scale != "500m" or detail not in ("daily", "session", "listens", "behavior")):
         raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列、会话或收听事件")
     additional = DAILY if detail else ()
     if detail in ("session", "listens", "behavior"):

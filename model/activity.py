@@ -23,7 +23,7 @@ def check_activity(meta, task, mode, daily_encoder=False):
     if (
         mode not in ("qualified", "multi")
         or task != "drop_50"
-        or meta.dataset not in ("vk_ur01_eighth", "yambda_500m", "yambda_50m")
+        or meta.dataset not in ("vk_ur01_eighth", "yambda_500m", "yambda_50m", "yambda_5b")
         or meta.n_periods != 12
         or meta.period_unit != "week"
         or [(c.name, c.kind, c.transform) for c in meta.columns[:3]]

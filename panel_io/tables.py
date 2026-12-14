@@ -114,6 +114,7 @@ class ParquetSource:
     def __init__(self, anchor_dir: Path) -> None:
         self.root = Path(anchor_dir)
         self._cache: dict[str, pd.DataFrame | None] = {}
+        self._indices: dict[int, list[tuple[Path, list[str]]]] = {}
 
     # --------------------------------------------------------------- 内部
 
@@ -134,15 +135,40 @@ class ParquetSource:
 
     # --------------------------------------------------------------- 接口
 
+    def feature_parts(self) -> list[Path]:
+        root = self.root / FEATURES_DIR
+        if not root.is_dir():
+            raise PanelIOError(f"01 §4：{root} 不存在")
+        files = sorted(root.glob("*.parquet"))
+        if not files:
+            raise PanelIOError(f"01 §4：{root} 里没有 parquet 分片")
+        return files
+
+    def user_index(self, periods: int) -> list[tuple[Path, list[str]]]:
+        """03 §4.1：只缓存用户定位信息。联合训练的每个读取器各自持有顺序和行掩码。"""
+        import numpy as np
+
+        if periods not in self._indices:
+            index = []
+            previous = None
+            for path in self.feature_parts():
+                frame = pd.read_parquet(path, columns=["user_id", "period"])
+                ids = frame.user_id.to_numpy()
+                users = ids[::periods]
+                if (not np.array_equal(ids, np.repeat(users, periods))
+                        or not np.array_equal(frame.period, np.tile(np.arange(periods), len(users)))
+                        or np.any(users[1:] <= users[:-1])
+                        or (len(users) and previous is not None and users[0] <= previous)):
+                    raise PanelIOError("01 §6：流式分片须按完整用户与连续周期严格排序")
+                if len(users):
+                    index.append((path, users.tolist()))
+                    previous = users[-1]
+            self._indices[periods] = index
+        return self._indices[periods]
+
     def features(self) -> pd.DataFrame:
         def load() -> pd.DataFrame:
-            d = self.root / FEATURES_DIR
-            if not d.is_dir():
-                raise PanelIOError(f"01 §4：{d} 不存在")
-            parts = sorted(d.glob("*.parquet"))
-            if not parts:
-                raise PanelIOError(f"01 §4：{d} 里没有 parquet 分片")
-            frames = [self._read_parquet(p) for p in parts]
+            frames = [self._read_parquet(p) for p in self.feature_parts()]
             return frames[0] if len(frames) == 1 else pd.concat(frames, ignore_index=True)
 
         frame = self._cached("features", load)

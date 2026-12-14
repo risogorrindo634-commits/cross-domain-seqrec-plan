@@ -271,7 +271,8 @@ def test_comparison_guard_rejects_misalignment_and_crossing():
                          tasks=("drop_50",))
     panel = "yambda_500m/A02"
     users = meta.tasks["drop_50"].eval_users
-    pred = dict(task="drop_50", panel=meta.panel_id, n_users=users.n, model_latest_cutoff=23,
+    pred = dict(task="drop_50", panel=meta.panel_id, model_dataset=panel,
+                n_users=users.n, model_latest_cutoff=23,
                 eval_users=dict(sha256=users.sha256))
     anchor = dict(panel=panel, n_train=38, cutoff=23, sha256="f" * 64)
     main = dict(panel=panel, reads="labels:drop_50", use="finetune", cutoff=23, split="train")
@@ -292,6 +293,8 @@ def test_comparison_guard_rejects_misalignment_and_crossing():
         guard(net, bad, pred, meta, recipe, 17)
     with pytest.raises(ValueError, match="清单"):
         guard(net, tree, dict(pred, model_latest_cutoff=24), meta, recipe, 17)
+    with pytest.raises(ValueError, match="清单"):
+        guard(net, tree, dict(pred, model_dataset="yambda_5b/A02"), meta, recipe, 17)
     for mutation in (dict(split="test"), dict(cutoff=21)):
         bad = deepcopy(net)
         bad["data_usage"][2].update(mutation)
