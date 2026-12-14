@@ -29,6 +29,7 @@ from torch import nn
 from evaluator.metrics import weighted_ap, weighted_auc
 from model.batch import TensorBatch, to_tensors
 from model.config import TrainConfig
+from model.joint import AnchorBatches, joint_loss
 from model.net import PanelNet
 from panel_io.meta import PanelMeta
 from panel_io.reader import PanelReader
@@ -141,7 +142,7 @@ class Scores:
         return len(self.label) == len(self.score) and bool(self.label)
 
 
-def iter_tensor_batches(reader: PanelReader, device: torch.device) -> Iterator[TensorBatch]:
+def iter_tensor_batches(reader: PanelReader | AnchorBatches, device: torch.device) -> Iterator[TensorBatch]:
     for batch in reader:
         yield to_tensors(batch, device=device)
 
@@ -150,12 +151,12 @@ def usable_mask(batch: TensorBatch) -> torch.Tensor:
     """(B,) 0/1：这条样本该不该贡献梯度。
 
     两件事一起掩：补位行（`pad_mask = 0`）和标签未知（01 §8 规则 3，不在该任务人群内）。
-    **按样本算，不按批次、不按任务算**——方案说这是联合训练里最容易写错的一处。M4 的
-    `joint_loss` 还要加一条：样本自己的锚点超出该任务的 `available_at` 时也不贡献。
+    这里只检查主任务。辅助任务是否已经发布由各锚点的读取器逐一决定。
     """
     if batch.label is None:
         return torch.zeros_like(batch.pad_mask)
-    known = torch.isfinite(batch.label).float()
+    label = batch.label[:, 0] if batch.label.ndim == 2 else batch.label
+    known = torch.isfinite(label).float()
     return batch.pad_mask * known
 
 
@@ -168,7 +169,8 @@ def masked_bce(logit: torch.Tensor, batch: TensorBatch) -> tuple[torch.Tensor, f
     n = float(mask.sum().item())
     if n <= 0:
         return logit.sum() * 0.0, 0.0
-    label = torch.nan_to_num(batch.label, nan=0.0)  # type: ignore[arg-type]
+    target = batch.label[:, 0] if batch.label.ndim == 2 else batch.label
+    label = torch.nan_to_num(target, nan=0.0)
     per_sample = nn.functional.binary_cross_entropy_with_logits(logit, label, reduction="none")
     return (per_sample * mask).sum() / n, n
 
@@ -269,7 +271,7 @@ def epoch_lr(cfg: TrainConfig, epoch: int) -> float:
 def train_epochs(
     model: PanelNet,
     *,
-    train_reader: PanelReader,
+    train_reader: PanelReader | AnchorBatches,
     val_reader: PanelReader | None,
     cfg: TrainConfig,
     device: torch.device,
@@ -289,7 +291,11 @@ def train_epochs(
         total, n_total = 0.0, 0.0
         for batch in iter_tensor_batches(train_reader, device):
             optimizer.zero_grad(set_to_none=True)
-            loss, n = masked_bce(model(batch), batch)
+            if cfg.aux_weight:
+                loss, n = joint_loss(model(batch, all_tasks=True), batch.label, batch.pad_mask,
+                                     cfg.aux_weight)
+            else:
+                loss, n = masked_bce(model(batch), batch)
             if n > 0:
                 if cfg.forecast_weight:
                     loss = loss + cfg.forecast_weight * historical_loss(model, batch)

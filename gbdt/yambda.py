@@ -8,7 +8,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from adapters.layout import LAYOUTS, VK, check_clusters
+from adapters.layout import JOINT_ANCHORS, LAYOUTS, VK, check_clusters
 from evaluator.metrics import weighted_auc
 from panel_io.hashing import keep_fraction
 from panel_io.tables import open_panel
@@ -22,12 +22,14 @@ def read_matrix(path, anchor):
     layout = VK if anchor.startswith("B") else LAYOUTS["500m"]
     training = anchor != layout.prefix + "03"
     meta, src = open_panel(path)
-    end = layout.anchors[anchor]
+    end = (layout.anchors if layout == VK else JOINT_ANCHORS)[anchor]
     if (
         meta.dataset != layout.dataset
         or meta.anchor != anchor
         or meta.n_periods != 12
         or meta.feature_end != end
+        or meta.tasks[TASK].label_start != end + 1
+        or meta.tasks[TASK].label_end != end + 4
         or meta.tasks[TASK].available_at != end + 4
     ):
         raise ValueError("01 §9：基线锚点或截止期与登记条件不符")
@@ -35,7 +37,7 @@ def read_matrix(path, anchor):
     if not verify_view(path, meta.panel_id, role):
         raise ValueError("01 §8：基线要求隔离视图")
     if training:
-        frame = src.labels().dropna(subset=[TASK])
+        frame = src.training_labels((TASK,)).dropna(subset=[TASK])
     else:
         frame = src.eval_users(TASK)
     users = pd.Index(frame.user_id)

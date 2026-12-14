@@ -157,6 +157,17 @@ class ParquetSource:
         path = self.root / LABELS_FILE
         return self._cached("labels", lambda: self._read_parquet(path) if path.is_file() else None)
 
+    def training_labels(self, tasks: tuple[str, ...]) -> pd.DataFrame | None:
+        """01 §8、§9：训练时在文件层投影获准的列，未发布的辅助列不能随主标签进内存。"""
+        path = self.root / LABELS_FILE
+        if not path.is_file():
+            return None
+        return self._cached(
+            "train:" + json.dumps(tasks),
+            lambda: pd.read_parquet(path, columns=["user_id", "split", *tasks],
+                                    filters=[("split", "==", "train")]),
+        )
+
     def eval_users(self, task: str) -> pd.DataFrame | None:
         path = self.root / EVAL_USERS_DIR / f"{task}.parquet"
         return self._cached(

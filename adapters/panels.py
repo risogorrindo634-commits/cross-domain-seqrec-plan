@@ -14,7 +14,7 @@ from panel_io.session import group as session_group
 from adapters.intraweek import DAILY, SESSIONS
 from adapters.listens import EVENTS, checked_items
 from panel_io.listens import CARDINALITIES, BASE
-from adapters.layout import LAYOUTS, VK
+from adapters.layout import JOINT_ANCHORS, LAYOUTS, VK
 from adapters.yambda import FIELDS, WEEKS
 from panel_io.tables import canonical_user_digest
 from panel_io.views import export_view, manifest
@@ -36,6 +36,22 @@ def target(q, e):
         raise ValueError("01 §8：标签观察期未结束")
     h, f = q[:, e - 3 : e + 1].sum(1), q[:, e + 1 : e + 5].sum(1)
     return pd.array(np.where(h < 20, np.nan, 2 * f < h), dtype="Int8")
+
+
+def auxiliary_targets(qualified, days, e):
+    """01 §8：限定为主任务人群。分别监督短期中断、收听覆盖面、重度衰退。"""
+    if qualified.shape[1] < e + 5 or days.shape != (*qualified.shape, 7):
+        raise ValueError("01 §8：辅助任务需要完整的四周观察期和逐日有效收听量")
+    past = slice(e - 3, e + 1)
+    future = slice(e + 1, e + 5)
+    h = qualified[:, past].sum(1)
+    active = (days > 0).sum(2)
+    outcomes = {
+        "silent_1w": qualified[:, e + 1] == 0,
+        "drop_days_50": 2 * active[:, future].sum(1) < active[:, past].sum(1),
+        "drop_75": 4 * qualified[:, future].sum(1) < h,
+    }
+    return {k: pd.array(np.where(h < 20, np.nan, v), dtype="Int8") for k, v in outcomes.items()}
 
 
 def features(data):
@@ -112,7 +128,10 @@ def training_parts(path, clusters, extra):
 
 
 
-def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None, confirm=False, detail=None):
+def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None,
+          confirm=False, detail=None, joint=False):
+    if joint and (scale != "500m" or detail != "session"):
+        raise ValueError("01 §3：联合训练需要 Yambda 500m 的日序列与会话周表")
     if detail is not None and (scale != "500m" or detail not in ("daily", "session", "listens", "behavior")):
         raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列、会话或收听事件")
     additional = DAILY if detail else ()
@@ -135,6 +154,8 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
     if holdout and layout != VK:
         raise ValueError("06 §3.2：当前独立用户复核仅登记 VK")
     anchors = {"B03": 21} if holdout else layout.anchors
+    if joint:
+        anchors = JOINT_ANCHORS
     if extra is not None:
         anchors = {"B01": 11}
     fields, groups, weeks = FIELDS, GROUPS, WEEKS
@@ -165,7 +186,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
     parts = users_per_part(path) if extra is None else training_parts(path, clusters, extra)
     seen_weeks = set()
     for part, frame in enumerate(parts):
-        if confirm:
+        if confirm or joint:
             seen_weeks.update(frame.week.unique())
         if frame.duplicated(["uid", "week"]).any():
             raise ValueError("01 §6：同一用户同一周重现")
@@ -195,12 +216,16 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             keep = raw[:, : e + 1, 0].sum(1) > 0
             u = np.asarray(users)[keep]
             y = target(raw[keep, :, 2], e)
+            aux = {}
+            if joint and e != layout.ends[2]:
+                aux = auxiliary_targets(raw[keep, :, 2], within[keep, :, 7:14], e)
             labels[a].append(
                 pd.DataFrame(
                     dict(
                         user_id=u,
                         split=[split_of(i, "vk" if layout == VK else "yambda") for i in u],
                         drop_50=y,
+                        **aux,
                     )
                 )
             )
@@ -221,8 +246,8 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             x.insert(0, "period", np.tile(np.arange(12, dtype="int16"), len(u)))
             x.insert(0, "user_id", np.repeat(u, 12))
             x.to_parquet(root / "full" / a / "features" / f"part-{part:05}.parquet", index=False)
-    if confirm and seen_weeks != set(range(weeks)):
-        raise ValueError("01 §8：独立确认周表不完整，不能把未观察周当成无事件")
+    if (confirm or joint) and seen_weeks != set(range(weeks)):
+        raise ValueError("01 §8：周表不完整，不能把未观察周当成无事件")
     summary = {}
     for a, e in anchors.items():
         d = root / "full" / a
@@ -248,6 +273,16 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             positive_rate=float(lab[TASK].mean()),
             eval_users=spec,
         )
+        tasks = [task]
+        for name in lab.columns.drop(["user_id", "split", TASK]):
+            if not lab[name].notna().equals(lab[TASK].notna()):
+                raise ValueError("01 §8：辅助任务与主任务人群不一致")
+            # 每个任务单独登记应评清单。首周中断的标签在 e+1 就已知。
+            file = f"eval_users/{name}.parquet"
+            listed.to_parquet(d / file, index=False)
+            end = e + (1 if name == "silent_1w" else 4)
+            tasks.append(dict(task, name=name, label_end=end, available_at=end,
+                              positive_rate=float(lab[name].mean()), eval_users=dict(spec, file=file)))
         meta = dict(
             contract_version="0.4",
             dataset=layout.dataset,
@@ -268,7 +303,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 for i, k in enumerate(columns)
             ] + enums,
             static=[],
-            tasks=[task],
+            tasks=tasks,
             split_source="adapter",
             backfilled=[dict(source_index=18, action="dropped")] if layout == VK else [],
             fitted=fitted,
@@ -302,5 +337,7 @@ if __name__ == "__main__":
     p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
     p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
     p.add_argument("--detail", choices=("daily", "session", "listens", "behavior"))
+    p.add_argument("--joint", action="store_true", help="增加三个训练锚点及三项辅助标签")
     args = p.parse_args()
-    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout, neural=args.neural, extra=args.extra, confirm=args.confirm, detail=args.detail)
+    build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout,
+          neural=args.neural, extra=args.extra, confirm=args.confirm, detail=args.detail, joint=args.joint)

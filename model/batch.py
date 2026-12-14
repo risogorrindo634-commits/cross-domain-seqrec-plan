@@ -29,7 +29,7 @@ class TensorBatch(NamedTuple):
     present: torch.Tensor  # (B, P, 1) float32
     static_num: torch.Tensor  # (B, Sn) float32
     static_enum: torch.Tensor  # (B, Se) int64
-    label: torch.Tensor | None  # (B,) float32
+    label: torch.Tensor | None  # (B,) 或 (B, 1 + 辅助任务数)，主任务在首列
     pad_mask: torch.Tensor  # (B,) float32，1 = 真实用户
 
     @property
