@@ -17,9 +17,13 @@ from panel_io.views import verify_view
 TASK = "drop_50"
 
 
-def read_matrix(path, anchor):
-    """固定本轮 的锚点与截止期，避免传错面板却按计划记账。"""
-    layout = VK if anchor.startswith("B") else LAYOUTS["500m"]
+def read_matrix(path, anchor, *, scale=None, scratch=None):
+    """固定本轮的锚点与截止期。大面板允许传入输出目录内的临时映射文件。"""
+    if scale is None:
+        scale = "vk" if anchor.startswith("B") else "500m"
+    if scale not in ("vk", "500m", "5b") or anchor.startswith("B") != (scale == "vk"):
+        raise ValueError("01 §3：基线未登记这个数据规模与锚点组合")
+    layout = LAYOUTS[scale]
     training = anchor != layout.prefix + "03"
     meta, src = open_panel(path)
     end = (layout.anchors if layout == VK else JOINT_ANCHORS)[anchor]
@@ -42,7 +46,12 @@ def read_matrix(path, anchor):
         frame = src.eval_users(TASK)
     users = pd.Index(frame.user_id)
     width = len(meta.columns) + 1
-    x = np.empty((len(users), 12, width), np.float32)
+    if scratch is None:
+        x = np.empty((len(users), 12, width), np.float32)
+    else:
+        # 03 §4.1：分片解码后直接填入外存矩阵，不在内存复制整张宽表。
+        all_x = np.memmap(scratch, mode="w+", dtype=np.float32, shape=(len(users), 12 * width + 4))
+        x = all_x[:, :-4].reshape(len(users), 12, width)
     found = np.zeros(len(users), bool)
     for part in sorted((path / "features").glob("*.parquet")):
         data = pd.read_parquet(part)
@@ -65,7 +74,10 @@ def read_matrix(path, anchor):
     q = np.expm1(x[:, :, 3])
     h = q[:, -4:].sum(1)
     simple = np.column_stack([h, q[:, -1], (h + 1) / (q[:, -8:-4].sum(1) + 1), (q == 0).sum(1)])
-    all_x = np.column_stack([x.reshape(len(users), -1), simple])
+    if scratch is None:
+        all_x = np.column_stack([x.reshape(len(users), -1), simple])
+    else:
+        all_x[:, -4:] = simple
     y = frame[TASK].to_numpy(dtype=int) if training else None
     return users, simple, all_x, y
 
@@ -81,14 +93,14 @@ def categorical_indices(meta):
             for j, col in enumerate(meta.columns, 1) if col.kind == "enum"]
 
 
-def fit(x, y, seed, leaves, rounds, categories=()):
+def fit(x, y, seed, leaves, rounds, categories=(), *, threads=8):
     import lightgbm as lgb
 
     params = dict(
         objective="binary",
         learning_rate=0.05,
         num_leaves=leaves,
-        num_threads=8,
+        num_threads=threads,
         feature_fraction=0.8,
         bagging_fraction=0.9,
         bagging_freq=1,

@@ -22,7 +22,7 @@ def _uses(report, expected):
 def guard(net, tree, pred, meta, recipe, seed):
     """同锚点逐一核对训练样本摘要，防止总行数相同却换了一批用户。"""
     if (meta.anchor != "A03" or meta.feature_end != JOINT_ANCHORS["A03"]
-            or meta.dataset != "yambda_500m" or meta.n_periods != 12):
+            or meta.dataset not in ("yambda_500m", "yambda_5b") or meta.n_periods != 12):
         raise ValueError("01 §3：推理视图与联合训练的 A03 不符")
     aux = recipe.model.tasks[1:]
     if aux and aux != tuple(AUX_LAGS):
@@ -59,6 +59,7 @@ def guard(net, tree, pred, meta, recipe, seed):
         raise ValueError("01 §8：训练或验证人数不一致")
     users = meta.tasks[TASK].eval_users
     if (pred["task"] != TASK or pred["panel"] != meta.panel_id
+            or pred.get("model_dataset") != panels[-1]
             or pred["model_latest_cutoff"] != schedule[-1][1] + 4
             or pred["n_users"] != users.n or tree["pred_users"] != users.n
             or pred["eval_users"]["sha256"] != users.sha256):

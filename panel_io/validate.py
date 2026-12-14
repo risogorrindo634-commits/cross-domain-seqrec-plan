@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from panel_io.meta import PanelMeta
-from panel_io.tables import PanelSource, open_panel
+from panel_io.tables import PanelSource, ParquetSource, open_panel
 
 #: 报错时每条规则最多列几个例子，免得坏面板刷屏。
 MAX_EXAMPLES = 5
@@ -535,6 +535,8 @@ def _check_fitted(ctx: _Ctx) -> list[Violation]:
 
 def validate_source(meta: PanelMeta, source: PanelSource) -> list[Violation]:
     """对一个已经打开的面板跑全部规则。规则之间互不依赖，一条炸了不影响别条。"""
+    if meta.dataset == "yambda_5b" and isinstance(source, ParquetSource):
+        return _validate_parts(meta, source)
     ctx = _Ctx(
         meta=meta,
         source=source,
@@ -545,6 +547,31 @@ def validate_source(meta: PanelMeta, source: PanelSource) -> list[Violation]:
     out: list[Violation] = []
     for rule in RULES:
         out.extend(rule.fn(ctx))
+    return out
+
+
+def _validate_parts(meta: PanelMeta, source: ParquetSource) -> list[Violation]:
+    """03 §4.1：特征按分片跑同一套规则，跨片排序、标签和应评清单按整窗检查。"""
+    out = []
+    ids, previous = [], None
+    global_rules = {_check_labels, _check_eval_users, _check_static, _check_tasks, _check_fitted}
+    ctx = _Ctx(meta, source, pd.DataFrame(), source.static(), source.labels())
+    for file in source.feature_parts():
+        ctx.features = pd.read_parquet(file)
+        for rule in RULES:
+            if rule.fn not in global_rules:
+                out.extend(rule.fn(ctx))
+        if "user_id" in ctx.features and len(ctx.features):
+            group = ctx.features.user_id.astype(str).drop_duplicates()
+            if previous is not None and group.iloc[0] <= previous:
+                out.append(_v("periods", "相邻分片用户乱序或同一用户跨片"))
+            previous = group.iloc[-1]
+            ids.extend(group)
+    # 标签规则只需核对覆盖关系，避免保留全窗的逐期逐列数值。
+    ctx.features = pd.DataFrame({"user_id": ids})
+    for rule in RULES:
+        if rule.fn in global_rules:
+            out.extend(rule.fn(ctx))
     return out
 
 
