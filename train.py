@@ -12,7 +12,7 @@
 里有一条静态扫描在守这件事：它扫 `train.py`、`predict.py` 和 `model/`，一旦出现
 `PanelReader(` 就报错。
 
-只启用已实现的单任务、单锚点监督训练。
+默认单锚点、单任务。联合配方按锚点对齐主辅任务，只验证最晚锚点的主任务。
 """
 
 from __future__ import annotations
@@ -39,12 +39,15 @@ from model.loop import (
     TrainError,
     fit_normalizer,
     meta_fingerprint,
+    iter_tensor_batches,
     peak_memory,
     resolve_device,
     seed_everything,
     train_epochs,
 )
 from model.columns import ColumnPlan
+from model.joint import AnchorBatches
+from panel_io.tables import canonical_user_digest
 from model.activity import check_activity
 from model.listens import check_listens
 from panel_io.session import check_session
@@ -110,6 +113,41 @@ def _validate_panels(metas: Sequence[tuple[PanelMeta, Path]], ledger: UsageLedge
     return report
 
 
+def _check_anchors(metas, task, joint):
+    """01 §3、§9：相同列名不足以证明统计量、标签窗口和拟合坐标系相同。"""
+    if (len(metas) > 1) != joint or len(metas) > 6:
+        raise TrainError("01 §2：单锚点配方只接受一个面板，多锚点配方要求 2 到 6 个面板")
+    if not joint:
+        return
+    ends = [m.feature_end for m in metas]
+    if ends != sorted(set(ends)):
+        raise TrainError("01 §3：训练锚点必须按特征截止期严格递增")
+
+    def signature(m):
+        spec = m.tasks[task]
+        return (m.dataset, meta_fingerprint(m), m.fitted, m.backfilled, m.split_source,
+                spec.label_start - m.feature_end, spec.label_end - m.feature_end)
+
+    last = metas[-1]
+    if any(signature(m) != signature(last) for m in metas[:-1]):
+        raise TrainError("01 §3、§9：联合锚点的数据域、特征或主任务口径不一致")
+    if any(m.tasks[task].available_at > last.tasks[task].available_at for m in metas):
+        raise TrainError("01 §9：历史面板的主任务晚于最末锚点的训练截止期")
+
+
+@torch.no_grad()
+def _routing(model, reader, device):
+    """只汇总验证用户的专家权重，补位用户不参与统计。"""
+    model.eval()
+    values = []
+    for batch in iter_tensor_batches(reader, device):
+        gates = model.moe.weights(batch.numeric, batch.present).cpu().numpy()
+        values.append(gates[batch.pad_mask.cpu().numpy() > 0])
+    scores = np.concatenate(values)
+    return dict(n_users=len(scores), mean=scores.mean(0).tolist(), std=scores.std(0).tolist(),
+                top_count=np.bincount(scores.argmax(1), minlength=scores.shape[1]).tolist())
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     started = time.perf_counter()
@@ -141,14 +179,10 @@ def main(argv: list[str] | None = None) -> int:
         raise TrainError("03 §3：本次要求昇腾设备，禁止自动回退到其他设备")
     seed_everything(args.seed)
 
-    primary, _ = panels[0]
-    if len(panels) > 1:
-        # 多面板联合训练要先对齐列定义，再按样本自己的锚点算 usable（方案 joint_loss）。
-        # M3 不做：它会把 M4 的多任务头和锚点掩码提前写成猜测。
-        raise TrainError(
-            f"--panel 给了 {len(panels)} 个面板。多锚点联合训练要按每条样本自己的锚点算"
-            " usable 掩码（方案 joint_loss），随 M4 的多任务头一起做；M3 先用一个面板"
-        )
+    metas = [meta for meta, _ in panels]
+    _check_anchors(metas, args.task, recipe.train.joint)
+    primary = metas[-1]
+    auxiliary = recipe.model.tasks[1:]
 
     if pretrain or recipe.train.pretrain_epochs:
         raise TrainError("03 §1：尚未实现自监督目标，不接受预训练面板或预训练轮数")
@@ -160,38 +194,35 @@ def main(argv: list[str] | None = None) -> int:
     train_filter = UserFilter(
         fraction=recipe.train.val_fraction, purpose="val_split", complement=True
     )
-    train_reader = ledger.open_labels(
-        primary,
-        task=args.task,
-        use="finetune",
-        split="train",
-        user_filter=train_filter,
-        batch_size=recipe.train.batch_size,
-        seed=args.seed,
-        shuffle=True,
-        column_chunks=recipe.model.column_chunks,
-    )
-    val_reader = ledger.open_labels(
-        primary,
-        task=args.task,
-        use="finetune",
-        split="train",
-        user_filter=val_filter,
-        batch_size=recipe.train.batch_size,
-        seed=args.seed,
-        column_chunks=recipe.model.column_chunks,
-    )
-    if train_reader.n_users == 0:
-        raise TrainError(
-            f"面板 {primary.panel_id} 上任务 {args.task!r} 的 split = 'train' 人群切完验证集"
-            " 之后是空的；调小 val_fraction 或者检查 labels 表"
+    readers, norm_readers, summaries = [], [], []
+    common = dict(batch_size=recipe.train.batch_size, column_chunks=recipe.model.column_chunks)
+    for i, meta in enumerate(metas):
+        reader = ledger.open_labels(
+            meta, task=args.task, use="finetune", split="train", auxiliary=auxiliary,
+            user_filter=train_filter, seed=args.seed + i, shuffle=True, **common,
         )
-    # 资格由已经过账本检查的读取器给出。避免特征侧自行翻标签、重新计算训练人群。
-    fitting = UserFilter(eligible=train_reader.selected_users)
-    norm_readers = [ledger.open_features(
-        primary, "norm_stats", user_filter=fitting, batch_size=recipe.train.batch_size,
-        seed=args.seed, column_chunks=recipe.model.column_chunks,
-    )]
+        if not reader.n_users:
+            raise TrainError(f"01 §8：面板 {meta.panel_id} 的训练人群切完验证集之后是空的")
+        readers.append(reader)
+        # 只从本窗已过账本的主任务用户中拟合统计量，不能拿跨窗并集补进本窗。
+        fitting = UserFilter(eligible=reader.selected_users)
+        norm_readers.append(ledger.open_features(
+            meta, "norm_stats", user_filter=fitting, seed=args.seed, **common,
+        ))
+        summaries.append(dict(panel=meta.panel_id, n_train=reader.n_users,
+                              cutoff=meta.tasks[args.task].available_at,
+                              sha256=canonical_user_digest(reader.selected_users),
+                              auxiliary=list(reader.auxiliary)))
+    if any(not any(name in r.auxiliary for r in readers) for name in auxiliary):
+        raise TrainError("01 §9：辅助任务在所有锚点均缺失或未到可用期")
+    train_reader = AnchorBatches(readers, args.seed) if recipe.train.joint else readers[0]
+    val_reader = ledger.open_labels(
+        primary, task=args.task, use="finetune", split="train",
+        user_filter=val_filter, seed=args.seed, **common,
+    )
+    unique_users = frozenset().union(*(r.selected_users for r in readers))
+    if unique_users & val_reader.selected_users:
+        raise TrainError("01 §8：锚点间出现训练与验证用户交叉")
 
     if recipe.model.hierarchy != "off":
         from panel_io.item_context import check_days, check_context
@@ -218,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.quiet:
         print(
             f"train: {primary.panel_id} / {args.task}，"
-            f"训练 {train_reader.n_users} 人、验证 {val_reader.n_users} 人，"
+            f"训练 {train_reader.n_users} 条（{len(unique_users)} 人）、验证 {val_reader.n_users} 人，"
             f"设备 {device}，种子 {args.seed}"
         )
 
@@ -261,6 +292,8 @@ def main(argv: list[str] | None = None) -> int:
                            for a in primary.fitted],
         "pretrain_panels": [m.panel_id for m, _ in pretrain],
         "validated": validated,
+        "anchors": summaries,
+        "train_users": len(unique_users),
         "recipe": recipe.to_json(),
         "recipe_sha256": recipe.sha256,
         "model": {
@@ -320,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
         "data_usage": ledger.to_json(),
         "ledger": ledger.stamp(),
     }
+    if model.moe is not None and val_reader.n_users:
+        report["validation_routing"] = _routing(model, val_reader, device)
     if inherited_usage is not None:
         report["init"] = {
             "dir": inherited_usage.from_init,

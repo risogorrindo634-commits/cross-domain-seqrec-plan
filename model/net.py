@@ -57,6 +57,7 @@ from model.columns import ColumnPlan
 from model.config import NEVER_INHERITED, PARAM_GROUPS, WEIGHTS_FILE, ModelConfig
 from model.encoder import ColumnTokenEncoder, peak_token_bytes
 from model.errors import ModelError
+from model.joint import SegmentExperts
 from model.mixer import ColumnMixer, SingleProjection, mix_columns
 from model.norm import PerPositionNormalizer
 from model.residual import HingeProjection, ResidualBlock
@@ -280,6 +281,10 @@ class PanelNet(nn.Module):
         self.listens = None
         if cfg.listen_mode in ("sequence", "item", "compact"):
             self.listens = ListenEncoder(cfg.d_model, cfg.dropout, cfg.listen_mode)
+        if cfg.moe and cfg.activity != "qualified":
+            raise ModelError("01 §3：分群专家需要十二周有效收听计数")
+        self.moe = SegmentExperts(cfg.d_model, cfg.dropout) if cfg.moe else None
+        self.aux_head = nn.Linear(cfg.d_model, len(cfg.tasks) - 1) if len(cfg.tasks) > 1 else None
 
     # ------------------------------------------------------------------ 前向
 
@@ -337,8 +342,8 @@ class PanelNet(nn.Module):
         present = batch.present[:, -1, :]  # (B, 1)
         return self.skip(torch.cat([x, present], dim=-1)).squeeze(-1)
 
-    def forward(self, batch: TensorBatch) -> torch.Tensor:
-        """(B,) logit。"""
+    def representation(self, batch: TensorBatch) -> torch.Tensor:
+        """多任务共享一个用户表示。路由和专家只见截止期内的历史。"""
         h = self.body(self.input_stage(batch))  # (B, P, d)
         anchor = h[:, -1, :]  # 锚点期：窗口内最后一个位置
         pooled = masked_mean(h, batch.present, dim=1)
@@ -350,8 +355,20 @@ class PanelNet(nn.Module):
             r = r + self.daily(batch.numeric, batch.present)
         if self.window is not None:
             r = r + self.window(batch.numeric, batch.present)
-        logit = self.head(self.act(self.residual(r + static))).squeeze(-1)
-        return logit + self.shortcut(batch)
+        state = self.residual(r + static)
+        if self.moe is not None:
+            state = self.moe(state, batch.numeric, batch.present)
+        return self.act(state)
+
+    def forward(self, batch: TensorBatch, *, all_tasks: bool = False) -> torch.Tensor:
+        """预测始终只输出主头 (B,)，训练显式请求时才附加辅助头。"""
+        state = self.representation(batch)
+        logit = self.head(state).squeeze(-1) + self.shortcut(batch)
+        if all_tasks:
+            if self.aux_head is None:
+                raise ModelError("03 §1：未配置辅助任务头")
+            return torch.cat((logit[:, None], self.aux_head(state)), 1)
+        return logit
 
     # ------------------------------------------------------------------ 报告
 

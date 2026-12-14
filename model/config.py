@@ -39,8 +39,8 @@ RESULT_FILE = "result_0.csv"
 #: 旧面板的分布带进来，而那份分布有自己的截止期。
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
     "projection": ("enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy.", "behavior."),  # 按域
-    "body": ("body.", "readout.", "residual."),  # 共享
-    "head": ("head.", "skip.", "activity.", "window."),  # 按任务，skip 是线性捷径
+    "body": ("body.", "readout.", "residual.", "moe."),  # 共享
+    "head": ("head.", "aux_head.", "skip.", "activity.", "window."),  # 按任务
     "norm": ("norm.",),  # 永远重拟合，不继承
 }
 
@@ -100,7 +100,8 @@ class ModelConfig:
     behavior: str = "off"
     residual: str = "off"
     hinge: bool = False
-    #: 任务头。M3 只有一个任务，M4 之后是多任务一个主干多个头。
+    moe: bool = False
+    #: 首项为唯一推理任务，后续项只在训练中提供辅助监督。
     tasks: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
@@ -116,6 +117,10 @@ class ModelConfig:
             raise ConfigError(f"config.json 里有不认识的字段 {unknown}")
         payload = dict(d)
         if "tasks" in payload:
+            if (not isinstance(payload["tasks"], (tuple, list))
+                    or not all(isinstance(k, str) and k.strip() for k in payload["tasks"])
+                    or len(set(payload["tasks"])) != len(payload["tasks"])):
+                raise ConfigError("01 §8：任务头必须是互异的非空任务名列表")
             payload["tasks"] = tuple(payload["tasks"])
         return cls(**payload)
 
@@ -129,6 +134,8 @@ class TrainConfig:
     lr: float = 1e-3
     weight_decay: float = 0.0
     forecast_weight: float = 0.0
+    joint: bool = False
+    aux_weight: float = 0.0
     cosine_decay: bool = False
     #: 从 `split = 'train'` 里按 `user_id` 的确定性哈希切出来的验证集占比
     #: （01 §8 规则 2 允许；用 `panel_io.hashing` 的 `val_split` 盐，不与阶梯共用）。
@@ -246,6 +253,15 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         train_json["init_groups"] = groups
     train = TrainConfig(**train_json)
 
+    if tasks and model.tasks[:len(tasks)] != tuple(tasks):
+        raise ConfigError("03 §1：任务头顺序与命令行主任务不一致")
+    if type(model.moe) is not bool or (model.moe and model.activity != "qualified"):
+        raise ConfigError("01 §3：分群专家须使用布尔开关与有效收听分支")
+    if type(train.joint) is not bool:
+        raise ConfigError("03 §1：多锚点开关须为布尔值")
+    if (type(train.aux_weight) not in (int, float) or not 0 <= train.aux_weight <= 1
+            or bool(train.aux_weight) != (len(model.tasks) > 1)):
+        raise ConfigError("03 §1：多任务必须给出 (0, 1] 的辅助权重，单任务权重为零")
     if model.input_layer not in ("columns", "projection"):
         raise ConfigError(
             "model.input_layer 只认 'columns'（两条轴）和 'projection'（段 1 的一次投影对照），"

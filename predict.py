@@ -98,8 +98,8 @@ def main(argv: list[str] | None = None) -> int:
             f"面板 {meta.panel_id} 没有任务 {args.task!r}；有的是 {sorted(meta.tasks)}"
         )
 
-    if config_payload.get("task") != args.task:
-        raise PredictError("03 §1：请求任务与单头模型训练任务不一致")
+    if config_payload.get("task") != args.task or (cfg.tasks and cfg.tasks[0] != args.task):
+        raise PredictError("03 §1：预测仅使用主任务单头，请求任务与训练主任务不一致")
     if cfg.hierarchy != "off":
         from panel_io.item_context import check_days, check_context
         check_days(meta)

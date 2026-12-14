@@ -22,6 +22,9 @@ VK = Layout("vk_ur01_eighth", "VK-DROP-001", (11, 16, 21), "B")
 LAYOUTS = {k: Layout("yambda_" + k, "YAM-DROP-001", (11, 19, 27), "A") for k in ("50m", "500m")}
 LAYOUTS["vk"] = VK
 
+# 01 §2：同一任务最多六个锚点。三段补窗都在 A02 之前，最晚标签仍在第 23 周发布。
+JOINT_ANCHORS = {"A01": 11, "R13": 13, "R15": 15, "R17": 17, "A02": 19, "A03": 27}
+
 
 def check_clusters(paths):
     """B01、B02、B03 必须沿用同一份训练侧时长簇。"""

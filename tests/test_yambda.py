@@ -375,3 +375,48 @@ def test_session_panel_and_audit(tmp_path):
     assert sensitivity(h,future,np.array([1,0]))=={"45":0.0,"50":0.5,"55":1.0}
     with pytest.raises(ValueError,match="原始标签"):
         sensitivity(h,future,np.array([1,1]))
+
+
+def test_joint_panels_and_matching_tree_users(tmp_path):
+    from adapters.layout import JOINT_ANCHORS
+    from gbdt.joint import matrices
+    from gbdt.yambda import val_mask
+    from panel_io.meta import PanelMeta
+    from panel_io.tables import canonical_user_digest
+
+    # 每个锚点安排一批用户恰好停止收听，保证主辅任务在两种切分里都有正负例。
+    rows = []
+    for uid in range(360):
+        stop = (12, 14, 16, 18, 20, 28, 32)[uid % 7]
+        for w in range(min(WEEKS, stop)):
+            rows.extend(events(uid, w * WEEK + j) for j in range(6))
+    path = tmp_path / "events.parquet"
+    frame = summarize(pa.Table.from_pylist(rows), detail=True).to_pandas()
+    frame.to_parquet(path)
+    root = tmp_path / "panels"
+    build(path, root, "500m", detail="session", joint=True)
+    inference = root / "inference" / "A03"
+    assert not (inference / "labels.parquet").exists()
+    assert list(PanelMeta.load(inference).tasks) == ["drop_50"]
+    assert not (root / "train" / "A03").exists()
+    expected, seen = [], set()
+    for name, e in list(JOINT_ANCHORS.items())[:-1]:
+        anchor = root / "train" / name
+        tasks = PanelMeta.load(anchor).tasks
+        assert [v.available_at for v in tasks.values()] == [e + 4, e + 1, e + 4, e + 4]
+        lab = pd.read_parquet(anchor / "labels.parquet")
+        assert lab.split.eq("train").all()
+        ids = lab.user_id[lab.drop_50.notna()]
+        fit = ids[~val_mask(ids)]
+        expected.append(canonical_user_digest(fit))
+        seen.update(fit)
+    x, y, _, _, ids, z, parts, unique = matrices(root / "train", inference, True)
+    assert len(x) == len(y) == sum(p["n_train"] for p in parts)
+    assert len(ids) == len(z) and set(ids).isdisjoint(seen) and unique == len(seen)
+    assert [p["sha256"] for p in parts] == expected
+    assert len(matrices(root / "train", inference, False)[-2]) == 1
+    with pytest.raises(ValueError, match="截止期"):
+        read_matrix(root / "train" / "R13", "R15")
+    frame.loc[frame.week != 16].to_parquet(path)
+    with pytest.raises(ValueError, match="周表不完整"):
+        build(path, tmp_path / "bad", "500m", detail="session", joint=True)

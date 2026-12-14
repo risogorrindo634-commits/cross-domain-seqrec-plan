@@ -200,6 +200,8 @@ class UsageLedger:
                 f" 模型只能读 --panel / --pretrain-panel / --init 给出的数据；"
                 f" 已登记的是 {list(self.registered)}"
             )
+        if entry.meta != meta:
+            raise LedgerError("01 §9：已登记面板的元数据不能替换")
         return entry
 
     # --------------------------------------------------------------- 读特征
@@ -258,6 +260,7 @@ class UsageLedger:
         use: LabelUse,
         split: str,
         *,
+        auxiliary: tuple[str, ...] = (),
         user_filter: UserFilter | None = None,
         batch_size: int = 256,
         seed: int = 0,
@@ -282,16 +285,28 @@ class UsageLedger:
             )
         if split is None:
             raise LedgerError("01 §8 规则 2：读标签必须明确 split，不接受不限定的读取")
+        if split != "train":
+            raise LedgerError("01 §8 规则 2：只能读取 train 标签")
         entry = self._resolve(meta)
         if task not in meta.tasks:
             raise LedgerError(
                 f"锚点 {meta.panel_id} 没有任务 {task!r}；有的是 {sorted(meta.tasks)}"
             )
+        if task in auxiliary or len(set(auxiliary)) != len(auxiliary):
+            raise LedgerError("01 §8：主辅任务不能重复")
+        # 01 §9：每条样本以自己所属面板主任务的可用期为界。别的锚点发布的
+        # 标签不能让本窗提前解禁。缺失或迟到的任务不读列、不记账、不产生梯度。
+        limit = meta.tasks[task].available_at
+        visible = tuple(
+            name if name in meta.tasks and meta.tasks[name].available_at <= limit else None
+            for name in auxiliary
+        )
         reader = PanelReader(
             None,
             meta,
             source=entry.source,
             task=task,
+            auxiliary=visible,
             split=split,
             user_filter=user_filter,
             batch_size=batch_size,
@@ -300,17 +315,15 @@ class UsageLedger:
             pad_last=pad_last,
             column_chunks=column_chunks,
         )
-        self._record(
-            DataUse(
-                panel=meta.panel_id,
-                use=use,
-                reads=f"labels:{task}",
-                cutoff=meta.tasks[task].available_at,
-                dataset=meta.dataset,
-                split=split,
-            ),
-            reader,
-        )
+        for name in (task, *visible):
+            if name is not None:
+                self._record(
+                    DataUse(
+                        panel=meta.panel_id, use=use, reads=f"labels:{name}",
+                        cutoff=meta.tasks[name].available_at, dataset=meta.dataset, split=split,
+                    ),
+                    reader,
+                )
         return reader
 
     # ----------------------------------------------------------------- 继承

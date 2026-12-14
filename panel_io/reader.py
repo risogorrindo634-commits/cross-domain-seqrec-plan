@@ -55,7 +55,7 @@ class PanelBatch(NamedTuple):
     present: np.ndarray  # (B, P, 1) float32
     static_num: np.ndarray  # (B, Sn) float32
     static_enum: np.ndarray  # (B, Se) int64
-    label: np.ndarray | None  # (B,) float32
+    label: np.ndarray | None  # (B,) 或 (B, 1 + 辅助任务数)，主任务在首列
     pad_mask: np.ndarray  # (B,) float32，1 = 真实用户，0 = 补位
 
     @property
@@ -105,6 +105,7 @@ class PanelReader:
         *,
         source: PanelSource | None = None,
         task: str | None = None,
+        auxiliary: tuple[str | None, ...] = (),
         split: str | None = None,
         user_filter: UserFilter | None = None,
         batch_size: int = 256,
@@ -119,6 +120,8 @@ class PanelReader:
             source = ParquetSource(Path(anchor_dir))
         if task is not None and task not in meta.tasks:
             raise KeyError(f"锚点 {meta.panel_id} 没有任务 {task!r}；有的是 {sorted(meta.tasks)}")
+        if auxiliary and (task is None or split != "train"):
+            raise ValueError("01 §8 规则 2：辅助任务必须跟随主任务的训练切分")
         if batch_size <= 0:
             raise ValueError("batch_size 必须是正数")
         if column_chunks <= 0:
@@ -127,6 +130,7 @@ class PanelReader:
         self.meta = meta
         self.source = source
         self.task = task
+        self.auxiliary = auxiliary
         self.split = split
         self.user_filter = user_filter
         self.batch_size = batch_size
@@ -147,11 +151,19 @@ class PanelReader:
 
     # ------------------------------------------------------------- 选用户
 
+    def _labels(self):
+        if self.task is None and self.split is None:
+            return None
+        if self.split == "train" and isinstance(self.source, ParquetSource):
+            tasks = tuple(name for name in (self.task, *self.auxiliary) if name is not None)
+            return self.source.training_labels(tasks)
+        return self.source.labels()
+
     def _select_users(self) -> list[str]:
         features = self.source.features()
         users = pd.unique(features["user_id"].astype(str))
         keep = set(users)
-        labels = self.source.labels() if self.split is not None or self.task is not None else None
+        labels = self._labels()
         if self.split is not None:
             if labels is None:
                 raise ValueError(f"要按 split = {self.split!r} 读，但这个锚点没有 labels 表")
@@ -228,12 +240,19 @@ class PanelReader:
 
         label = None
         if self.task is not None:
-            labels = self.source.labels()
+            labels = self._labels()
             assert labels is not None
             lab = labels[labels["user_id"].astype(str).isin(set(users_sorted))].copy()
             lab["_row"] = lab["user_id"].astype(str).map(row_of)
             lab = lab.sort_values("_row")
             label = lab[self.task].to_numpy(dtype="float64", na_value=np.nan).astype(np.float32)
+            if self.auxiliary:
+                # 01 §9：按本锚点登记的任务读列。不可见任务不取值，保留固定头位置。
+                label = np.column_stack([label] + [
+                    np.full_like(label, np.nan) if name is None
+                    else lab[name].to_numpy(dtype=np.float32, na_value=np.nan)
+                    for name in self.auxiliary
+                ])
 
         return {
             "users": np.array(users_sorted, dtype=object),

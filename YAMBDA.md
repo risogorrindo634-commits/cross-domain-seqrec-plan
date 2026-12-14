@@ -61,3 +61,43 @@ python -m gbdt.fusion --model "$RUN/$ARM" --gbdt "$BASE/gbdt" --task drop_50 --o
 python -m evaluator.cli compare --panel "$EVAL" --task drop_50 --view oot \
   --candidate "$CANDIDATE" --reference "$REFERENCE" --n-boot 1000 --seed 0 --out "$COMPARISON"
 ```
+
+## 五锚点、用户分群与多任务监督
+
+YAM-JOINT-01 沿用 500M 的 12 周、85 列会话面板和原 A03 清单，A03 已用于开发。单锚点用 A02。五锚点依次为 A01、R13、R15、R17、A02，特征末周为 11、13、15、17、19，主标签最晚第 23 周可用。各窗的训练和验证按同一用户哈希分开，只报告最晚训练窗 A02 的验证指标。统计量按每窗实际训练用户拟合，全部窗的批次按种子混排。训练报告分别给出样本条数、去重人数和分窗训练用户摘要。
+
+| 结构 | 单锚点 | 五锚点 |
+| --- | --- | --- |
+| 折线投影和有效收听历史 | hinge_J | joint_J |
+| 增加四个分群专家 | joint_G | joint_E |
+| 增加三个辅助任务 | joint_L | joint_M |
+| 同时增加专家和辅助任务 | joint_H | joint_T |
+
+另以 joint_K 跑两轮五锚点训练，供比较近似更新步数的影响。其余各组固定十轮，三个种子独立打分。专家层以近期有效收听规模和周间集中度初始化分群倾向，再用八个历史统计量学习软路由，验证报告提供平均权重、标准差和最大权重对应的人数。所有分支共用一个训练图，推理只取主任务头。
+
+辅助任务均沿用主任务资格。silent_1w 在次周没有有效收听时为正，次周末发布。drop_days_50 和 drop_75 分别判断未来四周的有效收听天数下降超过一半、有效收听量下降超过四分之三，第四周末发布。读取器根据各窗主任务可用期选择能读的任务。每条样本的损失是主任务 BCE 加上可用辅助项平均 BCE 的一半，缺席任务和空标签不计，补位行整行不计。
+
+按以下顺序独立挂载输入。构建端使用原始事件，训练端只需要 train，预测端只需要 inference/A03 和网络权重，树基线只用 train 和 inference/A03。完整 A03 只交给评测进程。下例展示主比较，调用者指定所有路径。单锚点训练只保留最后一个 --panel，单锚点树移除 --joint。不同配方和种子可在相互隔离的可见卡上并行运行。
+
+```bash
+python -m adapters.yambda "$EVENTS" "$WEEKLY" --detail
+python -m adapters.panels "$WEEKLY" "$PANELS" 500m --detail session --joint
+
+for seed in 17 29 43; do
+  python -m train --require-npu --task drop_50 --seed "$seed" --recipe recipes/joint_T.json \
+    --panel "$TRAIN/A01" --panel "$TRAIN/R13" --panel "$TRAIN/R15" --panel "$TRAIN/R17" \
+    --panel "$TRAIN/A02" --out "$MODELS/seed_$seed"
+done
+
+for seed in 17 29 43; do
+  python -m predict --model "$MODELS/seed_$seed" --panel "$INFER" --task drop_50 --out "$PRED/seed_$seed"
+  cp "$MODELS/seed_$seed/train_report.json" "$PRED/seed_$seed/"
+done
+
+python -m gbdt.joint --train "$TRAIN" --inference "$INFER" --out "$BASE" --joint
+python -m rsi.joint --candidate "$PRED" --reference "$BASE/gbdt" --panel "$INFER" --recipe recipes/joint_T.json
+python -m evaluator.cli compare --panel "$EVAL" --task drop_50 --view oot --expect 更高 \
+  --candidate "$PRED" --reference "$BASE/gbdt" --n-boot 1000 --seed 0 --out "$COMPARISON"
+```
+
+同窗树使用全部周、日及会话列和既有四项活动统计。训练侧按 A02 留出用户的评测器 AUC，从 7 或 31 叶与 50、150 或 300 轮的六种组合中固定一项。主比较是 joint_T 对五锚点树，另报各项消融。按评测器报告绝对 AUC 增量、AP 增量和配对区间，不按时间外结果调参。
