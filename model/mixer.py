@@ -31,6 +31,7 @@ import math
 import torch
 from torch import nn
 
+from model.column_ops import group_sum
 from model.columns import ColumnPlan
 from model.embed import EnumEmbedding, StaticEncoder
 from model.errors import ModelError
@@ -109,8 +110,7 @@ def chunk_partials(enc, mixer: ColumnMixer, batch, numeric_norm, edges, sl: slic
     weight = torch.exp(logits - chunk_max.unsqueeze(2))
     att = torch.einsum("bpch,bpcd->bphd", weight, tokens)
     g = max(mixer.n_groups, 1)
-    grp = tokens.new_zeros((*tokens.shape[:2], g, tokens.shape[3]))
-    grp = grp.index_add(2, mixer.token_group_ids[sl], tokens)
+    grp = group_sum(tokens, mixer.token_group_ids[sl], g)
     return chunk_max, weight.sum(dim=2), att, grp
 
 
