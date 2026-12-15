@@ -14,16 +14,11 @@ import sys
 import time
 
 from adapters.layout import LAYOUTS, VK, check_clusters
+from model.config import CONFIG_FILE, TRAIN_REPORT_FILE, WEIGHTS_FILE
 
 TASK = "drop_50"
-ARTIFACTS = (
-    "train_report.json",
-    "predict_report.json",
-    "result_0.csv",
-    "recipe.json",
-    "config.json",
-    "model.safetensors",
-)
+TRAIN_FILES = ("recipe.json", TRAIN_REPORT_FILE, CONFIG_FILE, WEIGHTS_FILE)
+ARTIFACTS = (*TRAIN_FILES, "predict_report.json", "result_0.csv")
 SEEDS = {"50m": [17], "500m": [17, 29, 43], "vk": [17, 29, 43]}
 ARMS = {"linear": 0, "ple": 8}
 

@@ -16,12 +16,36 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from model.config import CONFIG_FILE, TRAIN_REPORT_FILE, WEIGHTS_FILE, load_recipe
+from model.config import CONFIG_FILE, TRAIN_REPORT_FILE, load_recipe
 from panel_io.meta import PanelMeta
 from panel_io.views import verify_view
-from rsi.run import atomic, digest, exclusive, file_hash, freeze, read
+from rsi.run import TRAIN_FILES, atomic, digest, exclusive, file_hash, freeze, read
+from tools.env_policy import BUSINESS_PACKAGES, ENTRY_MODULES
 
-FILES = ("recipe.json", TRAIN_REPORT_FILE, CONFIG_FILE, WEIGHTS_FILE)
+FILES = (*TRAIN_FILES, "train.log")
+SOURCE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def source_manifest():
+    """06 §3：仅记录入口及业务源码。路径相对安装根目录，换工作目录不影响计划。"""
+    files = [SOURCE_ROOT / name for name in (*ENTRY_MODULES, "tools/env_policy.py")]
+    for name in BUSINESS_PACKAGES:
+        package = SOURCE_ROOT / name
+        if package.is_symlink() or not (package / "__init__.py").is_file():
+            raise ValueError(f"06 §3：找不到可核对的业务代码包 {name}")
+        for path in package.rglob("*"):
+            if path.is_symlink() and (path.is_dir() or path.suffix == ".py"):
+                raise ValueError("06 §3：源码目录或 Python 文件不能使用符号链接")
+            if path.suffix == ".py":
+                files.append(path)
+    if any(f.is_symlink() or not f.is_file() for f in files):
+        raise ValueError("06 §3：源码缺失或指向符号链接")
+    return {f.relative_to(SOURCE_ROOT).as_posix(): file_hash(f) for f in sorted(files)}
+
+
+def _check_code(plan):
+    if plan.get("source") != source_manifest():
+        raise ValueError("03 §3、06 §3：运行源码与冻结计划不一致")
 
 
 def _usage(metas, tasks):
@@ -110,6 +134,8 @@ def plan_for(args):
         usage = _usage(metas, cfg.model.tasks)
         if {"labels:" + t for t in cfg.model.tasks} - {row["reads"] for row in usage}:
             raise ValueError("01 §9：有辅助任务在所有锚点都缺失或未到可用期")
+        if any(cfg.sha256 == other["config"]["sha256"] for other in recipes.values()):
+            raise ValueError("06 §3：同一配方内容不能重复登记为不同短名")
         config = cfg.to_json()
         # 没有显式名字时，load_recipe 按文件名命名。子进程读的是冻结副本，原 JSON 与摘要均保留。
         if "name" not in cfg.raw:
@@ -121,6 +147,7 @@ def plan_for(args):
     return {
         "version": args.version,
         "runner": file_hash(Path(__file__)),
+        "source": source_manifest(),
         "task": args.task,
         "views": views,
         "panels": list(views),
@@ -131,6 +158,7 @@ def plan_for(args):
 
 
 def check_result(folder, plan, arm, seed):
+    _check_code(plan)
     spec = plan["recipes"][arm]
     cfg = spec["config"]
     if any(
@@ -182,6 +210,7 @@ def check_result(folder, plan, arm, seed):
 
 def pending_jobs(out, plan, events):
     """先复核全部旧记录，再创建新任务。异常、残留目录或重复记录不会被覆盖。"""
+    _check_code(plan)
     pending = deque()
     if not isinstance(events, list) or plan["jobs"][: len(events)] != [
         [event["arm"], event["seed"]] for event in events
@@ -214,6 +243,7 @@ def pending_jobs(out, plan, events):
 
 
 def _check_inputs(args, plan):
+    _check_code(plan)
     # 训练端会核对文件和回执。还要防止排队期间整份视图被另一份合法视图替换。
     for path, key in zip(args.panel, plan["panels"], strict=True):
         if file_hash(path / "receipt.json") != plan["views"][key]:
@@ -235,14 +265,18 @@ def launch(args, folder, slot, seed):
         "--seed",
         str(seed),
         "--recipe",
-        str(folder / "recipe.json"),
+        str((folder / "recipe.json").resolve()),
         "--out",
-        str(folder),
+        str(folder.resolve()),
     ]
     for panel in args.panel:
-        cmd.extend(["--panel", str(panel)])
+        cmd.extend(["--panel", str(panel.resolve())])
     with (folder / "train.log").open("x") as log:
-        subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout)
+        # 从核验过的安装根启动，避免调用目录中另一个同名 train.py 覆盖入口。
+        subprocess.run(
+            cmd, cwd=SOURCE_ROOT, stdout=log, stderr=subprocess.STDOUT,
+            check=True, timeout=args.timeout,
+        )
 
 
 def run(args):
@@ -281,8 +315,6 @@ def run(args):
                         return
                     arm, seed = pending.popleft()
                     folder = args.out / arm / f"seed_{seed}"
-                    folder.mkdir(parents=True, exist_ok=False)
-                    atomic(folder / "recipe.json", plan["recipes"][arm]["raw"])
                     event = {
                         "arm": arm,
                         "seed": seed,
@@ -291,8 +323,16 @@ def run(args):
                         "id": digest([plan, arm, seed]),
                         "started": time.time(),
                     }
+                    # 先记账再动输出。即使建目录或写配方失败，也能按原任务追溯。
                     events.append(event)
                     atomic(log, events)
+                    try:
+                        folder.mkdir(parents=True, exist_ok=False)
+                        atomic(folder / "recipe.json", plan["recipes"][arm]["raw"])
+                    except BaseException as exc:
+                        event.update(state="failed", error=str(exc), seconds=0.0, card_hours=0.0)
+                        atomic(log, events)
+                        raise
                 print("启动", arm, seed, "逻辑卡", slot, flush=True)
                 start = time.monotonic()
                 try:
@@ -305,6 +345,9 @@ def run(args):
                     if not isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
                         stop.set()
                     result = {"state": "failed", "error": str(exc)}
+                    path = folder / "train.log"
+                    if path.is_file() and not path.is_symlink():
+                        result["files"] = {"train.log": file_hash(path)}
                     raise
                 finally:
                     seconds = time.monotonic() - start
