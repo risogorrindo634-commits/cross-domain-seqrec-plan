@@ -10,6 +10,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from adapters import session
+from panel_io import repertoire
 from panel_io.session import group as session_group
 from adapters.intraweek import DAILY, SESSIONS
 from adapters.listens import EVENTS, checked_items
@@ -130,7 +131,8 @@ def training_parts(path, clusters, extra):
 
 def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None,
           confirm=False, detail=None, joint=False):
-    if joint and (scale not in ("500m", "5b") or detail != "session"):
+    profile = detail == "repertoire"
+    if joint and (scale not in ("500m", "5b") or detail not in ("session", "repertoire")):
         raise ValueError("01 §3：联合训练需要 Yambda 500m 或 5b 的日序列与会话周表")
     if scale == "5b" and not joint:
         raise ValueError("01 §3：5b 扩量仅登记联合训练的会话视图")
@@ -138,8 +140,10 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             scale != "500m" or detail not in ("daily", "session", "listens", "behavior")):
         raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列、会话或收听事件")
     additional = DAILY if detail else ()
-    if detail in ("session", "listens", "behavior"):
+    if detail in ("session", "listens", "behavior", "repertoire"):
         additional += SESSIONS
+    if profile:
+        additional += repertoire.FIELDS
     if detail == "behavior":
         additional += session.FIELDS
     enums = []
@@ -158,10 +162,10 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         raise ValueError("06 §3.2：当前独立用户复核仅登记 VK")
     anchors = {"B03": 21} if holdout else layout.anchors
     if joint:
-        anchors = JOINT_ANCHORS
+        anchors = repertoire.WINDOWS if profile else JOINT_ANCHORS
     if extra is not None:
         anchors = {"B01": 11}
-    fields, groups, weeks = FIELDS, GROUPS, WEEKS
+    fields, groups, weeks = FIELDS, GROUPS, repertoire.WEEKS if profile else WEEKS
     fitted = []
     if layout == VK:
         from adapters.vk import FIELDS as vk_fields, cohort
@@ -208,6 +212,14 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             if (not np.isfinite(values).all() or (values < 0).any()
                     or not np.allclose(totals, frame[["listens", "qualified", "seconds"]], rtol=1e-6)):
                 raise ValueError("01 §3：周内明细非法或与周汇总不符")
+            if profile:
+                from adapters.repertoire import check
+
+                past = frame.week.to_numpy() <= repertoire.LAST_FEATURE
+                start = -len(repertoire.FIELDS)
+                check(values[past, start:], values[past, 7:14])
+                if values[~past, start:].any():
+                    raise ValueError("01 §3：标签期不能发布复听特征")
             within = np.zeros((len(ids), weeks, len(additional)), dtype=np.float32)
             within[idx, frame.week.to_numpy()] = values
         if enums:
@@ -220,8 +232,12 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             u = np.asarray(users)[keep]
             y = target(raw[keep, :, 2], e)
             aux = {}
-            if joint and e != layout.ends[2]:
+            if joint and (a in repertoire.TRAIN_ENDS if profile else e != layout.ends[2]):
                 aux = auxiliary_targets(raw[keep, :, 2], within[keep, :, 7:14], e)
+                if profile:
+                    from adapters.ordinal import thresholds
+
+                    aux.update(thresholds(raw[keep, :, 2], e))
             labels[a].append(
                 pd.DataFrame(
                     dict(
@@ -238,6 +254,9 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             if additional:
                 # 和主干共用观察边界，保留原列位置及滚动统计定义。
                 daily = np.log1p(within[keep, e - 11 : e + 1])
+                if profile:
+                    # 每个滑窗各自屏蔽前四周，避免 28 日回看跨过本窗的左边界。
+                    daily[:, :4, -len(repertoire.FIELDS):] = 0
                 f = np.concatenate((f, daily), axis=2)
             if detail == "behavior":
                 session.mask_lags(f[:, :, BASE:])
@@ -298,7 +317,8 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 dict(
                     name=k,
                     kind="numeric",
-                    group=session_group(i) if detail == "behavior" and i >= BASE else groups[i % width] if i < 4 * width else (
+                    group=repertoire.GROUP if profile and i >= BASE else
+                    session_group(i) if detail == "behavior" and i >= BASE else groups[i % width] if i < 4 * width else (
                         "周内日序列" if i < 4 * width + len(DAILY) else ("会话" if i < BASE else "收听事件")
                     ),
                     transform="log1p" if i < width or i >= 4 * width else "none",
@@ -312,7 +332,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             fitted=fitted,
         )
         (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2))
-        training = e != layout.ends[2]
+        training = a in repertoire.TRAIN_ENDS if profile else e != layout.ends[2]
         dest = root / ("train" if training else "inference") / a
         export_view(d, dest, training=training)
         summary[a] = dict(
@@ -339,8 +359,8 @@ if __name__ == "__main__":
     p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
     p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
     p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
-    p.add_argument("--detail", choices=("daily", "session", "listens", "behavior"))
-    p.add_argument("--joint", action="store_true", help="增加三个训练锚点及三项辅助标签")
+    p.add_argument("--detail", choices=("daily", "session", "listens", "behavior", "repertoire"))
+    p.add_argument("--joint", action="store_true", help="使用多锚点训练和辅助标签")
     args = p.parse_args()
     build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout,
           neural=args.neural, extra=args.extra, confirm=args.confirm, detail=args.detail, joint=args.joint)

@@ -58,6 +58,9 @@ from model.config import NEVER_INHERITED, PARAM_GROUPS, WEIGHTS_FILE, ModelConfi
 from model.encoder import ColumnTokenEncoder, peak_token_bytes
 from model.errors import ModelError
 from model.joint import SegmentExperts
+from model.repertoire import Repertoire
+from model.ordinal import ordered
+from panel_io.repertoire import EXTRA, WIDTH as REPERTOIRE_WIDTH
 from model.mixer import ColumnMixer, SingleProjection, mix_columns
 from model.norm import PerPositionNormalizer
 from model.residual import HingeProjection, ResidualBlock
@@ -193,6 +196,11 @@ class PanelNet(nn.Module):
         )
 
         self.base_width = plan.n_numeric
+        if cfg.repertoire != "off":
+            if (plan.n_periods != 12 or plan.numeric != tuple(f"c_{i:03}" for i in range(REPERTOIRE_WIDTH))
+                    or plan.n_enum or plan.n_hist or cfg.input_layer != "projection" or cfg.use_shortcut):
+                raise ModelError("01 §3：曲库分支要求 12 周 281 列会话面板和独立投影")
+            self.base_width = BASE
         if cfg.behavior != "off":
             if (plan.n_periods != 12 or plan.numeric != tuple(f"c_{i:03}" for i in range(SESSION_WIDTH))
                     or plan.n_enum or plan.n_hist or cfg.input_layer != "projection" or cfg.use_shortcut):
@@ -284,7 +292,17 @@ class PanelNet(nn.Module):
         if cfg.moe and cfg.activity != "qualified":
             raise ModelError("01 §3：分群专家需要十二周有效收听计数")
         self.moe = SegmentExperts(cfg.d_model, cfg.dropout) if cfg.moe else None
-        self.aux_head = nn.Linear(cfg.d_model, len(cfg.tasks) - 1) if len(cfg.tasks) > 1 else None
+        n_aux = 3 if cfg.ordinal != "off" else len(cfg.tasks) - 1
+        self.aux_head = nn.Linear(cfg.d_model, n_aux) if n_aux > 0 else None
+        self.cuts = None
+        if cfg.ordinal != "off":
+            # 初始化新增分支不改变共享网络参数或后续随机序列。
+            with torch.random.fork_rng(devices=[]):
+                self.cuts = nn.Linear(cfg.d_model, len(EXTRA))
+        self.repertoire = None
+        if cfg.repertoire == "observed":
+            with torch.random.fork_rng(devices=[]):
+                self.repertoire = Repertoire(cfg.d_model, cfg.dropout)
 
     # ------------------------------------------------------------------ 前向
 
@@ -355,6 +373,8 @@ class PanelNet(nn.Module):
             r = r + self.daily(batch.numeric, batch.present)
         if self.window is not None:
             r = r + self.window(batch.numeric, batch.present)
+        if self.repertoire is not None:
+            r = r + self.repertoire(batch.numeric, batch.present)
         state = self.residual(r + static)
         if self.moe is not None:
             state = self.moe(state, batch.numeric, batch.present)
@@ -367,7 +387,12 @@ class PanelNet(nn.Module):
         if all_tasks:
             if self.aux_head is None:
                 raise ModelError("03 §1：未配置辅助任务头")
-            return torch.cat((logit[:, None], self.aux_head(state)), 1)
+            scores = torch.cat((logit[:, None], self.aux_head(state)), 1)
+            if self.cuts is not None:
+                scores = torch.cat((scores, self.cuts(state)), 1)
+                if self.cfg.ordinal == "mass":
+                    scores = ordered(scores)
+            return scores
         return logit
 
     # ------------------------------------------------------------------ 报告

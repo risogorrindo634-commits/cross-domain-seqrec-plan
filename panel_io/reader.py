@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import hashlib
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, NamedTuple, Sequence
@@ -111,6 +113,7 @@ class PanelReader:
         batch_size: int = 256,
         seed: int = 0,
         shuffle: bool = False,
+        stream_order: str = "default",
         pad_last: bool = True,
         column_chunks: int = 1,
     ) -> None:
@@ -135,6 +138,15 @@ class PanelReader:
         self.user_filter = user_filter
         self.batch_size = batch_size
         self.seed = seed
+        if stream_order not in ("default", "shard", "global"):
+            raise ValueError("03 §3：未知的分片训练读序")
+        if stream_order != "default" and (
+            not isinstance(source, ParquetSource) or not shuffle or split != "train" or task is None
+            or meta.dataset not in ("yambda_5b", "yambda_500m")
+        ):
+            raise ValueError("01 §8、03 §3：自定义读序只支持洗牌的 Yambda 训练标签视图")
+        self.stream_order = stream_order
+        self._staged = None
         self.shuffle = shuffle
         self.pad_last = pad_last
         self.column_chunks = column_chunks
@@ -147,9 +159,9 @@ class PanelReader:
 
         # 5B 视图由适配器保证按整人分片，特征只在迭代到该片时解码。
         self._index = None
-        if isinstance(source, ParquetSource) and meta.dataset == "yambda_5b":
+        if isinstance(source, ParquetSource) and (meta.dataset == "yambda_5b" or stream_order != "default"):
             if self._enum or self._hist or meta.static:
-                raise ValueError("01 §6：5B 流式会话面板只登记数值列")
+                raise ValueError("01 §6：流式会话面板只登记数值列")
             self._index = source.user_index(meta.n_periods)
         self._users = self._select_users()
         self._order = self._order_users()
@@ -189,6 +201,10 @@ class PanelReader:
         return [u for u in users if u in keep]
 
     def _order_users(self) -> list[str]:
+        if self.stream_order == "global":
+            # 03 §3：全局排列只依赖种子和筛选后的原顺序，不以标签值分组。
+            idx = np.random.default_rng(self.seed).permutation(len(self._users))
+            return [self._users[i] for i in idx]
         if self._index is not None:
             # 先洗分片顺序，再洗片内用户，避免全局置乱导致每批随机读上百个文件。
             rng = np.random.default_rng(self.seed)
@@ -229,6 +245,16 @@ class PanelReader:
             else lab[name].to_numpy(dtype=np.float32, na_value=np.nan)
             for name in self.auxiliary
         ])
+
+    def check_label_order(self, positions: tuple[int, ...]) -> None:
+        """01 §8：只在已登记的训练人群中核对嵌套标签，不另读表。"""
+        labels = self._ordered_labels if self._index is not None else self._tables["label"]
+        if (self.split != "train" or labels is None or labels.ndim != 2 or not positions
+                or min(positions) < 0 or max(positions) >= labels.shape[1]):
+            raise ValueError("01 §8：有序标签须来自同一训练视图中登记的多个任务")
+        values = labels[:, positions]
+        if not np.isin(values, (0, 1)).all() or (np.diff(values, axis=1) < 0).any():
+            raise ValueError("01 §8：有序阈值标签缺失、非二值或违背单调性")
 
     def _build_tables(self) -> dict[str, np.ndarray]:
         """把长表按 (user, period) 摊成稠密数组，一次做完，之后只切片。
@@ -332,6 +358,47 @@ class PanelReader:
         full, rest = divmod(self.n_users, self.batch_size)
         return full + (1 if rest else 0)
 
+    @contextmanager
+    def stage_features(self, directory: Path) -> Iterator[None]:
+        """03 §4.1：只留一片特征，按种子指定的行序散写，随后逐批顺读。"""
+        if self.stream_order == "default" or self._index is None or self._staged is not None:
+            raise ValueError("03 §1：只有尚未暂存的显式分片训练读序能申请临时文件")
+        names = ["present", *(s.name for s in self._numeric)]
+        row_bytes = self.meta.n_periods * len(names) * np.dtype(np.float32).itemsize
+        destinations = {u: i * row_bytes for i, u in enumerate(self._order)}
+        # 不通过外部路径接受缓存。文件不含标签或用户 ID，异常退出也由上下文关闭。
+        with tempfile.TemporaryFile(dir=directory, buffering=0) as output:
+            for path, users in self._index:
+                rows = [(j, destinations.pop(u)) for j, u in enumerate(users) if u in destinations]
+                if not rows:
+                    continue
+                values = pd.read_parquet(path, columns=names).to_numpy(dtype=np.float32)
+                block = np.ascontiguousarray(values).reshape(len(users), self.meta.n_periods, len(names))
+                for index, position in rows:
+                    output.seek(position)
+                    if output.write(block[index]) != row_bytes:
+                        raise OSError("03 §4.1：训练特征临时文件没有写入完整用户")
+                del values, block
+            if destinations or output.seek(0, 2) != row_bytes * self.n_users:
+                raise ValueError("01 §6：暂存特征人数与洗牌后的清单不一致")
+            self._staged = output
+            try:
+                yield
+            finally:
+                self._staged = None
+
+    def _staged_batches(self) -> Iterator[PanelBatch]:
+        if self._staged is None:
+            raise ValueError("03 §1：自定义读序必须在本次暂存的作用域内迭代")
+        width = 1 + len(self._numeric)
+        for start in range(0, self.n_users, self.batch_size):
+            n = min(self.n_users - start, self.batch_size)
+            rows = np.empty((n, self.meta.n_periods, width), dtype=np.float32)
+            self._staged.seek(start * rows[0].nbytes)
+            if self._staged.readinto(rows) != rows.nbytes:
+                raise OSError("03 §4.1：训练特征临时文件在批次中途截断")
+            yield self._stream_batch(rows, start)
+
     def _stream_batches(self) -> Iterator[PanelBatch]:
         """03 §4.1：只保留当前分片和不足一批的尾部。整窗只补齐一次。"""
         periods, size = self.meta.n_periods, self.batch_size
@@ -374,6 +441,9 @@ class PanelReader:
         )
 
     def __iter__(self) -> Iterator[PanelBatch]:
+        if self.stream_order != "default":
+            yield from self._staged_batches()
+            return
         if self._index is not None:
             yield from self._stream_batches()
             return

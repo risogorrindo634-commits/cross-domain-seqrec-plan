@@ -43,6 +43,7 @@ from model.config import (
 from model.loop import TrainError, meta_fingerprint, resolve_device, score_reader, seed_everything
 from model.columns import ColumnPlan
 from model.activity import check_activity
+from model.repertoire import check_repertoire
 from model.listens import check_listens
 from panel_io.session import check_session
 from model.net import ModelError, PanelNet, load_weights
@@ -109,6 +110,12 @@ def main(argv: list[str] | None = None) -> int:
     check_session(meta, args.task, cfg.behavior)
     check_listens(meta, args.task, cfg.listen_mode)
     check_activity(meta, args.task, cfg.activity, cfg.daily_encoder)
+    check_repertoire(meta, cfg.repertoire)
+    if cfg.repertoire != "off":
+        from panel_io.repertoire import LAST_FEATURE
+
+        if meta.feature_end != LAST_FEATURE or latest_cutoff_in(data_usage) != LAST_FEATURE:
+            raise PredictError("01 §9：早期三窗复听模型只能在训练截止期对应的下一窗推理")
     fingerprint = meta_fingerprint(meta)
     trained_on = config_payload.get("meta_fingerprint")
     if trained_on and trained_on != fingerprint:

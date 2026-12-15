@@ -30,6 +30,7 @@ from evaluator.metrics import weighted_ap, weighted_auc
 from model.batch import TensorBatch, to_tensors
 from model.config import TrainConfig
 from model.joint import AnchorBatches, joint_loss
+from model.ordinal import objective as ordinal_loss
 from model.net import PanelNet
 from panel_io.meta import PanelMeta
 from panel_io.reader import PanelReader
@@ -292,8 +293,12 @@ def train_epochs(
         for batch in iter_tensor_batches(train_reader, device):
             optimizer.zero_grad(set_to_none=True)
             if cfg.aux_weight:
-                loss, n = joint_loss(model(batch, all_tasks=True), batch.label, batch.pad_mask,
-                                     cfg.aux_weight)
+                logits = model(batch._replace(label=None), all_tasks=True)
+                if model.cfg.ordinal != "off":
+                    loss, n = ordinal_loss(logits, batch.label, batch.pad_mask,
+                                           model.cfg.ordinal, cfg.aux_weight)
+                else:
+                    loss, n = joint_loss(logits, batch.label, batch.pad_mask, cfg.aux_weight)
             else:
                 loss, n = masked_bce(model(batch), batch)
             if n > 0:

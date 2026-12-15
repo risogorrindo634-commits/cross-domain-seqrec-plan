@@ -38,9 +38,9 @@ RESULT_FILE = "result_0.csv"
 #: `norm` 永远重拟合、不继承：按位置的归一化统计量是在新面板上算的，继承过来就等于把
 #: 旧面板的分布带进来，而那份分布有自己的截止期。
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
-    "projection": ("enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy.", "behavior."),  # 按域
+    "projection": ("enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy.", "behavior.", "repertoire."),  # 按域
     "body": ("body.", "readout.", "residual.", "moe."),  # 共享
-    "head": ("head.", "aux_head.", "skip.", "activity.", "window."),  # 按任务
+    "head": ("head.", "aux_head.", "cuts.", "skip.", "activity.", "window."),  # 按任务
     "norm": ("norm.",),  # 永远重拟合，不继承
 }
 
@@ -101,6 +101,10 @@ class ModelConfig:
     residual: str = "off"
     hinge: bool = False
     moe: bool = False
+    #: baseline 屏蔽复听列，observed 单独编码，off 保留原输入结构。
+    repertoire: str = "off"
+    #: control 沿用四项监督，mass 加入有序阈值对应的互斥区间。
+    ordinal: str = "off"
     #: 首项为唯一推理任务，后续项只在训练中提供辅助监督。
     tasks: tuple[str, ...] = ()
 
@@ -135,6 +139,8 @@ class TrainConfig:
     weight_decay: float = 0.0
     forecast_weight: float = 0.0
     joint: bool = False
+    #: 默认不更改原读取。明确指定后，按分片或全局打乱并暂存同一轮读序。
+    stream_order: str = "default"
     aux_weight: float = 0.0
     cosine_decay: bool = False
     #: 从 `split = 'train'` 里按 `user_id` 的确定性哈希切出来的验证集占比
@@ -257,6 +263,19 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         raise ConfigError("03 §1：任务头顺序与命令行主任务不一致")
     if type(model.moe) is not bool or (model.moe and model.activity != "qualified"):
         raise ConfigError("01 §3：分群专家须使用布尔开关与有效收听分支")
+    if train.stream_order not in ("default", "global", "shard"):
+        raise ConfigError("03 §3：分片训练读序仅支持 default、global 或 shard")
+    if model.repertoire != "off" or model.ordinal != "off":
+        from panel_io.repertoire import TASKS
+
+        if (
+            model.repertoire not in ("baseline", "observed") or model.ordinal not in ("control", "mass")
+            or not model.moe or not train.joint or model.tasks != TASKS
+            or model.input_layer != "projection" or model.use_shortcut
+            or model.daily_encoder or model.window_encoder or model.behavior != "off"
+            or model.hierarchy != "off" or model.listen_mode != "off"
+        ):
+            raise ConfigError("01 §3、§8：复听与区间监督要求有效收听投影、分群专家和登记的十一项任务，关闭捷径和其他事件分支")
     if type(train.joint) is not bool:
         raise ConfigError("03 §1：多锚点开关须为布尔值")
     if (type(train.aux_weight) not in (int, float) or not 0 <= train.aux_weight <= 1
