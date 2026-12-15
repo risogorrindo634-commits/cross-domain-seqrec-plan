@@ -27,6 +27,11 @@ WIDTH = len(FIELDS)
 GROUPS = ["活跃"] * 5 + ["反馈"] * 4 + ["比例", "比例", "时长", "间隔", "比例"]
 
 
+def within_bridge_user_range(users):
+    """01 §2 规定桥数据覆盖的规模。小样本仍可用于结构验证和开发。"""
+    return 100_000 <= users <= 5_000_000
+
+
 def split_of(uid, domain="yambda"):
     digest = hashlib.blake2b(("/".join((domain, "split", "v1|" + uid))).encode(), digest_size=8).digest()
     return "test" if int.from_bytes(digest, "big") % 5 == 0 else "train"
@@ -338,6 +343,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         export_view(d, dest, training=training)
         summary[a] = dict(
             users=len(lab),
+            within_bridge_user_range=within_bridge_user_range(len(lab)),
             eligible_train=int(lab.loc[lab.split == "train", TASK].count()),
             eval_users=len(listed),
             digest=spec["sha256"],

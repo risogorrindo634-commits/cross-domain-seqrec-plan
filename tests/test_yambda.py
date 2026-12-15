@@ -100,6 +100,9 @@ def test_panel_rebuild_and_isolation(tmp_path):
         read_matrix(root / "train/A02", "A02")
     build(path, tmp_path / "q", "50m")
     assert (root / "build.json").read_bytes() == (tmp_path / "q/build.json").read_bytes()
+    counts = json.loads((root / "build.json").read_text())["anchors"]
+    assert counts["A01"]["users"] == 40
+    assert counts["A01"]["within_bridge_user_range"] is False
     train = root / "train/A02"
     pred = root / "inference/A03"
     assert verify_view(train, "yambda_50m/A02", "train")
@@ -122,6 +125,13 @@ def test_panel_rebuild_and_isolation(tmp_path):
     receipt.write_text(json.dumps(dict(json.loads(receipt.read_text()), files=manifest(pred))))
     with pytest.raises(ValueError, match="不得带标签"):
         verify_view(pred, "yambda_50m/A03", "inference")
+
+
+@pytest.mark.parametrize("n, ok", [(99_999, False), (100_000, True), (5_000_000, True), (5_000_001, False)])
+def test_bridge_user_range(n, ok):
+    from adapters.panels import within_bridge_user_range
+
+    assert within_bridge_user_range(n) is ok
 
 
 def test_duplicate_user_week(tmp_path):

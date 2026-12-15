@@ -11,10 +11,14 @@ import pandas as pd
 
 from adapters.layout import JOINT_ANCHORS
 from evaluator.metrics import weighted_auc
-from gbdt.yambda import TASK, fit, read_matrix, val_mask
+from gbdt.yambda import DEFAULT_THREADS, SATURATION_AUC, TASK, fit, read_matrix, val_mask
 from panel_io.bridge import YAMBDA_LARGE
+from panel_io.listens import BASE
 from panel_io.meta import PanelMeta
 from panel_io.tables import canonical_user_digest
+
+# 大规模分片展开沿用原线程配置，不作为选型超参数。
+LARGE_THREADS = 24
 
 
 def matrices(train, inference, joint, *, scratch=None):
@@ -22,8 +26,8 @@ def matrices(train, inference, joint, *, scratch=None):
     anchors = list(JOINT_ANCHORS)[:-1] if joint else ["A02"]
     ref = PanelMeta.load(inference)
     scale = ref.dataset.removeprefix("yambda_")
-    if scale not in ("500m", "5b") or len(ref.columns) != 85 or any(c.kind != "numeric" for c in ref.columns):
-        raise ValueError("01 §3：联合基线需要 85 列会话面板")
+    if scale not in ("500m", "5b") or len(ref.columns) != BASE or any(c.kind != "numeric" for c in ref.columns):
+        raise ValueError(f"01 §3：联合基线需要 {BASE} 列会话面板")
     rows, labels, summaries, seen = [], [], [], set()
 
     def storage(name):
@@ -66,7 +70,7 @@ def run(train, inference, out, joint=False):
     with tempfile.TemporaryDirectory(dir=out) as scratch:
         large = PanelMeta.load(inference).dataset == YAMBDA_LARGE
         data = matrices(train, inference, joint, scratch=Path(scratch) if large else None)
-        _fit(out, *data, threads=24 if large else 8)
+        _fit(out, *data, threads=LARGE_THREADS if large else DEFAULT_THREADS)
 
 
 def _fit(out, x, y, valid, truth, ids, z, panels, unique, *, threads):
@@ -87,7 +91,7 @@ def _fit(out, x, y, valid, truth, ids, z, panels, unique, *, threads):
             print(trials[-1], flush=True)
     best = max(trials, key=lambda t: t["auc"])
     (out / "tuning.json").write_text(json.dumps(trials, indent=2))
-    if best["auc"] >= 0.92:
+    if best["auc"] >= SATURATION_AUC:
         raise RuntimeError("04 §1.3：任务可能饱和，暂停比较")
     for seed in (17, 29, 43):
         dest = out / "gbdt" / f"seed_{seed}"
