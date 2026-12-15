@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("pyarrow")
 from panel_io.synth import SynthConfig, make_panel
 from panel_io.views import export_view
 from rsi import parallel
@@ -16,6 +15,7 @@ from rsi.run import atomic, read
 
 @pytest.fixture
 def args(tmp_path):
+    pytest.importorskip("pyarrow")
     make_panel(SynthConfig(n_users=120)).write(tmp_path / "full")
     export_view(tmp_path / "full", tmp_path / "train", training=True)
     path = tmp_path / "a file.json"
@@ -75,6 +75,7 @@ def complete(folder, plan, seed):
         },
     )
     (folder / "model.safetensors").write_bytes(b"fixture")
+    (folder / "train.log").write_text("训练结束")
 
 
 def test_dispatch_and_reentry(args, monkeypatch):
@@ -127,6 +128,7 @@ def test_dispatch_and_reentry(args, monkeypatch):
         ("recipe", ["../x=recipes/smoke.json"]),
         ("recipe", ["no-name"]),
         ("recipe", ["A=recipes/smoke.json", "A=recipes/smoke.json"]),
+        ("recipe", ["A=recipes/smoke.json", "B=recipes/smoke.json"]),
         ("recipe", ["A=recipes/joint_T.json"]),
     ],
 )
@@ -159,6 +161,7 @@ def test_cli_device(args, tmp_path, monkeypatch):
         assert "--unsafe-read" not in cmd and "--init" not in cmd
         assert cmd[cmd.index("--panel") + 1] == str(args.panel[0])
         assert cmd[cmd.index("--seed") + 1] == "29"
+        assert kw["cwd"] == parallel.SOURCE_ROOT
         assert kw["timeout"] == 7200 and kw["check"] and not kw.get("shell")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -336,6 +339,8 @@ def test_claim_failure_aborts_queue(args, monkeypatch):
     with pytest.raises(OSError, match="模拟"):
         parallel.run(args)
     assert list(args.out.glob("*/seed_*")) == [args.out / "A/seed_17"]
+    (row,) = read(args.out / "trials.json")
+    assert row["state"] == "failed" and "模拟" in row["error"] and row["card_hours"] == 0
 
 
 def test_unnamed_recipe(args, tmp_path):
@@ -394,3 +399,83 @@ def test_joint_auxiliary(args, tmp_path):
     args.panel.reverse()
     with pytest.raises(ValueError, match="锚点"):
         parallel.plan_for(args)
+
+
+def test_source_manifest_without_panel(tmp_path, monkeypatch):
+    # 这个检查本身不依赖面板存储或昇腾。
+    source = parallel.source_manifest()
+    assert {"train.py", "model/net.py", "adapters/vk.py", "panel_io/reader.py",
+            "ledger/usage.py", "evaluator/metrics.py", "rsi/parallel.py"} <= source.keys()
+    assert all(not Path(name).is_absolute() and name.endswith(".py") for name in source)
+    monkeypatch.setattr(parallel, "SOURCE_ROOT", tmp_path)
+    for rel in source:
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("初版")
+    plan = {"source": parallel.source_manifest()}
+    path = tmp_path / "model/net.py"
+    path.write_text("新版")
+    with pytest.raises(ValueError, match="运行源码"):
+        parallel._check_code(plan)
+    path.write_text("初版")
+    new = tmp_path / "model/extra.py"
+    new.write_text("新增")
+    with pytest.raises(ValueError, match="运行源码"):
+        parallel._check_code(plan)
+    new.unlink()
+    path.unlink()
+    with pytest.raises(ValueError, match="运行源码"):
+        parallel._check_code(plan)
+    path.symlink_to(tmp_path / "train.py")
+    with pytest.raises(ValueError, match="符号链接"):
+        parallel.source_manifest()
+
+
+def test_source_drift_during_run(args, monkeypatch):
+    args.slots = [0]
+    plan = parallel.plan_for(args)
+
+    def launch(_, folder, slot, seed):
+        complete(folder, plan, seed)
+        changed = {**plan["source"], "model/net.py": "0" * 64}
+        monkeypatch.setattr(parallel, "source_manifest", lambda: changed)
+
+    monkeypatch.setattr(parallel, "launch", launch)
+    with pytest.raises(ValueError, match="运行源码"):
+        parallel.run(args)
+    (event,) = read(args.out / "trials.json")
+    assert event["state"] == "failed"
+    log = args.out / "A/seed_17/train.log"
+    assert event["files"]["train.log"] == parallel.file_hash(log)
+    with pytest.raises(ValueError, match="计划已冻结"):
+        parallel.run(args)
+
+
+def test_changed_log_or_source_on_resume(args, monkeypatch):
+    plan = parallel.plan_for(args)
+    args.max_new = 1
+    monkeypatch.setattr(parallel, "launch", lambda _, folder, slot, seed: complete(folder, plan, seed))
+    parallel.run(args)
+    log = args.out / "A/seed_17/train.log"
+    log.write_text("被改写")
+    with pytest.raises(RuntimeError, match="产物变化"):
+        parallel.run(args)
+    log.write_text("训练结束")
+    changed = {**plan["source"], "train.py": "f" * 64}
+    monkeypatch.setattr(parallel, "source_manifest", lambda: changed)
+    with pytest.raises(ValueError, match="计划已冻结"):
+        parallel.run(args)
+    with pytest.raises(ValueError, match="运行源码"):
+        parallel.check_result(log.parent, plan, "A", 17)
+
+
+def test_claim_record_failure_leaves_no_orphan(args, monkeypatch):
+    def fail(path, data):
+        if path.name == "trials.json":
+            raise OSError("模拟无法写账本")
+        atomic(path, data)
+
+    monkeypatch.setattr(parallel, "atomic", fail)
+    with pytest.raises(OSError, match="写账本"):
+        parallel.run(args)
+    assert not list(args.out.glob("*/seed_*"))
