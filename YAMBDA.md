@@ -133,3 +133,40 @@ python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
 - 输出目录独占。`plan.json` 冻结有序任务、训练视图回执摘要、完整配方、版本与时限。`trials.json` 记录每次调用的卡号、状态、耗时、卡时与产物摘要。每次训练的日志和产物在 `$BATCH/<配方名>/seed_<种子>/`。预测示例中的 `MODELS` 可改指 `$BATCH/T`。
 - 可用 `--max-new 1` 先跑一项，再移除该参数，按新的可用卡数改 `--slots` 继续。重入会复核已有记录和文件，只发从未启动的任务。失败、未完成或缺回执的目录需保留核查，人工确认后在新目录单独补做缺项，并将全部尝试计入开销。运行记录不替代 03 §4.2 的累计谱系账本。
 - 入口不选模、不预测、不做评测。五锚点下 R17 的主标签到第 21 周才可用，A02 留出指标只供训练侧诊断。若要严格回放第 19 周末，训练只能挂载 A01、R13、R15。冻结后再由独立进程核对 A02。
+
+### 早期三窗的复听分支和区间监督
+
+这组可选配方固定回放第 19 周末。周号从 0 开始，只在第 11、13、15 周末截取十二周输入。每窗的主标签用其后四周，最后一次训练标签在第 19 周末可用。准备端仅导出 A01、R13、R15 训练视图与 A02 无标签推理视图，保留完整面板给独立评测进程。按用户固定划分验证集。训练从头开始，推理只输出 drop_50。
+
+```bash
+python -m adapters.yambda "$EVENTS" "$WEEKLY" --repertoire
+python -m adapters.panels "$WEEKLY" "$PANELS" 500m --joint --detail repertoire
+```
+
+也支持将规模参数改为 5b。每次使用全新输出目录。周表只保留第 0 至 23 周，第 20 至 23 周只供准备标签。每次有效收听按同一用户、曲目过去 28 天内听过的不同日期数分为 0、1、2 至 3、至少 4 天四组，不含当天。每天每组记录有效次数、主动播放数、播放至少九成的次数、曲目数、同曲当日听满三次的播放总数、单曲最大播放数和播放秒数。每窗前四周的复听列清零，保证回看不越过左边界。85 列原输入和 196 列新增输入分别编码。复听分支最后一层初值为零。
+
+令 H 和 F 分别为锚点前后四周的有效收听次数，前四周包含锚点。只对 H 至少为 20 的人监督。阈值标签按整数比较 16F < kH，k 依次为 2、4、6、7、8、9、10、12、14。4 和 8 沿用重度下降和主任务。模型围绕主任务分数构造八个有序阈值，按相邻累计概率之差得到十个互斥区间。mass 在四项联合损失上增加权重 0.25 的区间负对数似然。control 使用原四项损失，七个新增阈值不参与梯度。所有组仍读取相同的训练面板和标签，以便校验顺序和发布期。
+
+| 配方 | 时间注意力层数 | 复听分支 | 监督 |
+| --- | ---: | --- | --- |
+| TB | 0 | 屏蔽 | control |
+| TF | 0 | 启用 | control |
+| TA | 1 | 屏蔽 | control |
+| TC | 1 | 启用 | control |
+| TO | 1 | 屏蔽 | mass |
+| TH | 1 | 启用 | mass |
+
+```bash
+python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
+  --panel "$TRAIN/A01" --panel "$TRAIN/R13" --panel "$TRAIN/R15" \
+  --recipe TH=recipes/joint_TH.json --recipe TO=recipes/joint_TO.json \
+  --recipe TC=recipes/joint_TC.json --recipe TA=recipes/joint_TA.json \
+  --recipe TF=recipes/joint_TF.json --recipe TB=recipes/joint_TB.json \
+  --seeds 17 29 43 --slots 0 1 2 3 --out "$BATCH"
+python -m predict --model "$BATCH/TH/seed_17" --panel "$INFERENCE/A02" \
+  --task drop_50 --out "$PRED" --require-npu
+```
+
+上例两条命令分别在训练和推理进程执行。训练仅挂载三份训练视图和显式配方，推理仅挂载冻结模型和 A02 推理视图。指标与配对判定统一交给 evaluator。训练报告中的末窗验证集属于 R15，不能当成 A02 的结果。
+
+六份配方显式使用全局洗牌。训练在各自输出目录内按种子将数值列和出席掩码写入临时文件，再按批读取。文件不含用户编号或标签，离开训练作用域即关闭。每个并发任务需要预留三窗训练记录总数乘以 12 × 282 × 4 字节的可用空间。可用 `stream_order=shard` 对照分片洗牌。省略该字段沿用原读取策略。

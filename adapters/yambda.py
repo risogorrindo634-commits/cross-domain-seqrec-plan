@@ -8,6 +8,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from panel_io import repertoire as profile
+
 WEEK = 7 * 86400
 WEEKS = 32  # 只到 A03 的标签末周，不构造锁定面板
 FIELDS = (
@@ -28,7 +30,7 @@ FIELDS = (
 )
 
 
-def summarize(batch, *, detail=False, listens=False, sessions=False):
+def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=False):
     """输入只含完整用户。按周计数，曲目数按用户、周和物品联合去重。"""
 
     def col(name):
@@ -79,10 +81,22 @@ def summarize(batch, *, detail=False, listens=False, sessions=False):
         q / np.maximum(n, 1),
     )
     extra = {}
-    if detail or listens or sessions:
+    if repertoire and (listens or sessions):
+        raise ValueError("01 §3：复听周表不能追加收听尾序列或兴趣会话序列")
+    if detail or listens or sessions or repertoire:
         from adapters.intraweek import summarize_detail
         extra = summarize_detail(t, row, listen, listen & (ratio >= 50),
                                  duration.astype(float) * ratio / 100, len(start))
+    if repertoire:
+        from adapters.repertoire import counts
+
+        # 第 20 周起只生成标签所需的原统计，不能作为复听明细输入。
+        good = listen & (ratio >= 50) & (wk <= profile.LAST_FEATURE)
+        values_by_day = counts(
+            u[good], row[good], t[good], col("item_id")[good], ratio[good],
+            duration[good], col("is_organic")[good], len(start),
+        )
+        extra.update(zip(profile.FIELDS, values_by_day.T, strict=True))
     if sessions:
         from adapters.session import summarize as summarize_sessions
         extra.update(summarize_sessions(u[listen], t[listen], row[listen], col("item_id")[listen],
@@ -101,19 +115,21 @@ def summarize(batch, *, detail=False, listens=False, sessions=False):
     )
 
 
-def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sessions=False):
+def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sessions=False, repertoire=False):
     """保留每批末用户，防止跨批次拆开同一用户。先按时间过滤再计算特征。"""
     out.parent.mkdir(parents=True, exist_ok=True)
     temp = out.with_suffix(".partial")
     tail = writer = None
     previous = -1
-    covered = np.zeros(WEEKS, dtype=np.int64)
+    weeks = profile.WEEKS if repertoire else WEEKS
+    covered = np.zeros(weeks, dtype=np.int64)
 
     def emit(b):
         nonlocal previous, writer
         if b.num_rows == 0:
             return
-        table = summarize(b, detail=detail, listens=listens, sessions=sessions)
+        table = summarize(b, detail=detail, listens=listens, sessions=sessions,
+                          repertoire=repertoire)
         if table["uid"][0].as_py() <= previous:
             raise ValueError("01 §3：跨批用户乱序")
         previous = table["uid"][-1].as_py()
@@ -124,7 +140,7 @@ def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sess
 
     try:
         for b in pq.ParquetFile(path).iter_batches(batch_size=batch_size):
-            b = b.filter(pc.less(b.column("timestamp"), WEEKS * WEEK))
+            b = b.filter(pc.less(b.column("timestamp"), weeks * WEEK))
             if b.num_rows == 0:
                 continue
             if tail is not None:
@@ -151,5 +167,7 @@ if __name__ == "__main__":
     p.add_argument("--detail", action="store_true", help="追加周内日序列和会话摘要")
     p.add_argument("--listens", action="store_true", help="同时保留周末尾收听序列和曲目编码")
     p.add_argument("--sessions", action="store_true", help="保留兴趣、质量和真实会话事件")
+    p.add_argument("--repertoire", action="store_true", help="按过去 28 天复听日数分组，只准备早期四窗")
     a = p.parse_args()
-    aggregate(a.events, a.weekly, detail=a.detail, listens=a.listens, sessions=a.sessions)
+    aggregate(a.events, a.weekly, detail=a.detail, listens=a.listens, sessions=a.sessions,
+              repertoire=a.repertoire)

@@ -265,6 +265,7 @@ class UsageLedger:
         batch_size: int = 256,
         seed: int = 0,
         shuffle: bool = False,
+        stream_order: str = "default",
         pad_last: bool = True,
         column_chunks: int = 1,
     ) -> PanelReader:
@@ -312,6 +313,7 @@ class UsageLedger:
             batch_size=batch_size,
             seed=seed,
             shuffle=shuffle,
+            stream_order=stream_order,
             pad_last=pad_last,
             column_chunks=column_chunks,
         )

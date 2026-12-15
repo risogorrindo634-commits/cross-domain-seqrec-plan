@@ -22,6 +22,7 @@ import json
 import platform
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -49,6 +50,8 @@ from model.columns import ColumnPlan
 from model.joint import AnchorBatches
 from panel_io.tables import canonical_user_digest
 from model.activity import check_activity
+from model.repertoire import check_repertoire
+from model.ordinal import check_windows, POSITIONS
 from model.listens import check_listens
 from panel_io.session import check_session
 from model.net import PanelNet, load_init, save_model
@@ -181,6 +184,12 @@ def main(argv: list[str] | None = None) -> int:
 
     metas = [meta for meta, _ in panels]
     _check_anchors(metas, args.task, recipe.train.joint)
+    for meta in metas:
+        check_repertoire(meta, recipe.model.repertoire)
+    if recipe.model.ordinal != "off":
+        check_windows(metas)
+        if args.init is not None:
+            raise TrainError("01 §9：早期三窗复听对照从头训练，不继承其他模型的截止期和留出用户")
     primary = metas[-1]
     auxiliary = recipe.model.tasks[1:]
 
@@ -199,10 +208,13 @@ def main(argv: list[str] | None = None) -> int:
     for i, meta in enumerate(metas):
         reader = ledger.open_labels(
             meta, task=args.task, use="finetune", split="train", auxiliary=auxiliary,
-            user_filter=train_filter, seed=args.seed + i, shuffle=True, **common,
+            user_filter=train_filter, seed=args.seed + i, shuffle=True,
+            stream_order=recipe.train.stream_order, **common,
         )
         if not reader.n_users:
             raise TrainError(f"01 §8：面板 {meta.panel_id} 的训练人群切完验证集之后是空的")
+        if recipe.model.ordinal != "off":
+            reader.check_label_order(POSITIONS)
         readers.append(reader)
         # 只从本窗已过账本的主任务用户中拟合统计量，不能拿跨窗并集补进本窗。
         fitting = UserFilter(eligible=reader.selected_users)
@@ -253,13 +265,18 @@ def main(argv: list[str] | None = None) -> int:
             f"设备 {device}，种子 {args.seed}"
         )
 
-    history = train_epochs(
-        model,
-        train_reader=train_reader,
-        val_reader=val_reader if val_reader.n_users else None,
-        cfg=recipe.train,
-        device=device,
-    )
+    # 03 §1、§4.1：临时数据仅在本次训练期间、仅在 --out 所在文件系统内存在。
+    with ExitStack() as stack:
+        if recipe.train.stream_order != "default":
+            for reader in readers:
+                stack.enter_context(reader.stage_features(out))
+        history = train_epochs(
+            model,
+            train_reader=train_reader,
+            val_reader=val_reader if val_reader.n_users else None,
+            cfg=recipe.train,
+            device=device,
+        )
 
     # 6. 落产物：权重（safetensors，不用 pickle）、config.json、train_report.json。
     save_model(model, out)
