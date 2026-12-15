@@ -222,6 +222,10 @@ def test_train_and_predict_across_anchors(tmp_path):
     train.main([*args, "--out", str(out)])
     report = json.loads((out / "train_report.json").read_text())
     assert report["train_users"] == len(train_ids) < report["metrics"]["n_train"]
+    pop = report["training_population"]
+    assert pop["users"] == len(train_ids) and pop["rows"] == report["metrics"]["n_train"]
+    assert sum(a["positive"] for a in pop["anchors"]) == pop["positive"]
+    assert all(e["train_loss"] > e["train_main_bce"] > 0 for e in report["epochs"])
     assert report["anchors"][0]["sha256"] == canonical_user_digest(train_ids)
     assert report["metrics"]["n_train"] == sum(p["n_train"] for p in report["anchors"])
     assert [p["auxiliary"] for p in report["anchors"]] == [[None], ["aux"]]
@@ -322,3 +326,43 @@ def test_parquet_does_not_load_late_auxiliary(tmp_path, monkeypatch):
     assert not calls
     ledger.open_labels(meta, "drop_50", "finetune", "train", auxiliary=("aux",))
     assert calls == [dict(columns=["user_id", "split", "drop_50"], filters=[("split", "==", "train")])]
+
+
+def test_population_by_windows_after_validation_filter():
+    from collections import Counter
+    from panel_io.reader import training_population
+
+    ledger = UsageLedger()
+    panels = [_panel(), _panel(4)]
+    # 让两窗资格部分重叠且正例只出现在两个组中的不同位置，捕获按洗牌次序错配。
+    b = panels[1].labels
+    kept = b.index[(b.split == "train") & b.drop_50.notna()]
+    b.loc[kept[::3], "drop_50"] = np.nan
+    for i, p in enumerate(panels):
+        lab = p.labels
+        indices = lab.index[(lab.split == "train") & lab.drop_50.notna()]
+        lab.loc[indices, "drop_50"] = i
+    filt = UserFilter(0.25, purpose="val_split", complement=True)
+    readers = [_reader(ledger, p, user_filter=filt, shuffle=True, seed=19 + i)
+               for i, p in enumerate(panels)]
+    before = ledger.to_json()
+    report = training_population(readers)
+    assert ledger.to_json() == before
+    counts = Counter(u for r in readers for u in r.selected_users)
+    a, b = report["by_windows"]
+    assert a["windows"] == 1 and b["windows"] == 2
+    assert a["positive"] == 0 and b["positive_rate"] == 0.5
+    assert a["rows"] == list(counts.values()).count(1)
+    assert b["users"] == report["positive"] == readers[1].n_users
+    assert report["positive_rate"] == readers[1].n_users / sum(counts.values())
+    assert [x["positive_rate"] for x in report["anchors"]] == [0, 1]
+    assert not any(u in json.dumps(report) for u in counts)
+    with pytest.raises(ValueError, match="锚点"):
+        training_population([readers[0], readers[0]])
+    with pytest.raises(ValueError, match="补集"):
+        training_population([_reader(UsageLedger(), _panel(), user_filter=UserFilter(.25, "val_split"))])
+    with pytest.raises(ValueError, match="切分"):
+        training_population([readers[0], _reader(UsageLedger(), _panel(4))])
+    readers[0]._tables["label"][0, 0] = np.nan
+    with pytest.raises(ValueError, match="二值"):
+        training_population(readers)

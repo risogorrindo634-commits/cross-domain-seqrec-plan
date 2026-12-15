@@ -478,3 +478,52 @@ class PanelReader:
                 label=batch_label,
                 pad_mask=pad_mask,
             )
+
+
+def training_population(readers: Sequence[PanelReader]) -> dict:
+    """只汇总已过账、排除验证用户后的训练主标签，不再访问面板或输出用户明细。"""
+    from collections import Counter
+
+    if not readers or len({r.meta.panel_id for r in readers}) != len(readers):
+        raise ValueError("01 §8：训练人群汇总要求至少一个不重复的锚点")
+    first = readers[0]
+    selected = first.user_filter
+    if selected is None or selected.purpose != "val_split" or not selected.complement:
+        raise ValueError("01 §8：只能汇总按验证哈希取补集的训练人群")
+    if any(
+        r.split != "train" or r.task is None or r.task != first.task
+        or r.meta.dataset != first.meta.dataset or r.user_filter != selected or not r.n_users
+        for r in readers
+    ):
+        raise ValueError("01 §8：需要同数据集、同主任务、同切分的非空训练人群")
+    # 每个窗每人一行。只在训练窗内计数，不能把来自其他窗的出现次数传入网络。
+    counts = Counter(u for r in readers for u in r._users)
+    groups = Counter(counts.values())
+    positives: Counter[int] = Counter()
+    anchors = []
+    for r in readers:
+        # 全局洗牌后的分片标签跟随读取顺序，稠密表标签仍按表内的排序排列。
+        if r._index is not None:
+            users, labels = r._order, r._ordered_labels
+        else:
+            users, labels = r._tables["users"], r._tables["label"]
+        if labels is None or len(users) != len(labels) or len(users) != r.n_users:
+            raise ValueError("01 §8：训练主标签与用户数不一致")
+        y = labels[:, 0] if labels.ndim == 2 else labels
+        if y.ndim != 1 or not np.isin(y, (0, 1)).all():
+            raise ValueError("01 §8：训练人群中的主标签必须是已知的二值")
+        ids = np.flatnonzero(y)
+        positives.update(counts[users[j]] for j in ids)
+        anchors.append(dict(panel=r.meta.panel_id, rows=len(y), positive=len(ids),
+                            positive_rate=len(ids) / len(y)))
+    rows = sum(counts.values())
+    positive = sum(positives.values())
+    return dict(
+        task=first.task, users=len(counts), rows=rows, positive=positive,
+        positive_rate=positive / rows, anchors=anchors,
+        by_windows=[
+            dict(windows=k, users=n, rows=n * k, positive=positives[k],
+                 positive_rate=positives[k] / (n * k))
+            for k, n in sorted(groups.items())
+        ],
+    )

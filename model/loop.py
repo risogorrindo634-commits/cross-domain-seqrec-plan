@@ -110,6 +110,7 @@ class EpochMetrics:
 
     epoch: int
     train_loss: float
+    train_main_bce: float
     n_train: int
     val_loss: float | None = None
     val_auc: float | None = None
@@ -121,6 +122,7 @@ class EpochMetrics:
         return {
             "epoch": self.epoch,
             "train_loss": round(self.train_loss, 6),
+            "train_main_bce": round(self.train_main_bce, 6),
             "n_train": self.n_train,
             "val_loss": None if self.val_loss is None else round(self.val_loss, 6),
             "val_auc": None if self.val_auc is None else round(self.val_auc, 6),
@@ -289,7 +291,7 @@ def train_epochs(
             group["lr"] = epoch_lr(cfg, epoch)
         started = time.perf_counter()
         model.train()
-        total, n_total = 0.0, 0.0
+        total, main_total, n_total = 0.0, 0.0, 0.0
         for batch in iter_tensor_batches(train_reader, device):
             optimizer.zero_grad(set_to_none=True)
             if cfg.aux_weight:
@@ -299,21 +301,30 @@ def train_epochs(
                                            model.cfg.ordinal, cfg.aux_weight)
                 else:
                     loss, n = joint_loss(logits, batch.label, batch.pad_mask, cfg.aux_weight)
+                # 沿用同一次前向的主头，不改变梯度和随机数序列。总目标还可能包含区间监督。
+                main, n_main = masked_bce(logits[:, 0].detach(), batch)
+                if n_main != n:
+                    raise TrainError("01 §8：联合监督与主任务损失的有效人数不同")
             else:
                 loss, n = masked_bce(model(batch), batch)
+                main = loss.detach()
             if n > 0:
                 if cfg.forecast_weight:
                     loss = loss + cfg.forecast_weight * historical_loss(model, batch)
                 loss.backward()
                 optimizer.step()
             total += float(loss.item()) * n
+            main_total += float(main.item()) * n
             n_total += n
         if n_total <= 0:
             raise TrainError(
                 "训练集里没有一个可用样本：检查 --panel 的 labels 表里 split = 'train'"
                 " 的人群是不是空的，或者 val_fraction 是不是把人全切到验证集去了"
             )
-        row = EpochMetrics(epoch=epoch, train_loss=total / n_total, n_train=int(n_total))
+        row = EpochMetrics(
+            epoch=epoch, train_loss=total / n_total,
+            train_main_bce=main_total / n_total, n_train=int(n_total),
+        )
         if val_reader is not None:
             row.val_loss, row.val_auc, row.val_ap, row.n_val = evaluate(model, val_reader, device)
         row.seconds = time.perf_counter() - started
