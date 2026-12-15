@@ -845,3 +845,81 @@ def test_session_order_does_not_bypass_ablation(tmp_path):
     path.write_text('{"model":{"behavior":"ordered"}}')
     with pytest.raises(ConfigError,match="会话模式"):
         load_recipe(path)
+
+
+@pytest.mark.parametrize(("periods", "kernel"), [(1, 1), (2, 5), (12, 3), (7, 7)])
+def test_matrix_temporal_conv_matches_weights_and_gradients(monkeypatch, periods, kernel):
+    """03 §3：同一套权重覆盖两侧补零、非连续输入和核宽超过序列长的情形。"""
+    from model import column_ops
+    from model.encoder import ColumnTemporalEncoder
+
+    torch.manual_seed(17)
+    layer = ColumnTemporalEncoder(d_col=3, kernel=kernel, n_layers=1).double()
+    dw, pw = layer.depthwise[0], layer.pointwise[0]
+    x = torch.randn(3, periods, 4, 6, dtype=torch.float64)[..., ::2].requires_grad_()
+    grad = torch.randn_like(x)
+
+    def run():
+        y = column_ops.temporal_conv(x, dw, pw)
+        return (y, *torch.autograd.grad(y, (x, *dw.parameters(), *pw.parameters()), grad))
+
+    expected = run()
+    monkeypatch.setattr(column_ops, "_use_matrix", lambda _: True)
+
+    def forbid(*args):
+        pytest.fail("03 §3：展开路径不能重新调用卷积内核")
+
+    monkeypatch.setattr(torch.nn.Conv1d, "forward", forbid)
+    for a, b in zip(expected, run(), strict=True):
+        torch.testing.assert_close(a, b, atol=1e-12, rtol=1e-12)
+
+
+def test_matrix_groups_preserve_repeats_and_empty_slots(monkeypatch):
+    """重复分组的梯度要累加，空组占位不能让后面的编号前移。"""
+    from model import column_ops
+
+    monkeypatch.setattr(column_ops, "_use_matrix", lambda _: True)
+    ids = torch.tensor([3, 0, 3, 3, 0])
+    table = torch.arange(8, dtype=torch.float64).reshape(4, 2).requires_grad_()
+    tokens = torch.arange(120, dtype=torch.float64).reshape(2, 3, 5, 4).requires_grad_()
+    ref = tokens.new_zeros(2, 3, 4, 4).index_add(2, ids, tokens)
+
+    def forbid(*args):
+        pytest.fail("03 §3：矩阵路径不得回到重复下标的累加")
+
+    monkeypatch.setattr(torch.Tensor, "index_select", forbid)
+    monkeypatch.setattr(torch.Tensor, "index_add", forbid)
+    entries = column_ops.group_lookup(table, ids)
+    torch.testing.assert_close(entries, table[ids])
+    entries.sum().backward()
+    torch.testing.assert_close(table.grad, table.new_tensor([[2, 2], [0, 0], [0, 0], [3, 3]]))
+    result = column_ops.group_sum(tokens, ids, 4)
+    torch.testing.assert_close(result, ref)
+    assert result[:, :, 1:3].count_nonzero().item() == 0
+    result.square().sum().backward()
+    torch.testing.assert_close(tokens.grad, 2 * ref.detach()[:, :, ids])
+
+
+@pytest.mark.parametrize(("chunks", "recompute"), [(1, False), (3, False), (4, True)])
+def test_matrix_path_preserves_chunked_net(monkeypatch, chunks, recompute):
+    """03 §3、方案风险 2：强制在 CPU 走昇腾分支，检查整网至输出和反向的等价性。"""
+    from model import column_ops
+
+    plan = make_plan(n_numeric=7, n_enum=2, n_hist=1)
+    data = make_batch(plan, seed=41)
+    model = build(plan, batches=[data], column_chunks=chunks, recompute_chunks=recompute)
+
+    def run():
+        model.zero_grad()
+        y = model(data)
+        y.square().sum().backward()
+        return {"输出": y.detach(), **{
+            k: p.grad.clone() for k, p in model.named_parameters() if p.grad is not None
+        }}
+
+    ref = run()
+    monkeypatch.setattr(column_ops, "_use_matrix", lambda _: True)
+    got = run()
+    assert ref.keys() == got.keys()
+    for name in ref:
+        torch.testing.assert_close(got[name], ref[name], rtol=1e-5, atol=1e-5)

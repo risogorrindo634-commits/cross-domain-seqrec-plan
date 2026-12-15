@@ -23,6 +23,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
+from model.column_ops import group_lookup, temporal_conv
 from model.columns import ColumnPlan
 from model.embed import EnumEmbedding, HistLabelEmbedding, PiecewiseLinearEmbedding
 from model.errors import ModelError
@@ -74,16 +75,9 @@ class ColumnTemporalEncoder(nn.Module):
         """(B, P, c, d_col) → (B, P, c, d_col)。"""
         if self.n_layers == 0 or tokens.shape[2] == 0:
             return tokens
-        b, p, c, d = tokens.shape
         h = tokens
         for norm, dw, pw in zip(self.norms, self.depthwise, self.pointwise):
-            x = norm(h)
-            # (B, P, c, d) → (B·c, d, P)：卷积沿 P，列只是批里的一行
-            x = x.permute(0, 2, 3, 1).reshape(b * c, d, p)
-            x = pw(dw(x))
-            x = x.reshape(b, c, d, p).permute(0, 3, 1, 2)
-            # 昇腾 GELU 要求输入连续，转置后显式整理内存。
-            h = h + self.act(x.contiguous())
+            h = h + self.act(temporal_conv(norm(h), dw, pw))
         return h
 
 
@@ -156,7 +150,7 @@ class ColumnTokenEncoder(nn.Module):
         tokens = parts[0] if len(parts) == 1 else torch.cat(parts, dim=2)
         ids = self.token_group_ids[sl]
         tokens = tokens + self.col_embedding[sl].view(1, 1, -1, self.d_col)
-        tokens = tokens + self.group_embedding.index_select(0, ids).view(1, 1, -1, self.d_col)
+        tokens = tokens + group_lookup(self.group_embedding, ids).view(1, 1, -1, self.d_col)
         return self.temporal(tokens)
 
 
