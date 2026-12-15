@@ -16,7 +16,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import time
 from dataclasses import dataclass, field
@@ -32,31 +31,12 @@ from model.config import TrainConfig
 from model.joint import AnchorBatches, joint_loss
 from model.ordinal import objective as ordinal_loss
 from model.net import PanelNet
-from panel_io.meta import PanelMeta
+from panel_io.meta import meta_fingerprint
 from panel_io.reader import PanelReader
 
 
 class TrainError(RuntimeError):
     """训练跑不下去。"""
-
-
-def meta_fingerprint(meta: PanelMeta) -> str:
-    """面板的结构指纹：列定义、窗口长度、静态列。
-
-    进 `config.json`。一份权重是按某一组列、某个窗口长度训出来的，拿到列定义不同的面板上
-    装回去，形状对得上也不该用——这个指纹就是用来当场发现这件事的。
-    """
-    h = hashlib.sha256()
-    h.update(f"P={meta.n_periods}|unit={meta.period_unit}".encode())
-    # 冻结向量的坐标系必须跨训练、预测完全一致，列名相同不足以保证这一点。
-    if any(c.group == "日曲目" for c in meta.columns):
-        from panel_io.item_context import check_context
-        h.update(check_context(meta).encode())
-    for c in meta.columns:
-        h.update(f"\n{c.name}|{c.kind}|{c.transform}|{c.n_values}|{c.window}|{c.reveal_lag}|{c.group}".encode())
-    for s in meta.static:
-        h.update(f"\ns:{s.name}|{s.kind}|{s.n_values}".encode())
-    return h.hexdigest()
 
 
 def resolve_device(devices: int) -> torch.device:
