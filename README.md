@@ -33,7 +33,7 @@
 | [`ledger/`](./ledger/) | M3 | `UsageLedger`：所有面板读取都经过它，`data_usage`（03 §1）因此填不错 |
 | [`adapters/`](./adapters/) | M5、M7 | Yambda 与 VK 周表、单任务面板、训练与推理视图 |
 | [`gbdt/`](./gbdt/) | 对照 | 活跃量、树模型及平均秩融合 |
-| [`rsi/`](./rsi/) | M9 部分 | L0 固定配方、执行记账、评测核对、回执与成本汇总 |
+| [`rsi/`](./rsi/) | M9 部分 | L0 固定配方、执行记账、评测核对、回执和[跨批次谱系预算](YAMBDA.md#在同一轮累计试验次数和卡时) |
 | [`model/`](./model/) | M4 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
 | `train.py` / `predict.py` | M3 | 03 §1 的两个入口；`train_report.json` 与 `predict_report.json` |
 | [`recipes/`](./recipes/) | M3 | 超参数和训练流程（只有 JSON，白名单里没有 yaml）；`auto/` 留给 M9 |
