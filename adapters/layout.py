@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from panel_io.bridge import VK_CLUSTERS, VK_SAMPLE, YAMBDA_LARGE, YAMBDA_MEDIUM
+
 
 @dataclass(frozen=True)
 class Layout:
@@ -18,9 +20,12 @@ class Layout:
         return f"{self.dataset}/{self.prefix}0{number}"
 
 
-VK = Layout("vk_ur01_eighth", "VK-DROP-001", (11, 16, 21), "B")
-LAYOUTS = {k: Layout("yambda_" + k, "YAM-DROP-001", (11, 19, 27), "A") for k in ("50m", "500m")}
-LAYOUTS["5b"] = Layout("yambda_5b", "YAM-JOINT-02", (11, 19, 27), "A")
+VK = Layout(VK_SAMPLE, "VK-DROP-001", (11, 16, 21), "B")
+LAYOUTS = {
+    "50m": Layout("yambda_50m", "YAM-DROP-001", (11, 19, 27), "A"),
+    "500m": Layout(YAMBDA_MEDIUM, "YAM-DROP-001", (11, 19, 27), "A"),
+}
+LAYOUTS["5b"] = Layout(YAMBDA_LARGE, "YAM-JOINT-02", (11, 19, 27), "A")
 LAYOUTS["vk"] = VK
 
 # 01 §2：同一任务最多六个锚点。三段补窗都在 A02 之前，最晚标签仍在第 23 周发布。
@@ -37,7 +42,7 @@ def check_clusters(paths):
         if meta.dataset != VK.dataset or len(meta.fitted) != 1:
             raise ValueError("01 §9：缺少 VK 时长簇登记")
         art = meta.fitted[0]
-        if art.name != "duration_clusters" or art.max_period != 11 or not art.sha256:
+        if art.name != VK_CLUSTERS or art.max_period != 11 or not art.sha256:
             raise ValueError("01 §9：时长簇拟合期或摘要错误")
         hashes.add(art.sha256)
     if len(hashes) != 1:

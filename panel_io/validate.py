@@ -26,6 +26,7 @@ from typing import Callable, Literal
 import numpy as np
 import pandas as pd
 
+from panel_io.bridge import numeric_parts, requires_vk_canary
 from panel_io.meta import PanelMeta
 from panel_io.tables import PanelSource, ParquetSource, open_panel
 
@@ -489,7 +490,7 @@ def _check_eval_users(ctx: _Ctx) -> list[Violation]:
 def _check_backfilled(ctx: _Ctx) -> list[Violation]:
     # 01 §3.1：这版 VK 输入的第 18 号源列是合成月末回填值。正式视图只有
     # 18 个安全来源的四组变换，若未先移除金丝雀，宽度或登记至少有一项不符。
-    if ctx.meta.dataset == "vk_ur01_eighth" and (
+    if requires_vk_canary(ctx.meta) and (
         [(b.source_index,b.action) for b in ctx.meta.backfilled] != [(18,"dropped")]
         or len(ctx.meta.columns)!=72 or "c_072" in ctx.features.columns
     ):
@@ -535,7 +536,7 @@ def _check_fitted(ctx: _Ctx) -> list[Violation]:
 
 def validate_source(meta: PanelMeta, source: PanelSource) -> list[Violation]:
     """对一个已经打开的面板跑全部规则。规则之间互不依赖，一条炸了不影响别条。"""
-    if meta.dataset == "yambda_5b" and isinstance(source, ParquetSource):
+    if isinstance(source, ParquetSource) and numeric_parts(meta):
         return _validate_parts(meta, source)
     ctx = _Ctx(
         meta=meta,

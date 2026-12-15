@@ -17,6 +17,7 @@ from adapters.listens import EVENTS, checked_items
 from panel_io.listens import CARDINALITIES, BASE
 from adapters.layout import JOINT_ANCHORS, LAYOUTS, VK
 from adapters.yambda import FIELDS, WEEKS
+from panel_io.bridge import VK_CLUSTERS, VK_CLUSTER_GROUP
 from panel_io.tables import canonical_user_digest
 from panel_io.views import export_view, manifest
 
@@ -171,7 +172,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         from adapters.vk import FIELDS as vk_fields, cohort
 
         fields, weeks = vk_fields, 26
-        groups = ["活跃"] * 3 + ["反馈"] * 6 + ["时长"] * 5 + ["时长簇"] * 4
+        groups = ["活跃"] * 3 + ["反馈"] * 6 + ["时长"] * 5 + [VK_CLUSTER_GROUP] * 4
         if clusters is None:
             raise ValueError("01 §9：需要冻结簇定义")
         info = json.loads(clusters.read_text())
@@ -179,7 +180,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             raise ValueError("01 §9：时长簇截止期或数量不符")
         fitted = [
             dict(
-                name="duration_clusters",
+                name=VK_CLUSTERS,
                 max_period=11,
                 sha256=hashlib.sha256(clusters.read_bytes()).hexdigest(),
             )

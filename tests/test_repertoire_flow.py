@@ -213,7 +213,7 @@ def test_bad_labels(views, scale):
         with pytest.raises(ValueError, match="01 §8"):
             r.check_label_order(bad)
     # 只篡改已过账本的人群的内存副本，不触碰原视图。
-    y = r._ordered_labels if scale == "5b" else r._tables["label"]
+    y = r._ordered_labels
     for a, b in ((1, 0), (np.nan, 1), (-1, 1)):
         y[0, POSITIONS[:2]] = [a, b]
         with pytest.raises(ValueError, match="01 §8"):
