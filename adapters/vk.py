@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from collections import Counter
 from functools import lru_cache
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -44,10 +45,15 @@ def cohort(ids, bucket=0):
 
 def durations(items):
     table = pq.read_table(items, columns=["item_id", "duration"])
+    if not table.num_rows or any(a.null_count for a in table.columns):
+        raise ValueError("01 §6：物品表为空或编号、时长缺失")
     keys, d = [a.to_numpy() for a in table.columns]
-    if any(a.null_count for a in table.columns) or (d <= 0).any() or len(np.unique(keys)) != len(keys):
-        raise ValueError("01 §6：物品编号重复、时长缺失或非正")
-    lut = np.zeros(int(keys.max()) + 1, dtype=np.uint8)
+    if keys.dtype.kind not in "iu" or (keys < 0).any() or len(np.unique(keys)) != len(keys):
+        raise ValueError("01 §6：物品编号必须是非负且不重复的整数")
+    if d.dtype.kind not in "iu" or (d <= 0).any() or int(d.max()) > np.iinfo(np.int64).max:
+        raise ValueError("01 §6：时长必须是有符号 64 位范围内的正整数秒")
+    # 不能把长视频截成八位。零仅作未匹配哨兵，常用的八位原表无需额外扩宽。
+    lut = np.zeros(int(keys.max()) + 1, dtype=d.dtype)
     lut[keys] = d
     return lut
 
@@ -56,21 +62,34 @@ def sample(file, week, lut, out, bucket=0):
     path = out / f"part-{week:02}.parquet"
     cols = ["user_id", "item_id", "timespent", *FLAGS]
     writer = None
-    hist = np.zeros(256, dtype=np.int64)
+    hist = Counter()
     try:
         for b in pq.ParquetFile(file).iter_batches(batch_size=1048576, columns=cols, use_threads=False):
             if any(c.null_count for c in b.columns):
                 raise ValueError("01 §6：交互字段缺失")
             mask = cohort(b.column(0).to_numpy(), bucket)
             u, i, t, *flags = [c.to_numpy(zero_copy_only=False)[mask] for c in b.columns]
-            if (i >= len(lut)).any() or (lut[i] == 0).any():
+            if (
+                i.dtype.kind not in "iu"
+                or (i < 0).any()
+                or (i >= len(lut)).any()
+                or (lut[i] == 0).any()
+            ):
                 raise ValueError("01 §6：物品未匹配有效时长")
+            if (
+                t.dtype.kind not in "iu"
+                or (t < 0).any()
+                or (len(t) and int(t.max()) > np.iinfo(np.int64).max)
+            ):
+                raise ValueError("01 §6：观看秒数必须是有符号 64 位范围内的非负整数")
             d = lut[i]
             if bucket == 0 and week <= 11:
                 # 仅使用训练侧用户，验证及未来事件不能影响簇边界。
                 keys, inv = np.unique(u, return_inverse=True)
                 fit = np.array([fit_user(int(k)) for k in keys], dtype=bool)
-                hist += np.bincount(d[fit[inv]], minlength=256)
+                # 按实际秒数计频，稀有长视频不会撑大所有周的直方图。
+                values, counts = np.unique(d[fit[inv]], return_counts=True)
+                hist.update(dict(zip(values.tolist(), counts.tolist(), strict=True)))
             data = pa.table(dict(uid=u, duration=d, seconds=t, **dict(zip(FLAGS, flags, strict=True))))
             if writer is None:
                 writer = pq.ParquetWriter(path, data.schema, use_dictionary=False)
@@ -95,8 +114,15 @@ def centers(histograms):
     """按曝光频次加权的一维四簇聚类，簇编号按时长递增。"""
     if set(histograms) != set(range(12)):
         raise ValueError("01 §9：时长簇只能拟合第 0 至 11 周")
-    w = sum(histograms.values())
-    x = np.arange(len(w))
+    counts = Counter()
+    for hist in histograms.values():
+        if isinstance(hist, np.ndarray):
+            # 兼容原有按秒下标排列的密集直方图。
+            hist = {int(k): int(hist[k]) for k in np.flatnonzero(hist)}
+        counts.update(hist)
+    seconds = sorted(counts)
+    x = np.array(seconds, dtype=np.float64)
+    w = np.array([counts[k] for k in seconds], dtype=np.float64)
     c = np.array([8.0, 25.0, 60.0, 150.0])
     for _ in range(100):
         labels = np.argmin(abs(x[:, None] - c), axis=1)
@@ -113,9 +139,9 @@ def centers(histograms):
 def summarize(path, week, c):
     data = pq.read_table(path, use_threads=False)
     keys, inv = np.unique(data["uid"].to_numpy(), return_inverse=True)
-    d = data["duration"].to_numpy().astype(np.int32)
-    # uint8 观看秒数乘二之前必须扩位，重复观看时完成率封顶为一。
-    t = data["seconds"].to_numpy().astype(np.int32)
+    d = data["duration"].to_numpy().astype(np.int64)
+    # 整数秒向上取半，避免乘二溢出。重复观看时完成率封顶为一。
+    t = data["seconds"].to_numpy().astype(np.int64)
     r = np.minimum(t / d, 1.0)
 
     def total(x):
@@ -127,7 +153,7 @@ def summarize(path, week, c):
     values = [
         n,
         total(t > 10),
-        total(t * 2 >= d),
+        total(t >= d // 2 + d % 2),
         *(total(data[k].to_numpy()) for k in FLAGS),
         total(t),
         total(t) / n,

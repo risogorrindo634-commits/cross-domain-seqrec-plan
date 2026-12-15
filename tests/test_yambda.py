@@ -431,3 +431,23 @@ def test_joint_panels_and_matching_tree_users(tmp_path):
     frame.loc[frame.week != 16].to_parquet(path)
     with pytest.raises(ValueError, match="周表不完整"):
         build(path, tmp_path / "bad", "500m", detail="session", joint=True)
+
+
+def test_all_chunks_reach_summary(tmp_path, monkeypatch):
+    from adapters import yambda
+
+    rows = [events(i, j * WEEK + k) for i in range(3) for j in range(WEEKS) for k in range(2)]
+    table = pa.Table.from_pylist(rows)
+    src, out = tmp_path / "events.parquet", tmp_path / "weekly.parquet"
+    pq.write_table(table, src, row_group_size=7)
+    chunks = []
+
+    def capture(batch, **kwargs):
+        # 小样本也强制覆盖同一用户横跨许多块的路径，不需要构造超大字符串。
+        chunks.append(batch.column("uid").num_chunks)
+        return summarize(batch, **kwargs)
+
+    monkeypatch.setattr(yambda, "summarize", capture)
+    aggregate(src, out, batch_size=5)
+    assert max(chunks) > 2
+    assert pq.read_table(out).equals(summarize(table))
