@@ -37,4 +37,4 @@ py-modules = ["train", "predict"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q -rs"

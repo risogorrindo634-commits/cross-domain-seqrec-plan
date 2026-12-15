@@ -4,7 +4,7 @@
 
 ## 准备
 
-输入为 VK-LSVD 的 ur0.1 周目录和物品表。启动方用只读挂载传入 EVENTS 和 ITEMS。WEEKS 与 PANELS 是两个新目录，准备进程独占写权限。训练不能访问这些目录的上层路径。
+输入为 VK-LSVD 的 ur0.1 周目录和物品表。该来源经稳定的八分之一用户抽样后记作 `vk_ur01_eighth`。旧方案的 ur0.01 是另一候选来源，不能用作此布局的别名。启动方用只读挂载传入 EVENTS 和 ITEMS。WEEKS 与 PANELS 是两个新目录，准备进程独占写权限。训练不能访问这些目录的上层路径。
 
 ```bash
 python -m adapters.vk --events "$EVENTS" --items "$ITEMS" --out "$WEEKS" --workers 4

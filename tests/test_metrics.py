@@ -117,6 +117,17 @@ def test_topk_count_is_exact(k: float, n: int, expected: int) -> None:
     assert topk_count(k, n) == expected
 
 
+def test_topk_weights_change_metrics_only() -> None:
+    # 02 §3。权重和为 10，仍按四人中的前两人计算。最高分用户权重为零。
+    users = ["a", "b", "c", "d"]
+    metric = topk_metrics([0, 1, 0, 1], [4, 3, 2, 1], users, k=50, weight=[0, 1, 6, 3])
+    assert metric.m == 2
+    assert metric.boundary_score == 3
+    assert metric.precision == 1
+    assert metric.recall == pytest.approx(0.25)
+    assert metric.lift == pytest.approx(2.5)
+
+
 def test_topk_breaks_ties_by_user_id_ascending() -> None:
     """边界同分的按 USER_ID 字符串升序补入，直到选满 m 人（02 §3）。
 

@@ -176,9 +176,8 @@ def topk_count(k: float, n: int) -> int:
 def topk_metrics(y, score, user_id: Sequence[str], *, k: float, weight=None) -> TopKMetrics:
     """Top-k%（02 §3）。边界同分的按 `USER_ID` 字符串升序依次补入，直到选满 m 人。
 
-    权重只参与指标本身，不参与"选谁"：选人是按人头的，m 由 N 决定。带权时 N 取权重和
-    四舍五入后的整数——bootstrap 里只用点估计的 `d_lift5`，这个口径够用，而且不会把
-    "选 m 人"变成"选 m 份权重"。
+    N 为输入用户数，含权重为零的用户。无论是否传权重，都按人数计算 m 并选人。
+    权重仅用于选中后的精确率、召回率和提升度，权重和不改变边界分数。
     """
     y_arr, s_arr, w_arr = _prepare(y, score, weight)
     uid = np.asarray([str(u) for u in user_id], dtype=object)

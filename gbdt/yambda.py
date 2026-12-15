@@ -15,6 +15,10 @@ from panel_io.tables import open_panel
 from panel_io.views import verify_view
 
 TASK = "drop_50"
+# 固定单次拟合的线程资源，复现时与联合基线的普通规模一致。
+DEFAULT_THREADS = 8
+# 04 §1.3 提醒检查饱和度。0.92 沿用桥数据实验的暂停线，契约没有指定这个数值。
+SATURATION_AUC = 0.92
 
 
 def read_matrix(path, anchor, *, scale=None, scratch=None):
@@ -93,7 +97,7 @@ def categorical_indices(meta):
             for j, col in enumerate(meta.columns, 1) if col.kind == "enum"]
 
 
-def fit(x, y, seed, leaves, rounds, categories=(), *, threads=8):
+def fit(x, y, seed, leaves, rounds, categories=(), *, threads=DEFAULT_THREADS):
     import lightgbm as lgb
 
     params = dict(
@@ -137,7 +141,7 @@ def run(train, inference, out, scale="500m"):
         for rounds in (50, 150):
             start = time.monotonic()
             model = fit(x[~val], y[~val], 17, leaves, rounds, categories)
-            scores = model.predict(x[val], num_threads=8)
+            scores = model.predict(x[val], num_threads=DEFAULT_THREADS)
             trials.append(
                 dict(
                     leaves=leaves,
@@ -149,7 +153,7 @@ def run(train, inference, out, scale="500m"):
             print(trials[-1], flush=True)
     best = max(trials, key=lambda t: t["auc"])
     (out / "tuning.json").write_text(json.dumps(trials, indent=2))
-    if best["auc"] >= 0.92:
+    if best["auc"] >= SATURATION_AUC:
         raise RuntimeError("04 §1.3：任务可能饱和，暂停比较")
     u, simple, x, y = read_matrix(train / second, second)
     fit_mask = ~val_mask(u)
@@ -164,7 +168,7 @@ def run(train, inference, out, scale="500m"):
             start = time.monotonic()
             model = fit(features[fit_mask], y[fit_mask], seed, leaves, rounds,
                         categories if name == "gbdt" else ())
-            pred = model.predict(target, num_threads=8)
+            pred = model.predict(target, num_threads=DEFAULT_THREADS)
             model.save_model(str(dest / "trees.txt"))
             pd.DataFrame({"USER_ID": ids, TASK: pred}).to_csv(
                 dest / "result_0.csv", index=False, float_format="%.6f"

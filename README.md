@@ -1,6 +1,6 @@
 # 跨域迁移实验方案：Yambda-5B 与 VK-LSVD
 
-现行方案是 [面板格式实验方案.md](./面板格式实验方案.md)，按 [Thought 仓库](https://github.com/risogorrindo634-commits/Thought) 里的项目契约（contracts/01–06）重写。
+最初的桥数据设计见 [面板格式实验方案.md](./面板格式实验方案.md)，按 [Thought 仓库](https://github.com/risogorrindo634-commits/Thought) 里的项目契约（contracts/01–06）重写。
 
 契约只认"用户面板"格式，也就是每行一个用户一个周期、列是数值枚举和历史标签、没有物品轴；指标只有 AUC 和 AP；判定走配对 bootstrap。两个公开数据集在这里的角色是**桥数据集**：覆盖内部数据的形状范围、把契约 04 第 6 节的数据陷阱造出来、把代码送回内网。跨域迁移本身是次要问题，而且先验是不会有收益。
 
@@ -47,6 +47,10 @@ python3 -m panel_io.cli validate out/p
 python3 -m tools.selftest           # M3 自检：合成数据上跑通 train / predict
 python3 -m pytest tests/
 ```
+
+开发时的默认测试会列出跳过原因。完整验收需装齐 `pyproject.toml` 中的 model、gbdt、dev 依赖，运行
+`python3 -m pytest tests/ --require-full-suite`。若收集模块或运行用例时发生跳过，该命令返回失败。
+具体处置见[交叉评审回复](cross-review/2026-12-15-response.md)。
 
 M4 实装分段线性数值嵌入、按列时间编码、跨列混合和线性捷径。M4 当时只验证单任务监督学习。后续联合训练和多任务配方见 [Yambda 说明](YAMBDA.md)。训练资格和归一化人群共用同一份清单。以下三条由代码和测试共同约束。
 

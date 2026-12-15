@@ -52,7 +52,7 @@
 ## 四、起环境
 
 ```bash
-python3 -m pip install numpy pandas pyarrow torch safetensors pytest
+python3 -m pip install numpy pandas pyarrow torch safetensors pytest scikit-learn lightgbm
 ```
 
 两个坑：
@@ -69,10 +69,12 @@ python3 -m pip install numpy pandas pyarrow torch safetensors pytest
 
 ```bash
 python3 -m tools.doctor      # 环境自检；--strict 让警告也算失败
-python3 -m pytest tests/     # 当前 299 条
+python3 -m pytest tests/     # 查看实际执行数与跳过原因
 python3 -m tools.selftest    # M3 自检：合成数据上跑通 train / predict，八项
 python3 -m evaluator.cli samples   # 复现 02 §8 的判定样例表
 ```
+
+完整验收另用 `python3 -m pytest tests/ --require-full-suite`，模块或用例被跳过就返回失败。
 
 还有第五条，**只在昇腾机器上**跑，因为它查的三件事在没有卡的机器上都验不了：
 
@@ -111,23 +113,15 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 
 ## 八、现在在哪，坑在哪
 
-M0 到 M3 在主干上。这四步都不碰真数据、不要昇腾卡。
+主干已有 M4 的列编码与时间编码、两个桥数据适配器、M8 的独立复核及部分 M9 工具。
+模型有多条输入路径，先查配方和 [Yambda 说明](YAMBDA.md)，不要只按里程碑推断启用的机制。
+[交叉评审回复](cross-review/2026-12-15-response.md) 逐项记录版本差异和未闭合的限制。
 
-M3 的模型层是**骨架，不是模型**：`model/net.py` 的 `PanelNet` 刻意什么都不建模（按位置归一化 +
-按 `present` 加权池化 + 线性头）。它的用处是把整条路跑通、把三道闸门立起来。M4 才实装分段线性
-数值嵌入、按列时间编码、跨列混合和线性捷径——`PARAM_GROUPS`（`projection` / `body` / `head` /
-`norm`）和 `recipe` 的字段已经按那个结构留好了，M4 不该再动一次接口。
+- `ledger/` 仍兼有代码包和可写白名单项两种身份。两个执行器将运行账本写入显式输出目录的
+  `trials.json`。白名单由 `tools/env_policy.py` 定义。
+- 03 §4.1 的上限仍待填。CPU 的 `memory.peak_bytes` 为 `null`，不能据此通过单卡验收。
+- `UsageLedger` 中的非常规读取需显式打开开关、写明理由并登记。训练禁止读取测试标签的红线不变。
+- 通用 `train.py` 拒绝预训练面板和非零预训练轮数。单独准备的物品特征也不能当成此入口已支持预训练。
 
-几处已知的留白，接手前先知道：
-
-- **`ledger/` 既是代码包，又在 `env_policy.WRITABLE_DIRS` 里**（因为方案要往
-  `ledger/trials.jsonl` 写）。M8 之前得定下来：要么把运行期产物挪走，要么把包改名。现在这样
-  能跑，但说不通。
-- **03 §4.1 的三项上限还是待填**（单卡显存、推理吞吐、总卡时）。M9 的预算自检压在它们上面。
-- **`train_report.json` 的 `memory.peak_bytes` 在 CPU 上是 `null`**，没有编一个数出来。
-- **`--unsafe-read` 开关在 M3 里是空转的**（没有任何路径用它），但盖章的字段先留着了，见风险 1。
-- 预训练面板现在只是「读了并登记」，没有真的预训练。M4 要补。
-
-M9 规划里还有一层 `rsi/`，是正式的 Agent 自主试验层：四个角色、十一条护栏、三类金丝雀、五道
-人工闸门，自主级别从 L0 起且只能由人升级。那一层和这个文件不是一回事——这个文件讲的是**人让你
-改代码时怎么改**。`rsi/` 落地前，所有试验的发起和合并都由人决定。
+M9 的 `rsi/` 目前只支持由人发起的 L0 试验，完整的自动晋级和谱系预算仍待实现。
+自主级别从 L0 起且只能由人升级。所有试验的发起和合并都由人决定。
