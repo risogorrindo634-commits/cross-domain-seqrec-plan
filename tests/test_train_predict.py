@@ -118,6 +118,7 @@ def test_train_report_has_every_required_field(trained):
     assert len(report["epochs"]) == epochs
     for row in report["epochs"]:
         assert row["train_loss"] is not None
+        assert row["train_loss"] == row["train_main_bce"]
         assert row["val_auc"] is not None
     assert report["data_usage"], "03 §1：data_usage 不能是空的；02 §6 里缺项等同越界"
     # 03 §3：读取顺序由种子决定并写入报告

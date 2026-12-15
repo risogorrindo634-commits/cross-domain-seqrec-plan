@@ -57,7 +57,7 @@ from panel_io.session import check_session
 from model.net import PanelNet, load_init, save_model
 from panel_io.hashing import SALTS
 from panel_io.meta import PanelMeta
-from panel_io.reader import UserFilter
+from panel_io.reader import UserFilter, training_population
 from panel_io.validate import validate_source
 from panel_io.views import verify_view
 
@@ -236,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
     if unique_users & val_reader.selected_users:
         raise TrainError("01 §8：锚点间出现训练与验证用户交叉")
 
+    population = training_population(readers)
+
     if recipe.model.hierarchy != "off":
         from panel_io.item_context import check_days, check_context
         check_days(primary)
@@ -311,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
         "validated": validated,
         "anchors": summaries,
         "train_users": len(unique_users),
+        "training_population": population,
         "recipe": recipe.to_json(),
         "recipe_sha256": recipe.sha256,
         "model": {

@@ -154,3 +154,19 @@ def _check_prefixes(leaves):
         small = fit(x[:2000], y[:2000], 17, leaves, rounds, threads=2)
         expected = small.predict(x[2000:], num_threads=2)
         np.testing.assert_array_equal(full.predict(x[2000:], num_threads=2, num_iteration=rounds), expected)
+
+
+def test_primary_counts_match_without_rereading_shards(tmp_path, monkeypatch):
+    from panel_io.reader import UserFilter, training_population
+
+    panel = _split(tmp_path / "p")
+    filt = UserFilter(0.25, purpose="val_split", complement=True)
+    ledger = UsageLedger()
+    meta = ledger.register(meta=panel.meta(), source=panel.source())
+    dense = ledger.open_labels(meta, "primary", "finetune", "train", user_filter=filt)
+    expected = training_population([dense])
+    assert expected["rows"] == dense.n_users == expected["users"]
+    monkeypatch.setattr(ParquetSource, "features", _prohibit_whole_panel)
+    for mode in ("default", "shard", "global"):
+        r = _read(tmp_path / "p", user_filter=filt, seed=19, shuffle=True, stream_order=mode)
+        assert training_population([r]) == expected

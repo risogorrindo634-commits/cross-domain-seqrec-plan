@@ -45,6 +45,7 @@ class SegmentExperts(nn.Module):
         ])
 
     def weights(self, numeric, present):
+        # 01 §3：桥数据适配器把有效播放数放在 c_002。训练与预测由 check_activity 核对前三列的名称、类型和变换。
         q = torch.expm1(numeric[:, :, 2] * present[:, :, 0])
         recent = q[:, -4:]
         count = recent.sum(1)
