@@ -19,6 +19,7 @@ from pathlib import Path
 from model.config import CONFIG_FILE, TRAIN_REPORT_FILE, load_recipe
 from panel_io.meta import PanelMeta
 from panel_io.views import verify_view
+from rsi.budget import Budget
 from rsi.run import TRAIN_FILES, atomic, digest, exclusive, file_hash, freeze, read
 from tools.env_policy import BUSINESS_PACKAGES, ENTRY_MODULES
 
@@ -82,6 +83,14 @@ def plan_for(args):
     for values in (args.seeds, args.slots):
         if not values or min(values) < 0 or len(values) != len(set(values)):
             raise ValueError("03 §3：种子与逻辑卡号须各自唯一、非负且非空")
+    if args.host_slots is not None and (
+        len(args.host_slots) != len(args.slots)
+        or any(type(k) is not int or k < 0 for k in args.host_slots)
+        or len(set(args.host_slots)) != len(args.host_slots)
+    ):
+        raise ValueError("03 §3：声明的宿主卡号必须与逻辑卡位一一对应")
+    if (args.budget_plan is None) != (args.batch_id is None):
+        raise ValueError("03 §4.2：轮次预算计划和批次名须一同指定")
     if max(args.seeds) >= 2**64:
         raise ValueError("03 §3：种子不能超出 64 位无符号整数范围")
     if not 0 < args.timeout <= 7200 or not args.version.strip():
@@ -92,6 +101,8 @@ def plan_for(args):
     out = args.out.resolve()
     if any(out.is_relative_to(p) or p.is_relative_to(out) for p in inputs):
         raise ValueError("03 §1：输出目录与输入面板必须分开")
+    if args.budget_plan is not None and args.budget_plan.resolve().is_relative_to(out):
+        raise ValueError("03 §1：预算计划须在轮次输出目录外")
     metas = [PanelMeta.load(p) for p in inputs]
     ends = [m.feature_end for m in metas]
     if (
@@ -208,7 +219,52 @@ def check_result(folder, plan, arm, seed):
     return {name: file_hash(folder / name) for name in FILES}
 
 
-def pending_jobs(out, plan, events):
+def assignment(event):
+    """保留调度方声明的卡号。单卡子进程中的 npu:0 无法反推容器外卡号。"""
+    return {k: event[k] for k in ("id", "arm", "seed", "slot", "host_slot")}
+
+
+def _check_assignment(folder, event):
+    file = folder / "assignment.json"
+    if file.is_symlink():
+        raise ValueError("03 §1：设备分配记录不能指向符号链接")
+    if "host_slot" not in event:
+        if file.exists() or "assignment_sha256" in event:
+            raise ValueError("03 §3：设备分配记录与调用不一致")
+        return
+    if (
+        type(event["host_slot"]) is not int or event["host_slot"] < 0
+        or not file.is_file() or event.get("assignment_sha256") != file_hash(file)
+        or read(file) != assignment(event)
+    ):
+        raise ValueError("03 §3：设备分配记录与调用不一致")
+
+
+def _failure_files(folder):
+    """只允许续发未启动的项。封存完整的失败现场，不删除或覆盖失败目录。"""
+    files = {}
+    if not folder.is_dir() or folder.is_symlink():
+        raise ValueError("06 §3：失败目录缺失或指向符号链接")
+    for p in folder.rglob("*"):
+        if p.is_symlink() or not (p.is_dir() or p.is_file()):
+            raise ValueError("03 §1：失败目录中存在无法核对的文件")
+        if p.is_file():
+            files[p.relative_to(folder).as_posix()] = file_hash(p)
+    return files
+
+
+def _retained(folder, event, plan, arm):
+    if (
+        event.get("failure") != "process" or event.get("launched") is not True
+        or not event.get("error") or event.get("evidence") != _failure_files(folder)
+        or event.get("files") != {"train.log": event["evidence"].get("train.log")}
+        or not event["files"]["train.log"]
+        or read(folder / "recipe.json") != plan["recipes"][arm]["raw"]
+    ):
+        raise RuntimeError("06 §3：失败证据不全或发生变化，不得继续发放")
+
+
+def pending_jobs(out, plan, events, *, continue_pending=False):
     """先复核全部旧记录，再创建新任务。异常、残留目录或重复记录不会被覆盖。"""
     _check_code(plan)
     pending = deque()
@@ -223,7 +279,7 @@ def pending_jobs(out, plan, events):
         if i < len(events):
             event = events[i]
             if (
-                event["state"] != "done"
+                event["state"] not in (("done", "failed") if continue_pending else ("done",))
                 or type(event["slot"]) is not int
                 or event["slot"] < 0
                 or not math.isfinite(event["started"])
@@ -232,9 +288,14 @@ def pending_jobs(out, plan, events):
                 or not math.isfinite(event["seconds"])
                 or event["seconds"] <= 0
                 or event["card_hours"] != event["seconds"] / 3600
-                or event["files"] != check_result(folder, plan, arm, seed)
+                or (event["state"] == "done" and (
+                    event.get("launched", True) is not True or event["files"] != check_result(folder, plan, arm, seed)
+                ))
             ):
                 raise RuntimeError("03 §4.2、06 §3：已有调用未完成或产物变化，请核对原记录")
+            _check_assignment(folder, event)
+            if event["state"] == "failed":
+                _retained(folder, event, plan, arm)
         elif folder.exists():
             raise RuntimeError("06 §3：发现没有运行记录的作业目录")
         else:
@@ -281,6 +342,14 @@ def launch(args, folder, slot, seed):
 
 def run(args):
     plan = plan_for(args)
+    budget = None
+    if args.budget_plan is not None:
+        budget = Budget(args.out, read(args.budget_plan), args.batch_id)
+        budget.prepare(plan)
+        # 轮次根是 --out。计划、训练产物和试验记录归属于根下面的单个批次。
+        args = argparse.Namespace(**{**vars(args), "out": budget.folder})
+    elif (args.out / "round.json").exists() or (args.out / ".round.lock").exists():
+        raise ValueError("03 §4.2：轮次目录必须使用原预算计划和批次名")
     if (args.out / ".lock").is_symlink():
         raise ValueError("03 §1：锁不能是符号链接")
     with exclusive(args.out):
@@ -292,7 +361,15 @@ def run(args):
         freeze(args.out, plan)
         log = args.out / "trials.json"
         events = read(log) if log.exists() else []
-        pending = pending_jobs(args.out, plan, events)
+        pending = pending_jobs(args.out, plan, events, continue_pending=args.continue_pending)
+        mapping = {} if args.host_slots is None else dict(zip(args.slots, args.host_slots, strict=True))
+
+        def save(*, claim=False):
+            if budget is None:
+                atomic(log, events)
+            else:
+                budget.write(plan, events, claim=claim)
+
         if args.max_new is not None:
             pending = deque(list(pending)[: args.max_new])
         lock = threading.Lock()
@@ -320,40 +397,64 @@ def run(args):
                         "seed": seed,
                         "slot": slot,
                         "state": "running",
+                        "launched": False,
                         "id": digest([plan, arm, seed]),
                         "started": time.time(),
                     }
                     # 先记账再动输出。即使建目录或写配方失败，也能按原任务追溯。
+                    if mapping:
+                        event["host_slot"] = mapping[slot]
                     events.append(event)
-                    atomic(log, events)
+                    try:
+                        save(claim=True)
+                    except BaseException:
+                        # 预留失败不能让仍在运行的线程把这条未获准的调用一同结算。
+                        events.pop()
+                        raise
                     try:
                         folder.mkdir(parents=True, exist_ok=False)
                         atomic(folder / "recipe.json", plan["recipes"][arm]["raw"])
+                        if mapping:
+                            path = folder / "assignment.json"
+                            atomic(path, assignment(event))
+                            event["assignment_sha256"] = file_hash(path)
                     except BaseException as exc:
                         event.update(state="failed", error=str(exc), seconds=0.0, card_hours=0.0)
-                        atomic(log, events)
+                        save()
                         raise
                 print("启动", arm, seed, "逻辑卡", slot, flush=True)
-                start = time.monotonic()
+                start = None
                 try:
                     _check_inputs(args, plan)
+                    with guarded():
+                        event["launched"] = True
+                        try:
+                            save()
+                        except BaseException:
+                            event["launched"] = False
+                            raise
+                    start = time.monotonic()
                     launch(args, folder, slot, seed)
                     _check_inputs(args, plan)
+                    _check_assignment(folder, event)
                     result = {"state": "done", "files": check_result(folder, plan, arm, seed)}
                 except BaseException as exc:
                     # 06 §2：单个子进程异常只退出该卡。计划、输入或回执异常会阻止整个队列继续发放。
-                    if not isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+                    process = isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired))
+                    if not process:
                         stop.set()
-                    result = {"state": "failed", "error": str(exc)}
+                    result = {"state": "failed", "error": str(exc), "failure": "process" if process else "audit"}
                     path = folder / "train.log"
                     if path.is_file() and not path.is_symlink():
                         result["files"] = {"train.log": file_hash(path)}
+                    if process:
+                        result["evidence"] = _failure_files(folder)
                     raise
                 finally:
-                    seconds = time.monotonic() - start
+                    seconds = time.monotonic() - start if start is not None else 0.0
                     with guarded():
                         event.update(**result, seconds=seconds, card_hours=seconds / 3600)
-                        atomic(log, events)
+                        save()
                     print(arm, seed, event["state"], round(seconds, 2), flush=True)
 
         if pending:
@@ -372,6 +473,10 @@ def parser():
     p.add_argument("--recipe", action="append", required=True, help="短名=配方文件，可重复")
     p.add_argument("--seeds", nargs="+", type=int, required=True)
     p.add_argument("--slots", nargs="+", type=int, required=True, help="已分配给本次训练的逻辑卡号")
+    p.add_argument("--host-slots", nargs="+", type=int, help="调度方声明的宿主卡号，按 --slots 的顺序填写")
+    p.add_argument("--budget-plan", type=Path, help="共用同一输出根的人工轮次与候选父链 JSON")
+    p.add_argument("--batch-id", help="轮次内批次短名，同一批次续跑沿用原名")
+    p.add_argument("--continue-pending", action="store_true", help="复核并保留失败项，仅领取从未发放的项")
     p.add_argument("--max-new", type=int, help="本次最多新启动几项，省略时运行所有待发项")
     p.add_argument("--version", required=True, help="代码和运行环境的固定版本标识")
     p.add_argument("--out", type=Path, required=True)
@@ -381,4 +486,7 @@ def parser():
 
 if __name__ == "__main__":
     results = run(parser().parse_args())
+    failures = sum(e["state"] == "failed" for e in results)
     print("已复核", len(results), "次训练，卡时", round(sum(e["card_hours"] for e in results), 5))
+    if failures:
+        raise SystemExit(f"06 §3：保留 {failures} 项失败记录，批次不完整，不得用于完整评估")
