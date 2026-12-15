@@ -106,7 +106,13 @@ def test_shapes_and_frozen_clusters(vk_panel):
         read_matrix(paths[1], "A02")
 
 
-def test_canary_and_cluster_drift(vk_panel, tmp_path):
+def test_canary_and_cluster_drift(vk_panel, tmp_path, monkeypatch):
+    from panel_io.tables import ParquetSource
+
+    def no_dense(source):
+        pytest.fail("03 §4.1：VK 校验不得拼接全部分片")
+
+    monkeypatch.setattr(ParquetSource, "features", no_dense)
     import shutil
 
     path = tmp_path / "B03"
@@ -123,6 +129,27 @@ def test_canary_and_cluster_drift(vk_panel, tmp_path):
     frame["c_072"] = np.float32(999)
     frame.to_parquet(part, index=False)
     assert any(v.rule_id == "backfilled_declared" for v in validate_panel(path))
+
+
+def test_canary_survives_dataset_rename(vk_panel, tmp_path):
+    import shutil
+
+    path = tmp_path / "B01"
+    shutil.copytree(vk_panel / "full/B01", path)
+    file = path / "meta.json"
+    meta = json.loads(file.read_text())
+    meta["dataset"] = "renamed"
+    file.write_text(json.dumps(meta))
+    assert not validate_panel(path)
+    meta["backfilled"] = []
+    file.write_text(json.dumps(meta))
+    assert any(v.rule_id == "backfilled_declared" for v in validate_panel(path))
+    # 其他域即使也拟合了时长分簇，只凭产物名也不应要求删第 18 号列。
+    for col in meta["columns"]:
+        if col["group"] == "时长簇":
+            col["group"] = "其他"
+    file.write_text(json.dumps(meta))
+    assert not validate_panel(path)
 
 
 def test_guard_uses_vk_cutoffs():

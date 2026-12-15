@@ -25,6 +25,7 @@ from typing import Iterator, NamedTuple, Sequence
 import numpy as np
 import pandas as pd
 
+from panel_io.bridge import VK_SAMPLE, YAMBDA_LARGE, YAMBDA_MEDIUM, numeric_parts
 from panel_io.hashing import Purpose, keep_fraction
 from panel_io.meta import PanelMeta
 from panel_io.tables import PanelSource, ParquetSource
@@ -142,9 +143,9 @@ class PanelReader:
             raise ValueError("03 §3：未知的分片训练读序")
         if stream_order != "default" and (
             not isinstance(source, ParquetSource) or not shuffle or split != "train" or task is None
-            or meta.dataset not in ("yambda_5b", "yambda_500m")
+            or meta.dataset not in (YAMBDA_LARGE, YAMBDA_MEDIUM, VK_SAMPLE)
         ):
-            raise ValueError("01 §8、03 §3：自定义读序只支持洗牌的 Yambda 训练标签视图")
+            raise ValueError("01 §8、03 §3：自定义读序只支持洗牌的数值分片训练标签视图")
         self.stream_order = stream_order
         self._staged = None
         self.shuffle = shuffle
@@ -157,9 +158,9 @@ class PanelReader:
         self._static_num = tuple(s for s in meta.static if s.kind == "numeric")
         self._static_enum = tuple(s for s in meta.static if s.kind == "enum")
 
-        # 5B 视图由适配器保证按整人分片，特征只在迭代到该片时解码。
+        # 数值桥视图由适配器保证按整人分片，特征只在迭代到该片时解码。
         self._index = None
-        if isinstance(source, ParquetSource) and (meta.dataset == "yambda_5b" or stream_order != "default"):
+        if isinstance(source, ParquetSource) and (numeric_parts(meta) or stream_order != "default"):
             if self._enum or self._hist or meta.static:
                 raise ValueError("01 §6：流式会话面板只登记数值列")
             self._index = source.user_index(meta.n_periods)
@@ -259,7 +260,7 @@ class PanelReader:
     def _build_tables(self) -> dict[str, np.ndarray]:
         """把长表按 (user, period) 摊成稠密数组，一次做完，之后只切片。
 
-        合成面板和小规模开发面板保留已有的全局洗牌，5B 走分片迭代器。
+        合成、混合列和其他非分片布局保留原来的稠密读取。
         """
         features = self.source.features()
         features = features[features["user_id"].astype(str).isin(set(self._order))]

@@ -1,4 +1,4 @@
-"""5B 视图的流式读取与逐片校验，不需要真实数据或昇腾卡。"""
+"""桥面板视图的流式读取与逐片校验，不需要真实数据或昇腾卡。"""
 
 import importlib.util
 import subprocess
@@ -170,3 +170,49 @@ def test_primary_counts_match_without_rereading_shards(tmp_path, monkeypatch):
     for mode in ("default", "shard", "global"):
         r = _read(tmp_path / "p", user_filter=filt, seed=19, shuffle=True, stream_order=mode)
         assert training_population([r]) == expected
+
+
+@pytest.mark.parametrize("dataset", ["yambda_500m", "vk_ur01_eighth"])
+def test_numeric_bridge_preserves_old_training_order(tmp_path, monkeypatch, dataset):
+    from panel_io.bridge import numeric_parts, training_order
+    from panel_io.reader import UserFilter
+
+    path = tmp_path / "p"
+    panel = _split(path)
+    panel.meta_json["dataset"] = dataset
+    meta = panel.meta()
+    assert numeric_parts(meta) and training_order(meta, "default") == "global"
+    assert training_order(meta, "shard") == "shard"
+    filt = UserFilter(0.25, purpose="val_split", complement=True)
+    options = dict(auxiliary=("aux",), user_filter=filt, seed=71, batch_size=13, shuffle=True)
+    ledger = UsageLedger()
+    ref = ledger.register(meta=meta, source=panel.source())
+    dense = ledger.open_labels(ref, "primary", "finetune", "train", **options)
+    other = UsageLedger()
+    registered = other.register(meta=meta, source=ParquetSource(path))
+    monkeypatch.setattr(ParquetSource, "features", _prohibit_whole_panel)
+    reader = other.open_labels(
+        registered, "primary", "finetune", "train",
+        stream_order=training_order(meta, "default"), **options,
+    )
+    assert reader.order_fingerprint() == dense.order_fingerprint()
+    before = set(tmp_path.iterdir())
+    with reader.stage_features(tmp_path):
+        for a, b in zip(reader, dense, strict=True):
+            # 03 §3：补位行只要求掩码相同，旧实现复用首条特征，流式实现补零。
+            np.testing.assert_array_equal(a.pad_mask, b.pad_mask)
+            for left, right in zip(a, b, strict=True):
+                np.testing.assert_array_equal(left[:a.n_real], right[:b.n_real])
+    assert set(tmp_path.iterdir()) == before
+    norm = other.open_features(registered, "norm_stats", user_filter=UserFilter(eligible=reader.selected_users))
+    assert sum(b.n_real for b in norm) == reader.n_users
+
+
+def test_mixed_and_large_bridge_policy(tmp_path):
+    from panel_io.bridge import numeric_parts, training_order
+
+    mixed = make_panel(SynthConfig(dataset="yambda_500m", n_enum=1)).meta()
+    assert not numeric_parts(mixed)
+    assert training_order(mixed, "default") == "default"
+    large = _split(tmp_path / "p").meta()
+    assert numeric_parts(large) and training_order(large, "default") == "default"

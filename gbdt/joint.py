@@ -12,6 +12,7 @@ import pandas as pd
 from adapters.layout import JOINT_ANCHORS
 from evaluator.metrics import weighted_auc
 from gbdt.yambda import TASK, fit, read_matrix, val_mask
+from panel_io.bridge import YAMBDA_LARGE
 from panel_io.meta import PanelMeta
 from panel_io.tables import canonical_user_digest
 
@@ -63,7 +64,7 @@ def matrices(train, inference, joint, *, scratch=None):
 def run(train, inference, out, joint=False):
     out.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=out) as scratch:
-        large = PanelMeta.load(inference).dataset == "yambda_5b"
+        large = PanelMeta.load(inference).dataset == YAMBDA_LARGE
         data = matrices(train, inference, joint, scratch=Path(scratch) if large else None)
         _fit(out, *data, threads=24 if large else 8)
 

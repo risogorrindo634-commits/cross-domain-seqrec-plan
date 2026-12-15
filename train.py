@@ -55,6 +55,7 @@ from model.ordinal import check_windows, POSITIONS
 from model.listens import check_listens
 from panel_io.session import check_session
 from model.net import PanelNet, load_init, save_model
+from panel_io.bridge import training_order
 from panel_io.hashing import SALTS
 from panel_io.meta import PanelMeta
 from panel_io.reader import UserFilter, training_population
@@ -209,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
         reader = ledger.open_labels(
             meta, task=args.task, use="finetune", split="train", auxiliary=auxiliary,
             user_filter=train_filter, seed=args.seed + i, shuffle=True,
-            stream_order=recipe.train.stream_order, **common,
+            stream_order=training_order(meta, recipe.train.stream_order), **common,
         )
         if not reader.n_users:
             raise TrainError(f"01 §8：面板 {meta.panel_id} 的训练人群切完验证集之后是空的")
@@ -269,8 +270,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # 03 §1、§4.1：临时数据仅在本次训练期间、仅在 --out 所在文件系统内存在。
     with ExitStack() as stack:
-        if recipe.train.stream_order != "default":
-            for reader in readers:
+        for reader in readers:
+            if reader.stream_order != "default":
                 stack.enter_context(reader.stage_features(out))
         history = train_epochs(
             model,
@@ -314,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         "anchors": summaries,
         "train_users": len(unique_users),
         "training_population": population,
+        "training_order": [r.stream_order for r in readers],
         "recipe": recipe.to_json(),
         "recipe_sha256": recipe.sha256,
         "model": {
