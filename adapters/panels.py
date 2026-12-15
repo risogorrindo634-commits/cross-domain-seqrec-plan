@@ -136,8 +136,10 @@ def training_parts(path, clusters, extra):
 
 
 def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None,
-          confirm=False, detail=None, joint=False):
+          confirm=False, detail=None, joint=False, development=False):
     profile = detail == "repertoire"
+    if development and not (profile and joint and scale in ("500m", "5b")):
+        raise ValueError("01 §8：单独的训练侧留出视图仅用于早期三窗复听面板")
     if joint and (scale not in ("500m", "5b") or detail not in ("session", "repertoire")):
         raise ValueError("01 §3：联合训练需要 Yambda 500m 或 5b 的日序列与会话周表")
     if scale == "5b" and not joint:
@@ -341,6 +343,9 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         training = a in repertoire.TRAIN_ENDS if profile else e != layout.ends[2]
         dest = root / ("train" if training else "inference") / a
         export_view(d, dest, training=training)
+        if development and a == "A02":
+            # 训练根目录仍然只有前三窗。单独的评估进程才可挂载含训练标签的 A02。
+            export_view(d, root / "development" / a, training=True)
         summary[a] = dict(
             users=len(lab),
             within_bridge_user_range=within_bridge_user_range(len(lab)),
@@ -368,6 +373,8 @@ if __name__ == "__main__":
     p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
     p.add_argument("--detail", choices=("daily", "session", "listens", "behavior", "repertoire"))
     p.add_argument("--joint", action="store_true", help="使用多锚点训练和辅助标签")
+    p.add_argument("--development", action="store_true", help="另导出 A02 的复听训练侧评估视图")
     args = p.parse_args()
     build(args.weekly, args.out, args.scale, args.clusters, holdout=args.holdout,
-          neural=args.neural, extra=args.extra, confirm=args.confirm, detail=args.detail, joint=args.joint)
+          neural=args.neural, extra=args.extra, confirm=args.confirm, detail=args.detail, joint=args.joint,
+          development=args.development)

@@ -1,0 +1,153 @@
+"""M8 早期三窗的同输入树基线。固定训练轮数，评估进程另读 A02。"""
+
+import hashlib
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+from gbdt.yambda import TASK, fit
+from ledger.usage import UsageLedger
+from model.repertoire_layout import check_repertoire, check_windows
+from panel_io.meta import meta_fingerprint
+from panel_io.hashing import SALTS
+from panel_io.reader import UserFilter
+from panel_io.repertoire import TASKS, TRAIN_ENDS, WIDTH
+from panel_io.tables import canonical_user_digest
+from panel_io.views import verify_view
+
+ROUNDS = (150, 300, 900)
+SEEDS = (17, 29, 43)
+THREADS = 12
+SPLIT = dict(purpose="val_split", fraction=0.25, salt=SALTS["val_split"])
+TREE_FILE = "trees.txt"
+# 每周一列出席标志，末尾附原基线的四项固定汇总，见 gbdt.yambda。
+FEATURES = 12 * (WIDTH + 1) + 4
+
+
+def flatten(batch):
+    """不读取标签，不丢掉面板末尾的复听列。顺序为用户、周期、出席及数值列。"""
+    n = batch.n_real
+    if (
+        batch.label is not None or batch.numeric.shape[1:] != (12, WIDTH)
+        or not np.all(batch.pad_mask[:n] == 1) or not np.all(batch.pad_mask[n:] == 0)
+    ):
+        raise ValueError("01 §3、§8：树的展平入口只接收去掉标签的完整复听批次")
+    z = np.concatenate([batch.present[:n], batch.numeric[:n]], axis=2)
+    q = np.expm1(z[:, :, 3])
+    h = q[:, -4:].sum(1)
+    simple = np.column_stack([h, q[:, -1], (h + 1) / (q[:, -8:-4].sum(1) + 1), (q == 0).sum(1)])
+    x = np.column_stack([z.reshape(n, -1), simple]).astype(np.float32)
+    if x.shape != (n, FEATURES) or not np.isfinite(x).all():
+        raise ValueError("01 §6：复听矩阵列数或数值异常")
+    return x
+
+
+def open_split(ledger, meta, seed, *, development):
+    return ledger.open_labels(
+        meta, task=TASK, use="finetune", split="train", seed=seed,
+        user_filter=UserFilter(fraction=SPLIT["fraction"], purpose=SPLIT["purpose"], complement=not development),
+        batch_size=512 if development else 4096,
+    )
+
+
+def training_views(train, ledger):
+    """逐窗验证日期、角色和列定义。与网络核对同一份回执，而非仅核对列数。"""
+    if {p.name for p in train.iterdir()} != set(TRAIN_ENDS):
+        raise ValueError("01 §9：训练根目录只允许 A01、R13、R15")
+    metas, views = [], {}
+    for anchor in TRAIN_ENDS:
+        path = train / anchor
+        meta = ledger.register(path)
+        check_repertoire(meta, "observed")
+        if (
+            meta.anchor != anchor or tuple(meta.tasks) != TASKS
+            or not verify_view(path, meta.panel_id, "train")
+            or (metas and (metas[0].dataset != meta.dataset or metas[0].columns != meta.columns))
+        ):
+            raise ValueError("01 §3、§8、§9：早期训练视图的日期、角色、数据规模或列定义不符")
+        with (path / "receipt.json").open("rb") as stream:
+            views[meta.panel_id] = hashlib.file_digest(stream, "sha256").hexdigest()
+        metas.append(meta)
+    check_windows(metas)
+    return metas, views
+
+
+def fill(rows, labels, readers):
+    anchors, seen, cursor = [], set(), 0
+    for meta, reader in readers:
+        users = []
+        for batch in reader:
+            n = batch.n_real
+            if not n or batch.label.shape != (len(batch.pad_mask),) or not np.isin(batch.label[:n], (0, 1)).all():
+                raise ValueError("01 §8：训练批次为空或主任务标签非二值")
+            users.extend(batch.user_id[:n])
+            rows[cursor:cursor + n] = flatten(batch._replace(label=None))
+            labels[cursor:cursor + n] = batch.label[:n]
+            cursor += n
+        if not users or users != sorted(users) or len(users) != len(set(users)) or set(users) != reader.selected_users:
+            raise ValueError("01 §8、03 §3：训练用户顺序、覆盖或唯一性不符")
+        seen.update(users)
+        anchors.append(dict(panel=meta.panel_id, n_train=len(users), sha256=canonical_user_digest(users),
+                            cutoff=meta.tasks[TASK].available_at, order_fingerprint=reader.order_fingerprint()))
+    if cursor != len(rows) or np.unique(labels).size != 2:
+        raise ValueError("01 §8：训练行数不符或缺少一类标签")
+    return anchors, len(seen)
+
+
+def run(train, out, seed):
+    import lightgbm as lgb
+
+    if seed not in SEEDS or out.resolve().is_relative_to(train.resolve()):
+        raise ValueError("03 §1、§3：须使用约定种子，输出与训练目录分开")
+    started = time.monotonic()
+    ledger = UsageLedger()
+    metas, views = training_views(train, ledger)
+    readers = [(m, open_split(ledger, m, seed, development=False)) for m in metas]
+    count = sum(r.n_users for _, r in readers)
+    if not count:
+        raise ValueError("01 §8：三窗无训练样本")
+    out.mkdir(parents=True, exist_ok=False)
+    # 数据量由实际入选人数决定。写入分片时只驻留一个批次，临时文件随作用域回收。
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        rows = np.memmap(Path(tmp) / "rows", mode="w+", dtype=np.float32, shape=(count, FEATURES))
+        labels = np.empty(count, dtype=np.int64)
+        anchors, people = fill(rows, labels, readers)
+        model = fit(rows, labels, seed, 31, ROUNDS[-1], threads=THREADS)
+        if model.num_feature() != FEATURES or model.current_iteration() != ROUNDS[-1]:
+            raise ValueError("03 §1：树模型列宽或实际训练轮数不符，不能把短模型当作完整前缀")
+        model.save_model(str(out / TREE_FILE))
+        del rows
+    return dict(
+        task=TASK, seed=seed, device="cpu", params=model.params, rounds=ROUNDS, version=lgb.__version__,
+        train_rows=count, train_users=people, views=views, val_split=SPLIT, features=FEATURES,
+        anchors=anchors, data_usage=ledger.to_json(), meta_fingerprint=meta_fingerprint(metas[0]),
+        seconds=time.monotonic() - started,
+    )
+
+
+def predict_prefixes(features, model, out):
+    """单独加载 LightGBM。矩阵由评估进程在临时目录中按同批用户顺序写入。"""
+    import lightgbm as lgb
+
+    tree = lgb.Booster(model_file=str(model))
+    if tree.num_feature() != FEATURES or tree.current_iteration() != ROUNDS[-1]:
+        raise ValueError("03 §1：树文件的列数或轮数与报告不符")
+    rows = np.memmap(features, mode="r", dtype=np.float32).reshape(-1, FEATURES)
+    scores = np.empty((len(ROUNDS), len(rows)), dtype=np.float64)
+    for i, n in enumerate(ROUNDS):
+        for start in range(0, len(rows), 4096):
+            group = slice(start, start + 4096)
+            scores[i, group] = tree.predict(rows[group], num_iteration=n, num_threads=4)
+    with out.open("xb") as fp:
+        np.save(fp, scores, allow_pickle=False)
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    for key in ("features", "model", "out"):
+        parser.add_argument("--" + key, type=Path, required=True)
+    predict_prefixes(**vars(parser.parse_args()))

@@ -4,44 +4,8 @@ import torch
 from torch import nn
 
 from model.errors import ModelError
-from panel_io.repertoire import BASE, GROUP, WIDTH, WINDOWS
-
-
-def check_repertoire(meta, mode):
-    if mode == "off":
-        return
-    if (
-        mode not in ("baseline", "observed")
-        or meta.dataset not in ("yambda_5b", "yambda_500m")
-        or WINDOWS.get(meta.anchor) != meta.feature_end
-        or meta.feature_start != meta.feature_end - 11
-        or meta.n_periods != 12
-        or meta.period_unit != "week"
-        or meta.static
-        or meta.fitted
-        or meta.backfilled
-        or len(meta.columns) != WIDTH
-    ):
-        raise ModelError("01 §3、§8：复听仅使用登记的早期十二周 Yambda 面板")
-    weekly = ("活跃",) * 5 + ("反馈",) * 4 + ("比例", "比例", "时长", "间隔", "比例")
-    for i, c in enumerate(meta.columns):
-        group = (
-            weekly[i % 14]
-            if i < 56
-            else "周内日序列"
-            if i < 77
-            else "会话"
-            if i < BASE
-            else GROUP
-        )
-        transform = "none" if 14 <= i < 56 else "log1p"
-        if (c.name, c.kind, c.transform, c.group) != (
-            f"c_{i:03}",
-            "numeric",
-            transform,
-            group,
-        ):
-            raise ModelError(f"01 §3：复听面板第 {i} 列的名称、类型、变换或分组错误")
+from model.repertoire_layout import check_repertoire
+from panel_io.repertoire import BASE, WIDTH
 
 
 class Repertoire(nn.Module):

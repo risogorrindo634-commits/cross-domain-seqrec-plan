@@ -5,28 +5,12 @@ from torch.nn import functional as F
 
 from model.errors import ModelError
 from model.joint import joint_loss
-from panel_io.repertoire import TASKS, TRAIN_ENDS
+from model.repertoire_layout import check_windows
+from panel_io.repertoire import TASKS
 
 # 阈值依次为 2、4、6、7、8、9、10、12、14 个十六分之一。
 # 4 和 8 分别沿用 drop_75 和主任务，避免重复监督。
 POSITIONS = (4, 3, 5, 6, 0, 7, 8, 9, 10)
-
-
-def check_windows(metas):
-    """四周任务和首周静默各自按真实观察长度登记。"""
-    if [(m.anchor, m.feature_end) for m in metas] != list(TRAIN_ENDS.items()):
-        raise ModelError("01 §8、§9：阈值训练只使用按时间排列的早期三窗")
-    for meta in metas:
-        for name in TASKS:
-            start = meta.feature_end + 1
-            end = start if name == "silent_1w" else start + 3
-            spec = meta.tasks.get(name)
-            if spec is None or (
-                spec.label_start,
-                spec.label_end,
-                spec.available_at,
-            ) != (start, end, end):
-                raise ModelError("01 §8、§9：阈值任务的标签起止周或可用日期不一致")
 
 
 def ordered(raw):

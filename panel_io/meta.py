@@ -1,6 +1,6 @@
 """`meta.json` 的内存表示（契约 01 §5）。
 
-这个文件只做一件事：把 `meta.json` 读成不可变的对象，并在读的时候就拒掉结构性错误
+这里把 `meta.json` 读成不可变对象，计算结构指纹，并在读取时拒绝结构性错误
 （缺字段、取值不在枚举里、列名重复）。**跨字段的一致性检查不在这里**，在
 `panel_io/validate.py`：那一层要能逐条报出"违反 01 的哪一条"，而这一层只要读得进来。
 
@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -311,3 +312,22 @@ class PanelMeta:
         if not path.is_file():
             raise MetaError(f"01 §4：{path} 不存在")
         return cls.from_json(json.loads(path.read_text(encoding="utf-8")))
+
+
+def meta_fingerprint(meta: PanelMeta) -> str:
+    """面板的结构指纹：列定义、窗口长度、静态列。
+
+    进 `config.json`。一份权重是按某一组列、某个窗口长度训出来的，拿到列定义不同的面板上
+    装回去，形状对得上也不该用——这个指纹就是用来当场发现这件事的。
+    """
+    h = hashlib.sha256()
+    h.update(f"P={meta.n_periods}|unit={meta.period_unit}".encode())
+    # 冻结向量的坐标系必须跨训练、预测完全一致，列名相同不足以保证这一点。
+    if any(c.group == "日曲目" for c in meta.columns):
+        from panel_io.item_context import check_context
+        h.update(check_context(meta).encode())
+    for c in meta.columns:
+        h.update(f"\n{c.name}|{c.kind}|{c.transform}|{c.n_values}|{c.window}|{c.reveal_lag}|{c.group}".encode())
+    for s in meta.static:
+        h.update(f"\ns:{s.name}|{s.kind}|{s.n_values}".encode())
+    return h.hexdigest()
