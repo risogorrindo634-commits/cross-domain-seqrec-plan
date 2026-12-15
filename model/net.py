@@ -37,33 +37,34 @@ M4 把方案 要改的（一）那一节实装成四块，对外的三样东西�
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Mapping, Sequence
 
 import torch
 from torch import nn
 
 from model.activity import Activity, WindowEncoder
-from model.intraweek import DailyEncoder
-from model.listens import ListenEncoder
-from model.hierarchy import WeeklyHierarchy
-from model.session import BehaviorEncoder
-from panel_io.session import WIDTH as SESSION_WIDTH
-from panel_io.item_context import BASE, WIDTH
-from panel_io.listens import CARDINALITIES, NUMERIC
 from model.batch import TensorBatch, masked_mean
 from model.columns import ColumnPlan
 from model.config import NEVER_INHERITED, PARAM_GROUPS, WEIGHTS_FILE, ModelConfig
 from model.encoder import ColumnTokenEncoder, peak_token_bytes
 from model.errors import ModelError
+from model.hierarchy import WeeklyHierarchy
+from model.intraweek import DailyEncoder
 from model.joint import SegmentExperts
-from model.repertoire import Repertoire
-from model.ordinal import ordered
-from panel_io.repertoire import EXTRA, WIDTH as REPERTOIRE_WIDTH
+from model.listens import ListenEncoder
 from model.mixer import ColumnMixer, SingleProjection, mix_columns
 from model.norm import PerPositionNormalizer
+from model.ordinal import ordered
+from model.repertoire import Repertoire
 from model.residual import HingeProjection, ResidualBlock
+from model.session import BehaviorEncoder
+from panel_io.item_context import BASE, WIDTH
+from panel_io.listens import CARDINALITIES, NUMERIC
+from panel_io.repertoire import EXTRA
+from panel_io.repertoire import WIDTH as REPERTOIRE_WIDTH
+from panel_io.session import WIDTH as SESSION_WIDTH
 
 __all__ = [
     "InheritedUsage",
@@ -164,6 +165,44 @@ class PanelBody(nn.Module):
         return self.final(h)
 
 
+def shared_columns(cfg: ModelConfig, plan: ColumnPlan) -> ColumnPlan:
+    """01 §3、§6：先校验完整布局，再为通用输入层摘取列，事件路径单独接入。
+
+    共享层不能给消融组开旁路。保留完整列清单供归一化、布局校验和权重重载使用。
+    """
+    modes = (cfg.repertoire, cfg.behavior, cfg.hierarchy, cfg.listen_mode)
+    count = sum(mode != "off" for mode in modes)
+    if not count:
+        return plan
+    if count != 1:
+        raise ModelError("01 §3：不同事件分支的完整面板布局不能混用")
+    if cfg.listen_mode != "off":
+        if plan.n_periods != 12 or plan.n_numeric != NUMERIC or plan.enum_n_values != CARDINALITIES:
+            raise ModelError("01 §6：收听模式需要完整的十二周事件与曲目列")
+        if cfg.input_layer == "projection":
+            # 旧投影的平铺数值含事件列。保持既有输入和参数形状。
+            return replace(plan, enum=(), enum_n_values=(), enum_group_ids=())
+        if plan.enum != tuple(f"c_{i:03}" for i in range(NUMERIC, NUMERIC + len(CARDINALITIES))):
+            raise ModelError("01 §6：列轴要求曲目枚举列按槽位排列")
+        width = NUMERIC
+    else:
+        if plan.n_enum or (cfg.input_layer == "projection" and cfg.use_shortcut):
+            raise ModelError("01 §3：会话模式、曲库和分层布局不接受枚举列或投影捷径")
+        if cfg.repertoire != "off":
+            width = REPERTOIRE_WIDTH
+        elif cfg.behavior != "off":
+            width = SESSION_WIDTH
+        else:
+            width = WIDTH if cfg.hierarchy == "context" else BASE
+    if (plan.n_periods != 12 or plan.n_hist
+            or plan.numeric != tuple(f"c_{i:03}" for i in range(width))):
+        raise ModelError("01 §3：会话模式、曲库或分层编码器要求对应的十二周完整事件布局")
+    return replace(
+        plan, numeric=plan.numeric[:BASE], numeric_group_ids=plan.numeric_group_ids[:BASE],
+        enum=(), enum_n_values=(), enum_group_ids=(),
+    )
+
+
 class PanelNet(nn.Module):
     """M4 的网。子模块按 `PARAM_GROUPS` 的前缀命名。
 
@@ -195,49 +234,24 @@ class PanelNet(nn.Module):
             n_static=plan.n_static_numeric,
         )
 
-        self.base_width = plan.n_numeric
-        if cfg.repertoire != "off":
-            if (plan.n_periods != 12 or plan.numeric != tuple(f"c_{i:03}" for i in range(REPERTOIRE_WIDTH))
-                    or plan.n_enum or plan.n_hist or cfg.input_layer != "projection" or cfg.use_shortcut):
-                raise ModelError("01 §3：曲库分支要求 12 周 281 列会话面板和独立投影")
-            self.base_width = BASE
-        if cfg.behavior != "off":
-            if (plan.n_periods != 12 or plan.numeric != tuple(f"c_{i:03}" for i in range(SESSION_WIDTH))
-                    or plan.n_enum or plan.n_hist or cfg.input_layer != "projection" or cfg.use_shortcut):
-                raise ModelError("01 §3：会话模式要求完整事件布局和独立投影")
-            # 新信号只经各自的分支进入，避免消融中被原投影或折线分支旁路读取。
-            self.base_width = BASE
-        if cfg.hierarchy != "off":
-            expected = WIDTH if cfg.hierarchy == "context" else BASE
-            if (plan.n_periods != 12 or plan.numeric != tuple(f"c_{i:03}" for i in range(expected))
-                    or plan.n_enum or plan.n_hist or cfg.input_layer != "projection" or cfg.use_shortcut):
-                raise ModelError("01 §3：分层编码器要求对应的十二周日轨迹面板")
-            # 两组使用相同的行为主干，避免将高维曲目列直接交给线性投影。
-            self.base_width = BASE
-
-        # enc.* / mix.*：按域
+        shared = shared_columns(cfg, plan)
+        self.base_width = shared.n_numeric
+        self.listen_values = None
         if cfg.input_layer == "columns":
             self.enc: nn.Module = ColumnTokenEncoder(
-                plan,
+                shared,
                 d_col=cfg.d_col,
                 kernel=cfg.kernel,
                 n_layers=cfg.enc_layers,
                 n_bins=cfg.n_bins,
             )
-            self.mix: nn.Module = ColumnMixer(plan, d_col=cfg.d_col, d_model=cfg.d_model)
+            self.mix: nn.Module = ColumnMixer(shared, d_col=cfg.d_col, d_model=cfg.d_model)
+            if cfg.listen_mode != "off":
+                # 四个收听对照都保留相同的平铺数值信息。曲目只能在专门的查表分支中出现。
+                self.listen_values = nn.Linear(NUMERIC - BASE, cfg.d_model, bias=False)
         else:
             self.enc = nn.Identity()
-            projection_plan = plan
-            if self.base_width != plan.n_numeric:
-                projection_plan = replace(plan, numeric=plan.numeric[:BASE],
-                                          numeric_group_ids=plan.numeric_group_ids[:BASE])
-            if cfg.listen_mode != "off":
-                if (plan.n_periods != 12 or plan.n_numeric != NUMERIC
-                        or plan.enum_n_values != CARDINALITIES):
-                    raise ModelError("01 §6：收听模式需要完整的十二周事件与曲目列")
-                # 三组共用数值投影。曲目只经共享查表进入事件分支，避免按槽位再学一套向量。
-                projection_plan = replace(plan, enum=(), enum_n_values=(), enum_group_ids=())
-            self.mix = SingleProjection(projection_plan, d_model=cfg.d_model)
+            self.mix = SingleProjection(shared, d_model=cfg.d_model)
 
         # body.* / readout.*：共享
         self.body = PanelBody(
@@ -252,7 +266,7 @@ class PanelNet(nn.Module):
 
         # head.* / skip.*：按任务，skip 是线性捷径
         self.head = nn.Linear(cfg.d_model, 1)
-        self.skip = nn.Linear(plan.n_numeric + 1, 1) if cfg.use_shortcut else None
+        self.skip = nn.Linear(self.base_width + 1, 1) if cfg.use_shortcut else None
 
         self.activity = None
         if cfg.activity != "off":
@@ -324,11 +338,12 @@ class PanelNet(nn.Module):
 
     def input_stage(self, batch: TensorBatch) -> torch.Tensor:
         """原始列 → `(B, P, d)`。两条路：两条轴，或者段 1 的一次投影对照。"""
-        numeric_norm = self.normalized(batch)
+        normalized = self.normalized(batch)
+        numeric_norm = normalized[:, :, :self.base_width]
         if isinstance(self.enc, ColumnTokenEncoder):
-            edges = self.norm.bins.edges if self.cfg.n_bins > 0 else None
-            return mix_columns(
-                self.enc,  # type: ignore[arg-type]
+            edges = self.norm.bins.edges[:self.base_width] if self.cfg.n_bins > 0 else None
+            projected = mix_columns(
+                self.enc,
                 self.mix,  # type: ignore[arg-type]
                 batch,
                 numeric_norm,
@@ -336,10 +351,13 @@ class PanelNet(nn.Module):
                 self.column_chunks,
                 recompute=self.cfg.recompute_chunks,
             )
-        numeric_norm = numeric_norm[:, :, :self.base_width]
-        projected = self.mix(batch, numeric_norm)  # type: ignore[operator]
-        if self.hinge is not None:
-            projected = projected + self.hinge(numeric_norm, batch.present)
+            if self.listen_values is not None:
+                projected = projected + self.listen_values(normalized[:, :, BASE:NUMERIC])
+        else:
+            projected = self.mix(batch, numeric_norm)  # type: ignore[operator]
+            if self.hinge is not None:
+                projected = projected + self.hinge(numeric_norm, batch.present)
+        # 两种主干均须走完事件路径，列混合后不能提前返回。
         if self.listens is not None:
             projected = projected + self.listens(batch)
         if self.hierarchy is not None:
@@ -356,7 +374,7 @@ class PanelNet(nn.Module):
         """
         if self.skip is None:
             return torch.zeros_like(batch.pad_mask)
-        x = self.normalized(batch)[:, -1, :]  # (B, Cn)
+        x = self.normalized(batch)[:, -1, :self.base_width]
         present = batch.present[:, -1, :]  # (B, 1)
         return self.skip(torch.cat([x, present], dim=-1)).squeeze(-1)
 
@@ -417,12 +435,14 @@ class PanelNet(nn.Module):
         """按列编码那一块中间量的估算，M4 第三条验收要的数（见 `peak_token_bytes`）。"""
         chunks = self.column_chunks
         per_chunk = max((sl.stop - sl.start for sl in chunks), default=0)
-        whole = peak_token_bytes(batch_size, self.n_periods, self.plan.n_tokens, self.cfg.d_col, 1)
+        encoded = self.enc.plan.n_tokens if isinstance(self.enc, ColumnTokenEncoder) else self.plan.n_tokens
+        whole = peak_token_bytes(batch_size, self.n_periods, encoded, self.cfg.d_col, 1)
         chunked = peak_token_bytes(
-            batch_size, self.n_periods, self.plan.n_tokens, self.cfg.d_col, len(chunks)
+            batch_size, self.n_periods, encoded, self.cfg.d_col, len(chunks)
         )
         return {
             "n_tokens": self.plan.n_tokens,
+            "encoded_tokens": encoded,
             "column_chunks": len(chunks),
             "max_columns_per_chunk": int(per_chunk),
             "token_bytes_unchunked": whole,

@@ -197,6 +197,16 @@ python -m adapters.panels "$WEEKLY" "$PANELS" 500m --joint --detail repertoire
 | TC | 1 | 启用 | control |
 | TO | 1 | 屏蔽 | mass |
 | TH | 1 | 启用 | mass |
+| CK | 1 | 启用 | mass |
+
+CK 将 TH 的投影和折线换成按列时间编码、8 段嵌入、列混合及基础列线性捷径。两者同时改变了输入编码和捷径，差值不能单独归因给其中一个开关。要单独检查捷径，可在 CK 副本中仅关闭 `use_shortcut`，保留同样的训练人群和随机种子。用下方并行命令加入 `--recipe CK=recipes/joint_CK.json`，对照树时用相同种子并指定 `--arm CK`。入口只输出单网分数，树单独评估。
+
+#### 其他事件分支也可以接列轴
+
+在 `context_H/T`、`session_I/Q/B/T`、`listen_F/E/I/R` 的配方副本中，将 `input_layer` 改成 `columns`，设 `hinge=false`、`n_bins=8`，按对照决定是否开启 `use_shortcut`。分别沿用各自的完整事件面板。一次只能打开一种事件布局，投影配方与旧权重仍走原路径。
+
+- 列混合、分箱嵌入和线性捷径共用前 85 列。训练报告中的 `model.n_tokens` 记录完整面板，`memory.column_tokens.encoded_tokens` 在列轴模式记录实际参与编码的列数。完整布局仍参与校验和加载。
+- 收听系列的 60 个数值按槽位单独线性投影，四个对照都有这条路径。F 和 E 都不查曲目，I 和 R 共用各自模型内部的曲目表。会话系列的兴趣和质量对照屏蔽后面的事件槽。复听的屏蔽组不会读取扩展列来打分。
 
 ```bash
 python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
