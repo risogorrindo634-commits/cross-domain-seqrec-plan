@@ -1,0 +1,341 @@
+"""M8 固定配方的独立昇腾训练。每个逻辑卡位串行取任务，调度端不读取预测或评测标签。
+
+资源由调用方分配。只有配方与种子做笛卡尔积，多卡不会改变单次训练的批量或梯度。
+冻结计划和每次调用分别落盘。重入时核对已完成的回执，只允许补发从未启动的任务。
+"""
+
+import argparse
+import math
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+from model.config import CONFIG_FILE, TRAIN_REPORT_FILE, WEIGHTS_FILE, load_recipe
+from panel_io.meta import PanelMeta
+from panel_io.views import verify_view
+from rsi.run import atomic, digest, exclusive, file_hash, freeze, read
+
+FILES = ("recipe.json", TRAIN_REPORT_FILE, CONFIG_FILE, WEIGHTS_FILE)
+
+
+def _usage(metas, tasks):
+    """独立核对每窗的任务可用期。迟到的辅助任务不能借用较晚锚点的权限。"""
+    rows = []
+    for meta in metas:
+        end = meta.tasks[tasks[0]].available_at
+        for name in tasks:
+            if name in meta.tasks and meta.tasks[name].available_at <= end:
+                rows.append(
+                    {
+                        "panel": meta.panel_id,
+                        "dataset": meta.dataset,
+                        "use": "finetune",
+                        "reads": "labels:" + name,
+                        "cutoff": meta.tasks[name].available_at,
+                        "split": "train",
+                    }
+                )
+        rows.append(
+            {
+                "panel": meta.panel_id,
+                "dataset": meta.dataset,
+                "use": "norm_stats",
+                "reads": "features",
+                "cutoff": meta.feature_end,
+            }
+        )
+    return rows
+
+
+def plan_for(args):
+    """只允许显式的、隔离的周训练视图。卡位可换，冻结的训练内容不可换。"""
+    for values in (args.seeds, args.slots):
+        if not values or min(values) < 0 or len(values) != len(set(values)):
+            raise ValueError("03 §3：种子与逻辑卡号须各自唯一、非负且非空")
+    if max(args.seeds) >= 2**64:
+        raise ValueError("03 §3：种子不能超出 64 位无符号整数范围")
+    if not 0 < args.timeout <= 7200 or not args.version.strip():
+        raise ValueError("03 §4.1：请登记代码版本和不超过两小时的单次训练时限")
+    if args.max_new is not None and args.max_new < 1:
+        raise ValueError("03 §4.2：本轮新增调用的上限必须为正数")
+    inputs = [p.resolve() for p in args.panel]
+    out = args.out.resolve()
+    if any(out.is_relative_to(p) or p.is_relative_to(out) for p in inputs):
+        raise ValueError("03 §1：输出目录与输入面板必须分开")
+    metas = [PanelMeta.load(p) for p in inputs]
+    ends = [m.feature_end for m in metas]
+    if (
+        not 1 <= len(metas) <= 6
+        or ends != sorted(set(ends))
+        or len({m.dataset for m in metas}) != 1
+        or len({m.panel_id for m in metas}) != len(metas)
+    ):
+        raise ValueError("01 §2、§3：需要同域、按时间递增且不重复的训练锚点")
+    views = {}
+    for path, m in zip(inputs, metas, strict=True):
+        if (
+            m.period_unit != "week"
+            or args.task not in m.tasks
+            or not verify_view(path, m.panel_id, "train")
+        ):
+            raise ValueError("01 §8：需要含指定任务和有效回执的周训练视图")
+        views[m.panel_id] = file_hash(path / "receipt.json")
+
+    if len(metas) > 1:
+        # 与单独启动 train 共用时间、列和拟合信息检查。此处不创建设备和读取器。
+        from train import _check_anchors
+
+        _check_anchors(metas, args.task, True)
+    recipes = {}
+    for spec in args.recipe:
+        name, sep, filename = spec.partition("=")
+        if (
+            not sep
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name)
+            or name.casefold() in {k.casefold() for k in recipes}
+        ):
+            raise ValueError("03 §1：配方须写成唯一的短名=文件路径")
+        path = Path(filename)
+        if path.resolve().is_relative_to(out):
+            raise ValueError("03 §1：输入配方不能放在输出目录中")
+        cfg = load_recipe(path, tasks=(args.task,))
+        if cfg.train.joint != (len(metas) > 1) or cfg.train.pretrain_epochs:
+            raise ValueError("03 §1：单窗或联合配方须匹配锚点数，且不能含预训练")
+        usage = _usage(metas, cfg.model.tasks)
+        if {"labels:" + t for t in cfg.model.tasks} - {row["reads"] for row in usage}:
+            raise ValueError("01 §9：有辅助任务在所有锚点都缺失或未到可用期")
+        config = cfg.to_json()
+        # 没有显式名字时，load_recipe 按文件名命名。子进程读的是冻结副本，原 JSON 与摘要均保留。
+        if "name" not in cfg.raw:
+            config["name"] = Path(FILES[0]).stem
+        recipes[name] = {"raw": cfg.raw, "config": config, "usage": usage}
+
+    # 按种子交错不同配方。快任务结束后能马上领取下一项，无需等同批最慢的卡。
+    jobs = [[arm, seed] for seed in args.seeds for arm in recipes]
+    return {
+        "version": args.version,
+        "runner": file_hash(Path(__file__)),
+        "task": args.task,
+        "views": views,
+        "panels": list(views),
+        "recipes": recipes,
+        "jobs": jobs,
+        "timeout": args.timeout,
+    }
+
+
+def check_result(folder, plan, arm, seed):
+    spec = plan["recipes"][arm]
+    cfg = spec["config"]
+    if any(
+        (folder / name).is_symlink() or not (folder / name).is_file() or not (folder / name).stat().st_size
+        for name in FILES
+    ):
+        raise ValueError("03 §1：训练产物缺失、为空或是符号链接")
+    report = read(folder / TRAIN_REPORT_FILE)
+    config = read(folder / CONFIG_FILE)
+    ledger = report["ledger"]
+    if (
+        report["device"] != "npu:0"
+        or report["devices"] != 1
+        or report["task"] != plan["task"]
+        or report["seed"] != seed
+        or report["panels"] != plan["panels"]
+        or config["panel"] != plan["panels"][-1]
+        or config["model"] != cfg["model"]
+        or config["task"] != plan["task"]
+        or config["meta_fingerprint"] != report["model"]["meta_fingerprint"]
+        or report["recipe"] != cfg
+        or report["recipe_sha256"] != cfg["sha256"]
+        or len(report["epochs"]) != cfg["train"]["epochs"]
+        or report["early_stopping"]["enabled"]
+        or "unsafe_read" in report
+        or ledger["unsafe_read"]
+        or "init" in report
+        or report.get("pretrain_panels")
+        or read(folder / "recipe.json") != spec["raw"]
+    ):
+        raise ValueError("03 §1、§3：训练设备、配方、种子、轮数或读取权限不符")
+    expected = spec["usage"]
+    # 最后一次读取是最晚锚点训练侧的留出用户。data_usage 去重，底层读账本保留它。
+    last = next(
+        row
+        for row in expected
+        if row["panel"] == plan["panels"][-1] and row["reads"] == "labels:" + plan["task"]
+    )
+    keys = ("panel", "use", "reads", "split")
+    if (
+        report["data_usage"] != expected
+        or ledger["registered_panels"] != sorted(plan["panels"])
+        or [[r.get(k) for k in keys] for r in ledger["reads"]]
+        != [[r.get(k) for k in keys] for r in [*expected, last]]
+    ):
+        raise ValueError("01 §8、§9：训练标签、截止期或实际读取与计划不符")
+    return {name: file_hash(folder / name) for name in FILES}
+
+
+def pending_jobs(out, plan, events):
+    """先复核全部旧记录，再创建新任务。异常、残留目录或重复记录不会被覆盖。"""
+    pending = deque()
+    if not isinstance(events, list) or plan["jobs"][: len(events)] != [
+        [event["arm"], event["seed"]] for event in events
+    ]:
+        raise ValueError("06 §3：运行记录含未知、重复或乱序的作业")
+    for i, (arm, seed) in enumerate(plan["jobs"]):
+        folder = out / arm / f"seed_{seed}"
+        if folder.parent.is_symlink() or folder.is_symlink():
+            raise ValueError("03 §1：输出位置不能指向符号链接")
+        if i < len(events):
+            event = events[i]
+            if (
+                event["state"] != "done"
+                or type(event["slot"]) is not int
+                or event["slot"] < 0
+                or not math.isfinite(event["started"])
+                or event["started"] <= 0
+                or event["id"] != digest([plan, arm, seed])
+                or not math.isfinite(event["seconds"])
+                or event["seconds"] <= 0
+                or event["card_hours"] != event["seconds"] / 3600
+                or event["files"] != check_result(folder, plan, arm, seed)
+            ):
+                raise RuntimeError("03 §4.2、06 §3：已有调用未完成或产物变化，请核对原记录")
+        elif folder.exists():
+            raise RuntimeError("06 §3：发现没有运行记录的作业目录")
+        else:
+            pending.append((arm, seed))
+    return pending
+
+
+def _check_inputs(args, plan):
+    # 训练端会核对文件和回执。还要防止排队期间整份视图被另一份合法视图替换。
+    for path, key in zip(args.panel, plan["panels"], strict=True):
+        if file_hash(path / "receipt.json") != plan["views"][key]:
+            raise ValueError("01 §8、06 §3：排队期间训练视图的回执发生变化")
+
+
+def launch(args, folder, slot, seed):
+    # 在新解释器加载 torch 前限定可见卡，不修改父进程或其他训练的环境。
+    cmd = [
+        "env",
+        f"ASCEND_RT_VISIBLE_DEVICES={slot}",
+        sys.executable,
+        "-u",
+        "-m",
+        "train",
+        "--require-npu",
+        "--task",
+        args.task,
+        "--seed",
+        str(seed),
+        "--recipe",
+        str(folder / "recipe.json"),
+        "--out",
+        str(folder),
+    ]
+    for panel in args.panel:
+        cmd.extend(["--panel", str(panel)])
+    with (folder / "train.log").open("x") as log:
+        subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=args.timeout)
+
+
+def run(args):
+    plan = plan_for(args)
+    if (args.out / ".lock").is_symlink():
+        raise ValueError("03 §1：锁不能是符号链接")
+    with exclusive(args.out):
+        if any(
+            (args.out / name).is_symlink()
+            for name in ("plan.json", "plan.tmp", "trials.json", "trials.tmp")
+        ):
+            raise ValueError("03 §1：计划与执行记录不能是符号链接")
+        freeze(args.out, plan)
+        log = args.out / "trials.json"
+        events = read(log) if log.exists() else []
+        pending = pending_jobs(args.out, plan, events)
+        if args.max_new is not None:
+            pending = deque(list(pending)[: args.max_new])
+        lock = threading.Lock()
+        stop = threading.Event()
+
+        @contextmanager
+        def guarded():
+            # 建目录和写回执也可能失败，需要在释放锁、允许其他卡领任务之前暂停发放。
+            with lock:
+                try:
+                    yield
+                except BaseException:
+                    stop.set()
+                    raise
+
+        def worker(slot):
+            while True:
+                with guarded():
+                    if stop.is_set() or not pending:
+                        return
+                    arm, seed = pending.popleft()
+                    folder = args.out / arm / f"seed_{seed}"
+                    folder.mkdir(parents=True, exist_ok=False)
+                    atomic(folder / "recipe.json", plan["recipes"][arm]["raw"])
+                    event = {
+                        "arm": arm,
+                        "seed": seed,
+                        "slot": slot,
+                        "state": "running",
+                        "id": digest([plan, arm, seed]),
+                        "started": time.time(),
+                    }
+                    events.append(event)
+                    atomic(log, events)
+                print("启动", arm, seed, "逻辑卡", slot, flush=True)
+                start = time.monotonic()
+                try:
+                    _check_inputs(args, plan)
+                    launch(args, folder, slot, seed)
+                    _check_inputs(args, plan)
+                    result = {"state": "done", "files": check_result(folder, plan, arm, seed)}
+                except BaseException as exc:
+                    # 06 §2：单个子进程异常只退出该卡。计划、输入或回执异常会阻止整个队列继续发放。
+                    if not isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+                        stop.set()
+                    result = {"state": "failed", "error": str(exc)}
+                    raise
+                finally:
+                    seconds = time.monotonic() - start
+                    with guarded():
+                        event.update(**result, seconds=seconds, card_hours=seconds / 3600)
+                        atomic(log, events)
+                    print(arm, seed, event["state"], round(seconds, 2), flush=True)
+
+        if pending:
+            slots = args.slots[: len(pending)]
+            with ThreadPoolExecutor(max_workers=len(slots)) as pool:
+                workers = [pool.submit(worker, slot) for slot in slots]
+                for future in workers:
+                    future.result()
+        return events
+
+
+def parser():
+    p = argparse.ArgumentParser(description="运行明确指定的单卡训练配方和种子，不自动选模")
+    p.add_argument("--panel", type=Path, action="append", required=True, help="按时间顺序重复指定训练视图")
+    p.add_argument("--task", required=True)
+    p.add_argument("--recipe", action="append", required=True, help="短名=配方文件，可重复")
+    p.add_argument("--seeds", nargs="+", type=int, required=True)
+    p.add_argument("--slots", nargs="+", type=int, required=True, help="已分配给本次训练的逻辑卡号")
+    p.add_argument("--max-new", type=int, help="本次最多新启动几项，省略时运行所有待发项")
+    p.add_argument("--version", required=True, help="代码和运行环境的固定版本标识")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--timeout", type=int, default=7200, help="单次周训练的秒数上限")
+    return p
+
+
+if __name__ == "__main__":
+    results = run(parser().parse_args())
+    print("已复核", len(results), "次训练，卡时", round(sum(e["card_hours"] for e in results), 5))
