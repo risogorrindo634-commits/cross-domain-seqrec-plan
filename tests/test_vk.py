@@ -270,3 +270,68 @@ def test_confirm_separates_new_users_from_training(vk_panel, tmp_path):
     weekly.loc[weekly.week != 25].to_parquet(partial)
     with pytest.raises(ValueError, match="不完整"):
         build(partial, tmp_path / "missing", "vk", clusters, holdout=True, confirm=True)
+
+
+@pytest.mark.parametrize(
+    "keys,seconds",
+    [
+        ([], []),
+        ([0], [None]),
+        ([-1], [30]),
+        ([0.5], [30]),
+        ([0], [0]),
+        ([1], [-1]),
+        ([2], [3.5]),
+        ([0], np.array([2**63], dtype="uint64")),
+    ],
+)
+def test_duration_domain(tmp_path, keys, seconds):
+    items = tmp_path / "items.parquet"
+    pq.write_table(pa.table(dict(item_id=keys, duration=seconds)), items)
+    with pytest.raises(ValueError, match="01 §6"):
+        durations(items)
+
+
+def test_no_duration_wrap_or_histogram_truncation(tmp_path):
+    from adapters.vk import fit_user, sample
+
+    uid = next(i for i in range(2000) if cohort(np.array([i]))[0] and fit_user(i))
+    lengths = [8, 25, 60, 256, 300, 301]
+    items = tmp_path / "items.parquet"
+    pq.write_table(pa.table(dict(item_id=np.arange(6), duration=np.array(lengths, "uint16"))), items)
+    lut = durations(items)
+    assert lut.tolist() == lengths
+    events = tmp_path / "events.parquet"
+    data = dict(
+        user_id=[uid] * 6,
+        item_id=np.arange(6),
+        timespent=np.array([4, 13, 29, 127, 150, 150], "uint8"),
+        **{k: [False] * 6 for k in FLAGS},
+    )
+    pq.write_table(pa.table(data), events)
+    hist = sample(events, 0, lut, tmp_path)
+    assert hist == dict.fromkeys(lengths, 1)
+    assert not sample(events, 12, lut, tmp_path)
+    c = centers(dict.fromkeys(range(12), hist))
+    assert c == pytest.approx([8, 25, 60, (256 + 300 + 301) / 3])
+    row = summarize(tmp_path / "part-00.parquet", 0, c).iloc[0]
+    assert row.qualified == 3 and row.duration == pytest.approx(np.mean(lengths))
+    for key in (-1, 6, 1.25):
+        data["item_id"] = [key] * 6
+        pq.write_table(pa.table(data), events)
+        with pytest.raises(ValueError, match="未匹配"):
+            sample(events, 1, lut, tmp_path)
+    data.update(item_id=[1] * 6, timespent=[-1] * 6)
+    pq.write_table(pa.table(data), events)
+    with pytest.raises(ValueError, match="观看秒数"):
+        sample(events, 1, lut, tmp_path)
+
+
+def test_cluster_histogram_with_gaps_and_legacy_counts():
+    dense = np.zeros(256, dtype=np.int64)
+    dense[[8, 25, 60, 150]] = 1
+    hist = dict.fromkeys(range(12), dense)
+    hist[0] = {8: 1, 25: 1, 60: 1, 300: 2}
+    assert centers(hist) == pytest.approx([8, 25, 60, (11 * 150 + 600) / 13])
+    with pytest.raises(ValueError, match="空簇"):
+        centers(dict.fromkeys(range(12), {}))

@@ -143,8 +143,10 @@ def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sess
             b = b.filter(pc.less(b.column("timestamp"), weeks * WEEK))
             if b.num_rows == 0:
                 continue
+            # 合并块后 Arrow 仍可能产生多个批次。保留整表交给按列的汇总逻辑。
+            b = pa.Table.from_batches([b])
             if tail is not None:
-                b = pa.Table.from_batches([tail, b]).combine_chunks().to_batches()[0]
+                b = pa.concat_tables([tail, b])
             ids = b.column("uid").to_numpy()
             cut = int(np.searchsorted(ids, ids[-1]))
             emit(b.slice(0, cut))
