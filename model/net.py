@@ -59,6 +59,8 @@ from model.norm import PerPositionNormalizer
 from model.ordinal import ordered
 from model.repertoire import Repertoire
 from model.direct import Direct
+from model.taste import Taste
+from panel_io import taste
 from panel_io.repertoire import INTERVAL_WIDTH
 from model.residual import HingeProjection, ResidualBlock
 from model.session import BehaviorEncoder
@@ -172,6 +174,9 @@ def shared_columns(cfg: ModelConfig, plan: ColumnPlan) -> ColumnPlan:
 
     共享层不能给消融组开旁路。保留完整列清单供归一化、布局校验和权重重载使用。
     """
+    if cfg.taste != "off" and (cfg.direct != "fine" or cfg.taste not in taste.MODES
+                               or cfg.input_layer != "projection"):
+        raise ModelError("01 §3：早期曲目只适用于带完整时距的投影网络")
     if cfg.direct != "off" and cfg.repertoire != "observed":
         raise ModelError("01 §3：时距模式必须和复听历史同时启用")
     modes = (cfg.repertoire, cfg.behavior, cfg.hierarchy, cfg.listen_mode)
@@ -194,6 +199,8 @@ def shared_columns(cfg: ModelConfig, plan: ColumnPlan) -> ColumnPlan:
             raise ModelError("01 §3：会话模式、曲库和分层布局不接受枚举列或投影捷径")
         if cfg.repertoire != "off":
             width = REPERTOIRE_WIDTH if cfg.direct == "off" else INTERVAL_WIDTH
+            if cfg.taste != "off":
+                width = taste.WIDTH
         elif cfg.behavior != "off":
             width = SESSION_WIDTH
         else:
@@ -325,6 +332,10 @@ class PanelNet(nn.Module):
         if cfg.direct not in ("off", "masked"):
             with torch.random.fork_rng(devices=[]):
                 self.direct = Direct(cfg.d_model, cfg.direct)
+        self.taste = None
+        if cfg.taste not in ("off", "masked"):
+            with torch.random.fork_rng(devices=[]):
+                self.taste = Taste(cfg.d_model, cfg.taste)
 
     # ------------------------------------------------------------------ 前向
 
@@ -403,7 +414,9 @@ class PanelNet(nn.Module):
             # 复听、基础列捷径和时距依次隔离。屏蔽时距不能通过完整数值矩阵绕回主干。
             r = r + self.repertoire(batch.numeric[:, :, :REPERTOIRE_WIDTH], batch.present)
         if self.direct is not None:
-            r = r + self.direct(batch.numeric, batch.present)
+            r = r + self.direct(batch.numeric[:, :, :INTERVAL_WIDTH], batch.present)
+        if self.taste is not None:
+            r = r + self.taste(batch.numeric, batch.present)
         state = self.residual(r + static)
         if self.moe is not None:
             state = self.moe(state, batch.numeric, batch.present)

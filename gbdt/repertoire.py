@@ -12,6 +12,7 @@ from gbdt.yambda import TASK, fit
 from ledger.usage import UsageLedger
 from model.repertoire_layout import check_repertoire, check_windows
 from panel_io.meta import meta_fingerprint
+from panel_io.taste import WIDTH as TASTE_WIDTH
 from panel_io.hashing import SALTS
 from panel_io.reader import UserFilter
 from panel_io.repertoire import INTERVAL_WIDTH, TASKS, TRAIN_ENDS, WIDTH
@@ -25,19 +26,20 @@ SPLIT = dict(purpose="val_split", fraction=0.25, salt=SALTS["val_split"])
 TREE_FILE = "trees.txt"
 # 每周一列出席标志，末尾附原基线的四项固定汇总，见 gbdt.yambda。
 def feature_width(width, augmented=False):
-    if width not in (WIDTH, INTERVAL_WIDTH) or type(augmented) is not bool:
+    if width not in (WIDTH, INTERVAL_WIDTH, TASTE_WIDTH) or type(augmented) is not bool:
         raise ValueError("01 §3：树只接收已登记的复听或播放时距布局")
     return 12 * (width + 1) + 4 + (N_STATS if augmented else 0)
 
 
 FEATURES = feature_width(WIDTH)
-LAYOUTS = tuple(feature_width(w, a) for w in (WIDTH, INTERVAL_WIDTH) for a in (False, True))
+LAYOUTS = tuple(feature_width(w, a) for w in (WIDTH, INTERVAL_WIDTH, TASTE_WIDTH) for a in (False, True))
 
 
 def check_layout(meta):
     # 宽度只选择候选布局，再逐列检查分组、变换、周期和数据来源。
-    mode = "fine" if len(meta.columns) == INTERVAL_WIDTH else "off"
-    check_repertoire(meta, "observed", mode)
+    mode = "fine" if len(meta.columns) in (INTERVAL_WIDTH, TASTE_WIDTH) else "off"
+    taste = "quality" if len(meta.columns) == TASTE_WIDTH else "off"
+    check_repertoire(meta, "observed", mode, taste)
 
 
 def flatten(batch, *, augmented=False):
@@ -82,7 +84,8 @@ def training_views(train, ledger):
         if (
             meta.anchor != anchor or tuple(meta.tasks) != TASKS
             or not verify_view(path, meta.panel_id, "train")
-            or (metas and (metas[0].dataset != meta.dataset or metas[0].columns != meta.columns))
+            or (metas and (metas[0].dataset != meta.dataset or metas[0].columns != meta.columns
+                               or metas[0].fitted != meta.fitted))
         ):
             raise ValueError("01 §3、§8、§9：早期训练视图的日期、角色、数据规模或列定义不符")
         with (path / "receipt.json").open("rb") as stream:
@@ -142,6 +145,7 @@ def run(train, out, seed, *, augmented=False):
         task=TASK, seed=seed, device="cpu", params=model.params, rounds=ROUNDS, version=lgb.__version__,
         train_rows=count, train_users=people, views=views, val_split=SPLIT, features=size, augmented=augmented,
         anchors=anchors, data_usage=ledger.to_json(), meta_fingerprint=meta_fingerprint(metas[0]),
+        adapter_fitted=[dict(name=a.name, max_period=a.max_period, sha256=a.sha256) for a in metas[0].fitted],
         seconds=time.monotonic() - started,
     )
 

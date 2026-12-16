@@ -186,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     metas = [meta for meta, _ in panels]
     _check_anchors(metas, args.task, recipe.train.joint)
     for meta in metas:
-        check_repertoire(meta, recipe.model.repertoire, recipe.model.direct)
+        check_repertoire(meta, recipe.model.repertoire, recipe.model.direct, recipe.model.taste)
     if recipe.model.ordinal != "off":
         check_windows(metas)
         if args.init is not None:

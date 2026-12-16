@@ -41,7 +41,7 @@ RESULT_FILE = "result_0.csv"
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
     "projection": (  # 按域
         "enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy.", "behavior.",
-        "repertoire.", "listen_values.", "direct.",
+        "repertoire.", "listen_values.", "direct.", "taste.",
     ),
     "body": ("body.", "readout.", "residual.", "moe."),  # 共享
     "head": ("head.", "aux_head.", "cuts.", "skip.", "activity.", "window."),  # 按任务
@@ -108,6 +108,7 @@ class ModelConfig:
     #: baseline 屏蔽复听列，observed 单独编码，off 保留原输入结构。
     repertoire: str = "off"
     direct: str = "off"
+    taste: str = "off"
     #: control 沿用四项监督，mass 加入有序阈值对应的互斥区间。
     ordinal: str = "off"
     #: 首项为唯一推理任务，后续项只在训练中提供辅助监督。
@@ -274,6 +275,11 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
     projection_skip = model.input_layer == "projection" and model.use_shortcut
     if type(model.use_shortcut) is not bool:
         raise ConfigError("03 §1：线性捷径开关须为布尔值")
+    if model.taste != "off":
+        from panel_io.taste import MODES
+
+        if model.taste not in MODES or model.direct != "fine" or model.input_layer != "projection":
+            raise ConfigError("01 §3、§9：早期曲目只接受完整时距和投影输入的复听模型")
     if model.direct != "off":
         from model.repertoire_layout import INTERVAL_MODES
 

@@ -30,12 +30,15 @@ FIELDS = (
 )
 
 
-def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=False, interval=False):
+def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=False, interval=False,
+              early_items=None):
     """输入只含完整用户。按周计数，曲目数按用户、周和物品联合去重。"""
 
     def col(name):
         return batch.column(name).to_numpy(zero_copy_only=False)
 
+    if early_items is not None and not interval:
+        raise ValueError("01 §3：早期曲目必须与播放时距和复听明细共同生成")
     if interval:
         if not repertoire or col("timestamp").dtype.kind not in "iu":
             raise ValueError("01 §3：播放时距需要复听周表和整数相对秒")
@@ -110,6 +113,11 @@ def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=
                 col("is_organic")[past], len(start),
             )
             extra.update(zip(profile.INTERVAL_FIELDS, gaps.T, strict=True))
+            if early_items is not None:
+                from panel_io import taste
+
+                pooled = early_items.pool(row[past], wk[past], col("item_id")[past], ratio[past], len(start))
+                extra.update(zip(taste.FIELDS, pooled.T, strict=True))
     if sessions:
         from adapters.session import summarize as summarize_sessions
         extra.update(summarize_sessions(u[listen], t[listen], row[listen], col("item_id")[listen],
@@ -129,7 +137,7 @@ def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=
 
 
 def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sessions=False,
-              repertoire=False, interval=False):
+              repertoire=False, interval=False, early_items=None):
     """保留每批末用户，防止跨批次拆开同一用户。先按时间过滤再计算特征。"""
     out.parent.mkdir(parents=True, exist_ok=True)
     temp = out.with_suffix(".partial")
@@ -138,13 +146,24 @@ def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sess
     previous = -1
     weeks = profile.WEEKS if repertoire else WEEKS
     covered = np.zeros(weeks, dtype=np.int64)
+    frozen = None
+    if early_items is not None:
+        from adapters.taste import FrozenItems, METADATA
+
+        if not interval or not repertoire or listens or sessions:
+            raise ValueError("01 §3：早期曲目只能追加在带时距的复听周表中")
+        frozen = FrozenItems.load(early_items)
+        totals = np.zeros(weeks, dtype=np.int64)
 
     def emit(b):
         nonlocal previous, writer
         if b.num_rows == 0:
             return
         table = summarize(b, detail=detail, listens=listens, sessions=sessions,
-                          repertoire=repertoire, interval=interval)
+                          repertoire=repertoire, interval=interval, early_items=frozen)
+        if frozen is not None:
+            table = table.replace_schema_metadata({METADATA: frozen.metadata})
+            np.add.at(totals, table["week"].to_numpy(), table["listens"].to_numpy().astype(np.int64))
         if table["uid"][0].as_py() <= previous:
             raise ValueError("01 §3：跨批用户乱序")
         previous = table["uid"][-1].as_py()
@@ -176,6 +195,8 @@ def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sess
             writer.close()
     if (covered == 0).any():
         raise ValueError("01 §3：存在整周没有事件，无法确认标签窗")
+    if frozen is not None and (not frozen.seen.all() or totals[:len(frozen.weeks)].tolist() != frozen.weeks):
+        raise ValueError("01 §9：事件源的首窗曲目或逐周收听量与冻结词表不符")
     temp.replace(out)
     print(out, covered.tolist(), flush=True)
 
@@ -189,6 +210,7 @@ if __name__ == "__main__":
     p.add_argument("--sessions", action="store_true", help="保留兴趣、质量和真实会话事件")
     p.add_argument("--repertoire", action="store_true", help="按过去 28 天复听日数分组，只准备早期四窗")
     p.add_argument("--interval", action="store_true", help="与 --repertoire 同用，分解周内相邻收听时距")
+    p.add_argument("--early-items", type=Path, help="带时距的 5b 复听周表使用首窗末冻结的曲目目录")
     a = p.parse_args()
     aggregate(a.events, a.weekly, detail=a.detail, listens=a.listens, sessions=a.sessions,
-              repertoire=a.repertoire, interval=a.interval)
+              repertoire=a.repertoire, interval=a.interval, early_items=a.early_items)

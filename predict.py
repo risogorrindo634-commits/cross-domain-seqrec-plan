@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     check_session(meta, args.task, cfg.behavior)
     check_listens(meta, args.task, cfg.listen_mode)
     check_activity(meta, args.task, cfg.activity, cfg.daily_encoder)
-    check_repertoire(meta, cfg.repertoire, cfg.direct)
+    check_repertoire(meta, cfg.repertoire, cfg.direct, cfg.taste)
     if cfg.repertoire != "off":
         from panel_io.repertoire import LAST_FEATURE
 
