@@ -13,6 +13,7 @@ import torch
 from torch import nn
 from safetensors.numpy import save_file
 
+from adapters.layout import LAYOUTS
 from adapters.yambda import WEEK
 from panel_io.item_context import DIM
 
@@ -96,7 +97,10 @@ def encode(counts):
     return np.concatenate(vectors), losses
 
 
-def fit(path, out, end):
+def fit(path, out, end, *, scale="500m"):
+    if scale not in ("500m", "5b"):
+        raise ValueError("01 §3：曲目自监督仅登记 500m 和 5b 两档事件")
+    dataset = LAYOUTS[scale].dataset
     if end not in (11, 19):
         raise ValueError("01 §9：曲目自监督只允许 A01 或 A02 特征截止期")
     out.mkdir(parents=True, exist_ok=False)
@@ -108,10 +112,13 @@ def fit(path, out, end):
     vocab = pd.Index(sorted(seen), dtype="int64")
     del seen
     print("曲目数", len(vocab), flush=True)
-    counts = np.zeros((len(vocab), 2, BINS + 1), dtype=np.int32)
+    # 5B 的事件总数超过有符号 32 位范围，不依赖单个邻曲桶一定足够稀疏。
+    counts = np.zeros((len(vocab), 2, BINS + 1), dtype=np.int64 if scale == "5b" else np.int32)
     weeks = np.zeros(end + 1, dtype=np.int64)
     for x in histories(path, end):
         ids = vocab.get_indexer(x[:, 2])
+        if (ids < 0).any():
+            raise ValueError("01 §9：自监督二次扫描发现词表外曲目")
         weeks += np.bincount(x[:, 1] // WEEK, minlength=end + 1)
         for side, targets in enumerate(contexts(x)):
             np.add.at(counts[:, side], (ids, targets), 1)
@@ -120,13 +127,17 @@ def fit(path, out, end):
     vectors, loss = encode(counts)
     file = out / "items.safetensors"
     save_file(
-        {"keys": vocab.to_numpy(), "vectors": vectors, "end": np.array([end])},
+        # 将数据档位放进摘要覆盖的文件。仅修改报告不能跨档复用词表。
+        {"keys": vocab.to_numpy(), "vectors": vectors, "end": np.array([end]),
+         "dataset": np.frombuffer(dataset.encode("ascii"), dtype=np.uint8).copy()},
         str(file),
     )
+    with file.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
     report = dict(
-        name="item_context",
+        name="item_context", dataset=dataset,
         max_period=end,
-        sha256=hashlib.sha256(file.read_bytes()).hexdigest(),
+        sha256=checksum,
         events=int(weeks.sum()),
         weeks=weeks.tolist(),
         items=len(vocab),
@@ -142,5 +153,6 @@ if __name__ == "__main__":
     p.add_argument("events", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--end", type=int, choices=(11, 19), required=True)
+    p.add_argument("--scale", choices=("500m", "5b"), default="500m")
     args = p.parse_args()
-    fit(args.events, args.out, args.end)
+    fit(args.events, args.out, args.end, scale=args.scale)

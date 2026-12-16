@@ -50,6 +50,7 @@ def read_matrix(path, anchor, *, scale=None, scratch=None):
         frame = src.eval_users(TASK)
     users = pd.Index(frame.user_id)
     width = len(meta.columns) + 1
+    enums = [c for c in meta.columns if c.kind == "enum"]
     if scratch is None:
         x = np.empty((len(users), 12, width), np.float32)
     else:
@@ -64,8 +65,17 @@ def read_matrix(path, anchor, *, scale=None, scratch=None):
             data.period.to_numpy(), np.tile(np.arange(12), len(block_users))
         ):
             raise ValueError("01 §6：基线需要每名用户按时间连续排列的 12 期特征")
+        # 枚举按类别进入树。先校验原值，避免非整数在浮点转换后恰好变为合法编号。
+        if enums:
+            items = data[[c.name for c in enums]].to_numpy()
+            if (items.dtype.kind not in "iu" or (items < 0).any()
+                    or (items > [c.n_values for c in enums]).any()
+                    or (items > 2**24).any()):
+                raise ValueError("01 §6：树基线枚举列不是合法可精确表示的编号")
         rows = users.get_indexer(block_users)
         take = rows >= 0
+        if len(np.unique(rows[take])) != int(take.sum()) or found[rows[take]].any():
+            raise ValueError("01 §6：树基线用户重复，不能覆盖较早的特征")
         x[rows[take]] = (
             data[["present"] + [col.name for col in meta.columns]]
             .to_numpy(np.float32)

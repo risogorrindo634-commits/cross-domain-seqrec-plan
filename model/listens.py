@@ -5,29 +5,16 @@ from torch import nn
 
 from model.embed import EnumEmbedding
 from model.errors import ModelError
-from panel_io.listens import BASE, CARDINALITIES, CHANNELS, MODULI, NUMERIC, SLOTS
+from panel_io.listens import BASE, CHANNELS, MODULI, SLOTS, check_event_layout
 
 
 def check_listens(meta, task, mode):
-    """校验训练和预测的布局，禁止误把普通枚举列解释成共享曲目编号。"""
-    if mode == "off":
-        return
-    cols = meta.columns
-    if (
-        meta.dataset != "yambda_500m"
-        or task != "drop_50"
-        or meta.period_unit != "week"
-        or meta.n_periods != 12
-        or len(cols) != NUMERIC + len(CARDINALITIES)
-        or any(c.name != f"c_{i:03}" for i, c in enumerate(cols))
-        or any(
-            (c.kind, c.group, c.transform) != ("numeric", "收听事件", "log1p")
-            for c in cols[BASE:NUMERIC]
-        )
-        or any((c.kind, c.group) != ("enum", "曲目") for c in cols[NUMERIC:])
-        or tuple(c.n_values for c in cols[NUMERIC:]) != CARDINALITIES
-    ):
-        raise ModelError("01 §3、§6：收听事件或曲目枚举布局不匹配")
+    """树和网络按同一套列约定验证。树进程不需导入模型后端。"""
+    if mode != "off":
+        try:
+            check_event_layout(meta, task)
+        except ValueError as exc:
+            raise ModelError(str(exc)) from exc
 
 
 class ListenEncoder(nn.Module):

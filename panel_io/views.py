@@ -60,6 +60,14 @@ def export_view(panel: Path, dest: Path, *, training: bool) -> None:
     (dest / "receipt.json").write_text(json.dumps(receipt, sort_keys=True))
 
 
+def view_digest(path: Path) -> str:
+    """对已核验的只读视图回执取摘要，包含文件名、内容摘要、面板和角色。"""
+    # 名单和日期相同也可能用不同特征。回执已由 verify_view 与每个文件逐项对过。
+    receipt = json.loads((path / "receipt.json").read_text())
+    canonical = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def verify_view(path: Path, panel_id: str, role: str) -> bool:
     """校验来自只读准备目录的视图，防止旧回执对应到被改过的分片。"""
     file = path / "receipt.json"
@@ -67,12 +75,13 @@ def verify_view(path: Path, panel_id: str, role: str) -> bool:
         if panel_id.startswith(("yambda_", "vk_")):
             raise ValueError("01 §8：桥面板须使用准备端生成的隔离视图")
         return False
+    # 先拒绝带标签的推理输入，不能为了计算回执摘要而打开标签文件。
+    if role == "inference" and (path / "labels.parquet").exists():
+        raise ValueError("01 §8：预测视图不得带标签，拒绝核验回执")
     if json.loads(file.read_text()) != {"validated": panel_id, "role": role, "files": manifest(path)}:
         raise ValueError("01 §10：视图角色或文件与数据准备回执不一致")
     if role == "train":
         split = pd.read_parquet(path / "labels.parquet", columns=["split"])["split"]
         if set(split) != {"train"}:
             raise ValueError("01 §8：训练视图包含非训练标签")
-    elif (path / "labels.parquet").exists():
-        raise ValueError("01 §8：预测视图不得带标签")
     return True

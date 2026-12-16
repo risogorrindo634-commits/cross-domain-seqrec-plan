@@ -268,7 +268,11 @@ def test_factorial_recipes():
 
 def test_comparison_guard_rejects_misalignment_and_crossing():
     from copy import deepcopy
-    from rsi.joint import guard
+    from functools import partial
+    from panel_io.meta import meta_fingerprint
+    from rsi.joint import guard as audit
+
+    guard = partial(audit, inference_view="a" * 64)
 
     meta = replace(_panel(16).meta(), dataset="yambda_500m", anchor="A03")
     recipe = load_recipe(Path(__file__).resolve().parents[1] / "recipes" / "joint_L.json",
@@ -290,7 +294,24 @@ def test_comparison_guard_rejects_misalignment_and_crossing():
                ledger=dict(registered_panels=[panel], unsafe_read=[]), epochs=[{}] * 10,
                metrics=dict(n_train=38, n_val=3), recipe_sha256=recipe.sha256,
                recipe=recipe.to_json(), early_stopping=dict(enabled=False))
+    pred["view_sha256"] = tree["view_sha256"] = "a" * 64
+    anchor["view_sha256"] = net["anchors"][0]["view_sha256"] = "b" * 64
+    tree["meta_fingerprint"] = meta_fingerprint(meta)
+    net["model"] = dict(meta_fingerprint=meta_fingerprint(meta))
     guard(net, tree, pred, meta, recipe, 17)
+    for change in (None, "c" * 64):
+        with pytest.raises(ValueError, match="推理视图"):
+            guard(net, dict(tree, view_sha256=change), pred, meta, recipe, 17)
+        with pytest.raises(ValueError, match="推理视图"):
+            guard(net, tree, dict(pred, view_sha256=change), meta, recipe, 17)
+        with pytest.raises(ValueError, match="特征定义"):
+            guard(net, dict(tree, meta_fingerprint=change), pred, meta, recipe, 17)
+        with pytest.raises(ValueError, match="特征定义"):
+            guard(dict(net, model=dict(meta_fingerprint=change)), tree, pred, meta, recipe, 17)
+        bad = deepcopy(tree)
+        bad["anchors"][0]["view_sha256"] = change
+        with pytest.raises(ValueError, match="训练视图"):
+            guard(net, bad, pred, meta, recipe, 17)
     bad = deepcopy(tree)
     bad["anchors"][0]["sha256"] = "e" * 64
     with pytest.raises(ValueError, match="同窗"):

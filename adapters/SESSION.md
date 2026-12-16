@@ -9,6 +9,8 @@ python -m adapters.panels "$WEEKLY" "$T" 500m --detail behavior
 python -m gbdt.session_audit --train "$T/train" --out "$AUDIT"
 ```
 
+以上为 500M 的原实验。使用 5B 时按[五窗事件输入与同输入树](../YAMBDA.md#五窗事件输入与同输入树)导出 `--detail behavior --joint`，使用相同视图运行 `gbdt.joint`。500M 也可走这条多窗路径。这里的单窗诊断与多窗定标分开报告。
+
 ## 对照组
 
 | 组 | 面板 | 配方 | 新增输入 |
