@@ -174,14 +174,14 @@ def test_primary_counts_match_without_rereading_shards(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("dataset", ["yambda_500m", "vk_ur01_eighth"])
 def test_numeric_bridge_preserves_old_training_order(tmp_path, monkeypatch, dataset):
-    from panel_io.bridge import numeric_parts, training_order
+    from panel_io.bridge import training_order, uses_feature_parts
     from panel_io.reader import UserFilter
 
     path = tmp_path / "p"
     panel = _split(path)
     panel.meta_json["dataset"] = dataset
     meta = panel.meta()
-    assert numeric_parts(meta) and training_order(meta, "default") == "global"
+    assert uses_feature_parts(meta) and training_order(meta, "default") == "global"
     assert training_order(meta, "shard") == "shard"
     filt = UserFilter(0.25, purpose="val_split", complement=True)
     options = dict(auxiliary=("aux",), user_filter=filt, seed=71, batch_size=13, shuffle=True)
@@ -209,10 +209,10 @@ def test_numeric_bridge_preserves_old_training_order(tmp_path, monkeypatch, data
 
 
 def test_mixed_and_large_bridge_policy(tmp_path):
-    from panel_io.bridge import numeric_parts, training_order
+    from panel_io.bridge import training_order, uses_feature_parts
 
     mixed = make_panel(SynthConfig(dataset="yambda_500m", n_enum=1)).meta()
-    assert not numeric_parts(mixed)
-    assert training_order(mixed, "default") == "default"
+    assert uses_feature_parts(mixed)
+    assert training_order(mixed, "default") == "global"
     large = _split(tmp_path / "p").meta()
-    assert numeric_parts(large) and training_order(large, "default") == "default"
+    assert uses_feature_parts(large) and training_order(large, "default") == "default"

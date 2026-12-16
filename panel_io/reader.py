@@ -25,7 +25,7 @@ from typing import Iterator, NamedTuple, Sequence
 import numpy as np
 import pandas as pd
 
-from panel_io.bridge import VK_SAMPLE, YAMBDA_LARGE, YAMBDA_MEDIUM, numeric_parts
+from panel_io.bridge import uses_feature_parts
 from panel_io.hashing import Purpose, keep_fraction
 from panel_io.meta import PanelMeta
 from panel_io.tables import PanelSource, ParquetSource
@@ -143,9 +143,9 @@ class PanelReader:
             raise ValueError("03 §3：未知的分片训练读序")
         if stream_order != "default" and (
             not isinstance(source, ParquetSource) or not shuffle or split != "train" or task is None
-            or meta.dataset not in (YAMBDA_LARGE, YAMBDA_MEDIUM, VK_SAMPLE)
+            or not uses_feature_parts(meta)
         ):
-            raise ValueError("01 §8、03 §3：自定义读序只支持洗牌的数值分片训练标签视图")
+            raise ValueError("01 §8、03 §3：自定义读序只支持洗牌的整人分片训练标签视图")
         self.stream_order = stream_order
         self._staged = None
         self.shuffle = shuffle
@@ -158,11 +158,9 @@ class PanelReader:
         self._static_num = tuple(s for s in meta.static if s.kind == "numeric")
         self._static_enum = tuple(s for s in meta.static if s.kind == "enum")
 
-        # 数值桥视图由适配器保证按整人分片，特征只在迭代到该片时解码。
+        # 桥视图由适配器保证按整人分片，特征只在迭代到该片时解码。
         self._index = None
-        if isinstance(source, ParquetSource) and (numeric_parts(meta) or stream_order != "default"):
-            if self._enum or self._hist or meta.static:
-                raise ValueError("01 §6：流式会话面板只登记数值列")
+        if isinstance(source, ParquetSource) and uses_feature_parts(meta):
             self._index = source.user_index(meta.n_periods)
         self._users = self._select_users()
         self._order = self._order_users()
@@ -170,6 +168,7 @@ class PanelReader:
             self._tables = self._build_tables()
         else:
             self._ordered_labels = self._aligned_labels(self._order)
+            self._init_parts()
 
     # ------------------------------------------------------------- 选用户
 
@@ -260,7 +259,7 @@ class PanelReader:
     def _build_tables(self) -> dict[str, np.ndarray]:
         """把长表按 (user, period) 摊成稠密数组，一次做完，之后只切片。
 
-        合成、混合列和其他非分片布局保留原来的稠密读取。
+        合成和其他非分片布局保留原来的稠密读取。
         """
         features = self.source.features()
         features = features[features["user_id"].astype(str).isin(set(self._order))]
@@ -359,13 +358,72 @@ class PanelReader:
         full, rest = divmod(self.n_users, self.batch_size)
         return full + (1 if rest else 0)
 
+    def _init_parts(self) -> None:
+        """01 §6、§7：静态表只排一次索引。逐期特征留在分片里。"""
+        self._static_rows = None
+        if self.meta.static:
+            static = self.source.static()
+            if static is None or "user_id" not in static or static["user_id"].isna().any():
+                raise ValueError("01 §7：缺少静态表或静态用户标识")
+            ids = pd.Index(static["user_id"].astype(str))
+            if not ids.is_unique:
+                raise ValueError("01 §7：静态特征有重复用户")
+            self._static_rows = ids.get_indexer(self._order)
+            if (self._static_rows < 0).any():
+                raise ValueError("01 §7：静态特征未覆盖全部所选用户")
+
+        periods = self.meta.n_periods
+        self._names = ["present", *(c.name for c in (*self._numeric, *self._enum, *self._hist))]
+        # 纯数值布局保留原浮点矩阵。混合布局按人打包，避免把大枚举先转为单精度。
+        # 以整人对齐，奇数周期也能向 torch 交付以整数个元素为步幅的枚举视图。
+        self._mixed = bool(self._enum or self._hist)
+        if self._mixed:
+            self._row_shape = ()
+            self._row_dtype = np.dtype([
+                ("enum", np.int64, (periods, len(self._enum))),
+                ("numeric", np.float32, (periods, len(self._numeric))),
+                ("hist", np.float32, (periods, len(self._hist))),
+                ("present", np.float32, (periods, 1)),
+            ], align=True)
+        else:
+            self._row_shape = (periods, len(self._names))
+            self._row_dtype = np.dtype(np.float32)
+
+    def _read_part(self, path: Path) -> np.ndarray:
+        """01 §6：历史未知保留空值到出批，不能根据 present 擅自填负例。"""
+        frame = pd.read_parquet(path, columns=self._names)
+        if not self._mixed:
+            return frame.to_numpy(dtype=np.float32).reshape(-1, *self._row_shape)
+        periods = self.meta.n_periods
+        rows = np.zeros(len(frame) // periods, dtype=self._row_dtype)
+        rows["present"][:, :, 0] = frame["present"].to_numpy(np.float32).reshape(-1, periods)
+        for field, columns in (("numeric", self._numeric), ("hist", self._hist)):
+            if columns:
+                values = frame[[c.name for c in columns]].to_numpy(dtype=np.float32, na_value=np.nan)
+                rows[field] = values.reshape(-1, periods, len(columns))
+        for j, col in enumerate(self._enum):
+            rows["enum"][:, :, j] = frame[col.name].to_numpy(dtype=np.int64).reshape(-1, periods)
+        return rows
+
+    def _static_batch(self, start: int, n: int, size: int) -> tuple[np.ndarray, np.ndarray]:
+        numeric = np.zeros((size, len(self._static_num)), dtype=np.float32)
+        enum = np.zeros((size, len(self._static_enum)), dtype=np.int64)
+        if self._static_rows is not None:
+            table = self.source.static()
+            assert table is not None
+            data = table.iloc[self._static_rows[start:start + n]]
+            if self._static_num:
+                numeric[:n] = data[[s.name for s in self._static_num]].to_numpy(dtype=np.float32)
+            for j, col in enumerate(self._static_enum):
+                enum[:n, j] = data[col.name].to_numpy(dtype=np.int64)
+        return numeric, enum
+
     @contextmanager
     def stage_features(self, directory: Path) -> Iterator[None]:
         """03 §4.1：只留一片特征，按种子指定的行序散写，随后逐批顺读。"""
         if self.stream_order == "default" or self._index is None or self._staged is not None:
             raise ValueError("03 §1：只有尚未暂存的显式分片训练读序能申请临时文件")
-        names = ["present", *(s.name for s in self._numeric)]
-        row_bytes = self.meta.n_periods * len(names) * np.dtype(np.float32).itemsize
+        row_bytes = np.empty((1, *self._row_shape), dtype=self._row_dtype).nbytes
         destinations = {u: i * row_bytes for i, u in enumerate(self._order)}
         # 不通过外部路径接受缓存。文件不含标签或用户 ID，异常退出也由上下文关闭。
         with tempfile.TemporaryFile(dir=directory, buffering=0) as output:
@@ -373,13 +431,14 @@ class PanelReader:
                 rows = [(j, destinations.pop(u)) for j, u in enumerate(users) if u in destinations]
                 if not rows:
                     continue
-                values = pd.read_parquet(path, columns=names).to_numpy(dtype=np.float32)
-                block = np.ascontiguousarray(values).reshape(len(users), self.meta.n_periods, len(names))
+                block = np.ascontiguousarray(self._read_part(path))
+                if len(block) != len(users):
+                    raise ValueError("01 §6：用户索引与暂存特征人数不一致")
                 for index, position in rows:
                     output.seek(position)
-                    if output.write(block[index]) != row_bytes:
+                    if output.write(block[index:index + 1]) != row_bytes:
                         raise OSError("03 §4.1：训练特征临时文件没有写入完整用户")
-                del values, block
+                del block
             if destinations or output.seek(0, 2) != row_bytes * self.n_users:
                 raise ValueError("01 §6：暂存特征人数与洗牌后的清单不一致")
             self._staged = output
@@ -391,10 +450,9 @@ class PanelReader:
     def _staged_batches(self) -> Iterator[PanelBatch]:
         if self._staged is None:
             raise ValueError("03 §1：自定义读序必须在本次暂存的作用域内迭代")
-        width = 1 + len(self._numeric)
         for start in range(0, self.n_users, self.batch_size):
             n = min(self.n_users - start, self.batch_size)
-            rows = np.empty((n, self.meta.n_periods, width), dtype=np.float32)
+            rows = np.empty((n, *self._row_shape), dtype=self._row_dtype)
             self._staged.seek(start * rows[0].nbytes)
             if self._staged.readinto(rows) != rows.nbytes:
                 raise OSError("03 §4.1：训练特征临时文件在批次中途截断")
@@ -402,13 +460,11 @@ class PanelReader:
 
     def _stream_batches(self) -> Iterator[PanelBatch]:
         """03 §4.1：只保留当前分片和不足一批的尾部。整窗只补齐一次。"""
-        periods, size = self.meta.n_periods, self.batch_size
-        names = ["present", *(spec.name for spec in self._numeric)]
+        size = self.batch_size
         pending = None
         start = 0
         for path, rows in self._blocks:
-            frame = pd.read_parquet(path, columns=names)
-            values = frame.to_numpy(dtype=np.float32).reshape(-1, periods, len(names))[rows]
+            values = self._read_part(path)[rows]
             if pending is not None:
                 values = np.concatenate((pending, values))
             boundary = len(values) // size * size
@@ -416,28 +472,39 @@ class PanelReader:
                 yield self._stream_batch(values[offset:offset + size], start)
                 start += size
             pending = values[boundary:].copy() if boundary != len(values) else None
+            del values
         if pending is not None:
             yield self._stream_batch(pending, start)
 
     def _stream_batch(self, values: np.ndarray, start: int) -> PanelBatch:
-        n, periods, width = values.shape
+        n, periods = len(values), self.meta.n_periods
         size = self.batch_size if self.pad_last else n
         if n < size:
-            padded = np.zeros((size, periods, width), dtype=np.float32)
+            padded = np.zeros((size, *self._row_shape), dtype=self._row_dtype)
             padded[:n] = values
+            if self._mixed:
+                padded["hist"][n:] = np.nan
             values = padded
+        if self._mixed:
+            numeric, present, enum = values["numeric"], values["present"], values["enum"]
+            raw = values["hist"]
+            hist_known = (~np.isnan(raw)).astype(np.float32)
+            hist_value = np.nan_to_num(raw, nan=0.0)
+        else:
+            numeric, present = values[:, :, 1:], values[:, :, :1]
+            enum = np.empty((size, periods, 0), dtype=np.int64)
+            hist_value = np.empty((size, periods, 0), dtype=np.float32)
+            hist_known = np.empty_like(hist_value)
+        static_num, static_enum = self._static_batch(start, n, size)
         label = None
         if self._ordered_labels is not None:
             label = np.zeros((size, *self._ordered_labels.shape[1:]), dtype=np.float32)
             label[:n] = self._ordered_labels[start:start + n]
         return PanelBatch(
             user_id=np.array(self._order[start:start + n] + [""] * (size - n), dtype=object),
-            numeric=values[:, :, 1:], present=values[:, :, :1],
-            enum=np.empty((size, periods, 0), dtype=np.int64),
-            hist_value=np.empty((size, periods, 0), dtype=np.float32),
-            hist_known=np.empty((size, periods, 0), dtype=np.float32),
-            static_num=np.empty((size, 0), dtype=np.float32),
-            static_enum=np.empty((size, 0), dtype=np.int64),
+            numeric=numeric, present=present, enum=enum,
+            hist_value=hist_value, hist_known=hist_known,
+            static_num=static_num, static_enum=static_enum,
             label=label, pad_mask=(np.arange(size) < n).astype(np.float32),
         )
 

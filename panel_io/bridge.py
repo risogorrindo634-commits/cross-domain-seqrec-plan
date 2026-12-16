@@ -1,4 +1,4 @@
-"""桥数据集的数值分片布局。特征读序和校验必须走同一份判定。"""
+"""桥数据集的整人分片布局。特征读序和校验必须走同一份判定。"""
 
 from panel_io.meta import PanelMeta
 
@@ -17,19 +17,13 @@ def requires_vk_canary(meta: PanelMeta) -> bool:
     )
 
 
-def numeric_parts(meta: PanelMeta) -> bool:
-    """03 §4.1：原 5B 始终分片，其他桥面板只有纯周期数值布局才复用这条路径。"""
-    if meta.dataset == YAMBDA_LARGE:
-        return True
-    return (
-        meta.dataset in (YAMBDA_MEDIUM, VK_SAMPLE)
-        and not meta.static
-        and all(col.kind == "numeric" for col in meta.columns)
-    )
+def uses_feature_parts(meta: PanelMeta) -> bool:
+    """01 §6、03 §4.1：只给明确登记的整人分片布局启用流式读取。"""
+    return meta.dataset in (YAMBDA_LARGE, YAMBDA_MEDIUM, VK_SAMPLE)
 
 
 def training_order(meta: PanelMeta, requested: str) -> str:
     """03 §3：中等面板先前按整窗置乱，不能因为文件分片数不同改变训练样本顺序。"""
-    if requested == "default" and numeric_parts(meta) and meta.dataset != YAMBDA_LARGE:
+    if requested == "default" and uses_feature_parts(meta) and meta.dataset != YAMBDA_LARGE:
         return "global"
     return requested
