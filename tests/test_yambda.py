@@ -461,3 +461,33 @@ def test_all_chunks_reach_summary(tmp_path, monkeypatch):
     aggregate(src, out, batch_size=5)
     assert max(chunks) > 2
     assert pq.read_table(out).equals(summarize(table))
+
+
+def test_long_user_is_concatenated_once(tmp_path, monkeypatch):
+    """01 §3：一个人跨数百批时仅在用户结束时拼表，空批不能切断历史。"""
+    rows = [events(1, i) for i in range(512)]
+    rows += [events(1, i * WEEK) for i in range(1, WEEKS + 1)]
+    rows += [events(2, 0), events(3, 1)]
+    table = pa.Table.from_pylist(rows)
+    src, out = tmp_path / "input.parquet", tmp_path / "weekly.parquet"
+    pq.write_table(table, src)
+    concat = pa.concat_tables
+    sizes = []
+
+    def capture(parts):
+        sizes.append(sum(p.num_rows for p in parts))
+        return concat(parts)
+
+    monkeypatch.setattr(pa, "concat_tables", capture)
+    aggregate(src, out, batch_size=1)
+    assert sizes == [512 + WEEKS - 1, 1, 1]
+    assert pq.read_table(out).equals(summarize(table.filter(
+        pa.compute.less(table["timestamp"], WEEKS * WEEK)
+    )))
+
+
+def test_regressing_user_across_batches(tmp_path):
+    src = tmp_path / "input.parquet"
+    pq.write_table(pa.Table.from_pylist([events(2, 0), events(1, 1)]), src)
+    with pytest.raises(ValueError, match="跨批用户乱序"):
+        aggregate(src, tmp_path / "weekly.parquet", batch_size=1)

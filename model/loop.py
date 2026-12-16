@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import math
 import time
 from dataclasses import dataclass, field
@@ -39,6 +41,23 @@ class TrainError(RuntimeError):
     """训练跑不下去。"""
 
 
+def _npu_available() -> bool:
+    """03 §2：优先使用自动注册的后端，仅在未注册时尝试显式加载。"""
+    npu = getattr(torch, "npu", None)
+    if npu is None:
+        if importlib.util.find_spec("torch_npu") is None:
+            return False
+        # 已安装但依赖库缺失时，静默回退会掩盖环境损坏。
+        try:
+            importlib.import_module("torch_npu")
+        except (ImportError, OSError, RuntimeError) as exc:
+            raise TrainError(f"03 §2：torch_npu 加载失败，请核对版本与 CANN 依赖：{exc}") from exc
+        npu = getattr(torch, "npu", None)
+    if not callable(getattr(npu, "is_available", None)):
+        raise TrainError("03 §2：昇腾后端未正确注册 torch.npu.is_available")
+    return npu.is_available()
+
+
 def resolve_device(devices: int) -> torch.device:
     """M3 只支持单进程。多卡（`torch.distributed`、HCCL 后端）是 M4 的事。"""
     if devices != 1:
@@ -48,8 +67,7 @@ def resolve_device(devices: int) -> torch.device:
             " 才可能达到 03 §3 的 1e-4，而这件事在没有卡的机器上写出来只能是猜测。"
             " 多卡随主矩阵（M8）在昇腾机器上做"
         )
-    npu = getattr(torch, "npu", None)
-    if npu is not None and callable(getattr(npu, "is_available", None)) and npu.is_available():
+    if _npu_available():
         return torch.device("npu:0")
     if torch.cuda.is_available():
         # 03 §2：不用 CUDA 专属算子。能跑是因为写的都是通用算子，但内网是 NPU，

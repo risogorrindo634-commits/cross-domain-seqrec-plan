@@ -6,7 +6,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from adapters.ordinal import thresholds
 from adapters.panels import auxiliary_targets, target

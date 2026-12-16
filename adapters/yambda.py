@@ -133,7 +133,8 @@ def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sess
     """保留每批末用户，防止跨批次拆开同一用户。先按时间过滤再计算特征。"""
     out.parent.mkdir(parents=True, exist_ok=True)
     temp = out.with_suffix(".partial")
-    tail = writer = None
+    tail = []
+    writer = None
     previous = -1
     weeks = profile.WEEKS if repertoire else WEEKS
     covered = np.zeros(weeks, dtype=np.int64)
@@ -157,16 +158,19 @@ def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sess
             b = b.filter(pc.less(b.column("timestamp"), weeks * WEEK))
             if b.num_rows == 0:
                 continue
-            # 合并块后 Arrow 仍可能产生多个批次。保留整表交给按列的汇总逻辑。
+            # 只在新批次内查找末用户。超长用户跨多批时不反复拼表、复制整段用户编号。
             b = pa.Table.from_batches([b])
-            if tail is not None:
-                b = pa.concat_tables([tail, b])
             ids = b.column("uid").to_numpy()
             cut = int(np.searchsorted(ids, ids[-1]))
-            emit(b.slice(0, cut))
-            tail = b.slice(cut)
-        if tail is not None:
-            emit(tail)
+            if cut:
+                tail.append(b.slice(0, cut))
+            # 整批只有一个新用户时也要送出上一人的完整尾批。
+            if cut or (tail and tail[-1]["uid"][-1].as_py() != ids[-1]):
+                emit(pa.concat_tables(tail))
+                tail.clear()
+            tail.append(b.slice(cut))
+        if tail:
+            emit(pa.concat_tables(tail))
     finally:
         if writer is not None:
             writer.close()

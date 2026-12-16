@@ -85,6 +85,17 @@ def test_short_listens_and_actions():
         summarize(batch, interval=True)
 
 
+def test_direct_recipes_without_torch():
+    """03 §2：只读配置的检查不依赖训练后端。"""
+    from model.config import load_recipe
+
+    modes = {"DM": "masked", "DF": "fine", "DZ": "ties", "DB": "boundary",
+             "DN": "count", "DQ": "qualified"}
+    for arm, mode in modes.items():
+        recipe = Path(__file__).parents[1] / "recipes" / f"joint_{arm}.json"
+        assert load_recipe(recipe, tasks=("drop_50",)).model.direct == mode
+
+
 def make(arm, *, column=False):
     import torch
     from model.columns import ColumnPlan
@@ -109,6 +120,7 @@ def test_network(tmp_path, arm):
 
     b = sample()
     net = make(arm)
+    assert (net.direct is None) == (arm == "DM")
     raw = torch.randint(1, 40, (7, 12, 5, 6)).float()
 
     def full(z):
