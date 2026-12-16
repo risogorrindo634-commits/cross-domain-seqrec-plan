@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import hashlib
 import tempfile
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Iterator, NamedTuple, Sequence
 
@@ -148,6 +148,7 @@ class PanelReader:
             raise ValueError("01 §8、03 §3：自定义读序只支持洗牌的整人分片训练标签视图")
         self.stream_order = stream_order
         self._staged = None
+        self._staged_order: np.ndarray | None = None
         self.shuffle = shuffle
         self.pad_last = pad_last
         self.column_chunks = column_chunks
@@ -426,9 +427,7 @@ class PanelReader:
         with self._stage_rows(directory):
             yield
 
-    @contextmanager
-    def stage_validation(self, directory: Path) -> Iterator[None]:
-        """复用训练侧哈希留出的特征。顺序、标签和补位仍由该读取器提供。"""
+    def _check_validation(self) -> None:
         selection = self.user_filter
         if (
             self.split != "train" or self.task is None or self.auxiliary
@@ -436,18 +435,74 @@ class PanelReader:
             or selection is None or selection.purpose != "val_split" or selection.complement
         ):
             raise ValueError("01 §8、03 §1：只允许未洗牌的训练侧验证用户和单一主任务")
+
+    @contextmanager
+    def stage_validation(self, directory: Path) -> Iterator[None]:
+        """复用训练侧哈希留出的特征。顺序、标签和补位仍由该读取器提供。"""
+        self._check_validation()
         with self._stage_rows(directory):
             yield
 
     @contextmanager
-    def _stage_rows(self, directory: Path) -> Iterator[None]:
-        """03 §4.1：每个读取器按自己的选中顺序暂存一份特征，训练和验证各自独立。"""
+    def stage_training(
+        self, directory: Path, *, stats: PanelReader, validation: PanelReader | None = None,
+    ) -> Iterator[None]:
+        """01 §8、03 §3、§4.1：同一窗的特征块只解码一次，三种读序保持独立。
+
+        统计量的读取器只得到不含用户标识和标签的特征文件及行号，按它原来的批次
+        求均值、方差与直方图。验证用户写入另一份文件，不能参与拟合。
+        """
+        selection = self.user_filter
+        if (
+            self.stream_order == "default" or self.split != "train" or self.task is None
+            or selection is None or selection.purpose != "val_split" or not selection.complement
+        ):
+            raise ValueError("01 §8、03 §1：联合暂存只允许分片训练侧的哈希补集")
+        if (
+            stats.source is not self.source or stats.meta is not self.meta or stats._staged is not None
+            or stats.task is not None or stats.split is not None or stats.auxiliary or stats.shuffle
+            or stats.user_filter != UserFilter(eligible=self.selected_users)
+            or stats.selected_users != self.selected_users
+        ):
+            raise ValueError("01 §8、§9：归一化必须是同源同窗、恰好覆盖训练用户的无标签特征")
+        if validation is not None:
+            validation._check_validation()
+            if (
+                validation.source is not self.source or validation.meta is not self.meta
+                or validation.task != self.task or validation._staged is not None
+                or validation.user_filter != replace(selection, complement=False)
+                or not self.selected_users.isdisjoint(validation.selected_users)
+            ):
+                raise ValueError("01 §8、03 §1：验证必须是同窗同任务且与训练互补的哈希留出")
+
+        with self._stage_rows(directory, validation):
+            positions = {u: i for i, u in enumerate(self._order)}
+            stats._staged_order = np.fromiter((positions[u] for u in stats._order), dtype=np.int64)
+            del positions
+            stats._staged = self._staged
+            try:
+                yield
+            finally:
+                stats._staged = None
+                stats._staged_order = None
+
+    @contextmanager
+    def _stage_rows(self, directory: Path, validation: PanelReader | None = None) -> Iterator[None]:
+        """03 §4.1：每片只解码一次，按各自的用户清单分流到独立文件。"""
         if self._index is None or self._staged is not None:
             raise ValueError("03 §1：只有尚未暂存的分片读取器能申请临时文件")
         row_bytes = np.empty((1, *self._row_shape), dtype=self._row_dtype).nbytes
-        destinations = {u: i * row_bytes for i, u in enumerate(self._order)}
-        # 不通过外部路径接受缓存。文件不含标签或用户 ID，异常退出也由上下文关闭。
-        with tempfile.TemporaryFile(dir=directory, buffering=0) as output:
+        readers = (self,) if validation is None else (self, validation)
+        with ExitStack() as stack:
+            # 文件句柄只能来自当前训练的作用域，不能传入现成文件。
+            outputs = [stack.enter_context(tempfile.TemporaryFile(dir=directory, buffering=0)) for _ in readers]
+            destinations = {
+                u: (output, i * row_bytes)
+                for reader, output in zip(readers, outputs, strict=True)
+                for i, u in enumerate(reader._order)
+            }
+            if len(destinations) != sum(r.n_users for r in readers):
+                raise ValueError("01 §6、§8：暂存清单中出现重复用户")
             for path, users in self._index:
                 rows = [(j, destinations.pop(u)) for j, u in enumerate(users) if u in destinations]
                 if not rows:
@@ -455,18 +510,23 @@ class PanelReader:
                 block = np.ascontiguousarray(self._read_part(path))
                 if len(block) != len(users):
                     raise ValueError("01 §6：用户索引与暂存特征人数不一致")
-                for index, position in rows:
+                for index, (output, position) in rows:
                     output.seek(position)
                     if output.write(block[index:index + 1]) != row_bytes:
                         raise OSError("03 §4.1：训练特征临时文件没有写入完整用户")
                 del block
-            if destinations or output.seek(0, 2) != row_bytes * self.n_users:
+            if destinations or any(
+                out.seek(0, 2) != row_bytes * r.n_users for r, out in zip(readers, outputs, strict=True)
+            ):
                 raise ValueError("01 §6：暂存特征人数与洗牌后的清单不一致")
-            self._staged = output
+            del destinations
+            for reader, output in zip(readers, outputs, strict=True):
+                reader._staged = output
             try:
                 yield
             finally:
-                self._staged = None
+                for reader in readers:
+                    reader._staged = None
 
     def _staged_batches(self) -> Iterator[PanelBatch]:
         if self._staged is None:
@@ -474,9 +534,17 @@ class PanelReader:
         for start in range(0, self.n_users, self.batch_size):
             n = min(self.n_users - start, self.batch_size)
             rows = np.empty((n, *self._row_shape), dtype=self._row_dtype)
-            self._staged.seek(start * rows[0].nbytes)
-            if self._staged.readinto(rows) != rows.nbytes:
-                raise OSError("03 §4.1：训练特征临时文件在批次中途截断")
+            if self._staged_order is None:
+                self._staged.seek(start * rows[0].nbytes)
+                if self._staged.readinto(rows) != rows.nbytes:
+                    raise OSError("03 §4.1：训练特征临时文件在批次中途截断")
+            else:
+                # 只重排当前批，避免把整个训练面板加载到主机内存。
+                row_bytes = rows[0].nbytes
+                for i, pos in enumerate(self._staged_order[start:start + n]):
+                    self._staged.seek(int(pos) * row_bytes)
+                    if self._staged.readinto(rows[i:i + 1]) != row_bytes:
+                        raise OSError("03 §4.1：归一化特征临时文件在用户行中途截断")
             yield self._stream_batch(rows, start)
 
     def _stream_batches(self) -> Iterator[PanelBatch]:
