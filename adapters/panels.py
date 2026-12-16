@@ -141,10 +141,10 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
     profile = detail == "repertoire" or interval
     if development and not (profile and joint and scale in ("500m", "5b")):
         raise ValueError("01 §8：单独的训练侧留出视图仅用于早期三窗复听面板")
-    if joint and (scale not in ("500m", "5b") or (detail != "session" and not profile)):
+    if joint and (scale not in ("500m", "5b") or (detail not in ("session", "listens", "behavior") and not profile)):
         raise ValueError("01 §3：联合训练需要 Yambda 500m 或 5b 的日序列与会话周表")
     if scale == "5b" and not joint:
-        raise ValueError("01 §3：5b 扩量仅登记联合训练的会话视图")
+        raise ValueError("01 §3：5b 周表请用 --joint 导出已登记的多窗视图")
     if not joint and detail is not None and (
             scale != "500m" or detail not in ("daily", "session", "listens", "behavior")):
         raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列、会话或收听事件")

@@ -32,7 +32,8 @@ import pandas as pd
 
 from evaluator.predictions import load_eval_users
 from ledger.usage import UsageLedger, latest_cutoff_in
-from panel_io.views import verify_view
+from panel_io.bridge import YAMBDA_EVENTS
+from panel_io.views import verify_view, view_digest
 from model.config import (
     PREDICT_REPORT_FILE,
     RESULT_FILE,
@@ -173,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "task": args.task,
         "panel": meta.panel_id,
+        **({"view_sha256": view_digest(Path(args.panel))} if meta.dataset in YAMBDA_EVENTS else {}),
         "model": str(model_dir),
         "n_users": len(eval_users),
         "n_scored": len(by_user),

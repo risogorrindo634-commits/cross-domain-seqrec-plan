@@ -4,6 +4,7 @@ from panel_io.meta import PanelMeta
 
 YAMBDA_LARGE = "yambda_5b"
 YAMBDA_MEDIUM = "yambda_500m"
+YAMBDA_EVENTS = (YAMBDA_MEDIUM, YAMBDA_LARGE)
 VK_SAMPLE = "vk_ur01_eighth"
 VK_CLUSTERS = "duration_clusters"
 VK_CLUSTER_GROUP = "时长簇"

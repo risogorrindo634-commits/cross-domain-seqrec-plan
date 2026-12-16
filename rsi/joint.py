@@ -1,4 +1,4 @@
-"""多锚点同人群比较前的对账。只读报告、配方和推理面板元数据，不读评测标签。"""
+"""多锚点同人群比较前的对账。只读报告、配方和隔离的推理视图，不读评测标签。"""
 
 import argparse
 import json
@@ -6,7 +6,8 @@ from pathlib import Path
 
 from adapters.layout import JOINT_ANCHORS
 from model.config import load_recipe
-from panel_io.meta import PanelMeta
+from panel_io.meta import PanelMeta, meta_fingerprint
+from panel_io.views import verify_view, view_digest
 
 TASK = "drop_50"
 AUX_LAGS = {"silent_1w": 1, "drop_days_50": 4, "drop_75": 4}
@@ -19,11 +20,18 @@ def _uses(report, expected):
         raise ValueError("01 §8、§9：实际用途、切分或截止期与逐窗计划不符")
 
 
-def guard(net, tree, pred, meta, recipe, seed):
+def guard(net, tree, pred, meta, recipe, seed, *, inference_view):
     """同锚点逐一核对训练样本摘要，防止总行数相同却换了一批用户。"""
     if (meta.anchor != "A03" or meta.feature_end != JOINT_ANCHORS["A03"]
             or meta.dataset not in ("yambda_500m", "yambda_5b") or meta.n_periods != 12):
         raise ValueError("01 §3：推理视图与联合训练的 A03 不符")
+    # 01 §3、§9：同日期和同用户名单可对应多套列定义。只按人群比对会漏掉跨表替换。
+    fingerprint = meta_fingerprint(meta)
+    if (net.get("model", {}).get("meta_fingerprint") != fingerprint
+            or tree.get("meta_fingerprint") != fingerprint):
+        raise ValueError("01 §3、§9：树、网络与推理面板的特征定义或拟合摘要不同")
+    if (pred.get("view_sha256") != inference_view or tree.get("view_sha256") != inference_view):
+        raise ValueError("01 §8、§10：树或网络推理视图回执不符")
     aux = recipe.model.tasks[1:]
     if aux and aux != tuple(AUX_LAGS):
         raise ValueError("01 §8：辅助任务与登记的联合配方不符")
@@ -47,6 +55,9 @@ def guard(net, tree, pred, meta, recipe, seed):
                 or a["auxiliary"] != list(aux) or len(a["sha256"]) != 64
                 or any(a[k] != b[k] for k in ("panel", "n_train", "cutoff", "sha256"))):
             raise ValueError("01 §8、§9：同窗训练人群、标签或截止期不一致")
+        digest = a.get("view_sha256")
+        if not isinstance(digest, str) or len(digest) != 64 or digest != b.get("view_sha256"):
+            raise ValueError("01 §8、§10：同窗训练视图回执缺失或不一致")
         shared.add((panel, "finetune", "labels:" + TASK, end + 4, "train"))
         extra.add((panel, "norm_stats", "features", end, None))
         for name in aux:
@@ -69,13 +80,16 @@ def guard(net, tree, pred, meta, recipe, seed):
 def check(candidate, reference, panel, recipe):
     """只负责核对，分数、置信区间及判定仍由 evaluator 给出。"""
     meta = PanelMeta.load(panel)
+    if not verify_view(panel, meta.panel_id, "inference"):
+        raise ValueError("01 §8：联合对照需要经过校验的推理视图")
+    inference_view = view_digest(panel)
     config = load_recipe(recipe, tasks=(TASK,))
     for seed in (17, 29, 43):
         root = candidate / f"seed_{seed}"
         net = json.loads((root / "train_report.json").read_text())
         tree = json.loads((reference / f"seed_{seed}" / "train_report.json").read_text())
         pred = json.loads((root / "predict_report.json").read_text())
-        guard(net, tree, pred, meta, config, seed)
+        guard(net, tree, pred, meta, config, seed, inference_view=inference_view)
 
 
 if __name__ == "__main__":

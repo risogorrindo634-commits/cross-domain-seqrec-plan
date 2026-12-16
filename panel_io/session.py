@@ -1,6 +1,9 @@
 """逐周兴趣、质量及会话布局。"""
 
-BASELINE = 85
+from panel_io.bridge import YAMBDA_EVENTS
+from panel_io.listens import BASE, check_base_layout
+
+BASELINE = BASE
 INTEREST = 8
 QUALITY = 8
 SESSIONS = 3
@@ -19,9 +22,10 @@ def group(index):
 def check_session(meta, task, mode):
     if mode == "off":
         return
+    check_base_layout(meta)
     if (
         task != "drop_50"
-        or meta.dataset != "yambda_500m"
+        or meta.dataset not in YAMBDA_EVENTS
         or meta.n_periods != 12
         or meta.period_unit != "week"
         or len(meta.columns) != WIDTH

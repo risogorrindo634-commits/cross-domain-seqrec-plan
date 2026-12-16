@@ -11,21 +11,31 @@ import pandas as pd
 from safetensors.numpy import load_file
 
 from adapters.item_ssl import histories
+from panel_io.bridge import YAMBDA_EVENTS, YAMBDA_MEDIUM
 from panel_io.item_context import BASE, DIM, WIDTH
 from panel_io.views import export_view, manifest
 
 
-def load_context(root, cutoff):
+def load_context(root, cutoff, *, dataset=YAMBDA_MEDIUM):
     report = json.loads((root / "fit.json").read_text())
     path = root / "items.safetensors"
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if (
-        report["name"] != "item_context"
+        dataset not in YAMBDA_EVENTS
+        or report.get("dataset", YAMBDA_MEDIUM) != dataset
+        or report["name"] != "item_context"
         or report["max_period"] != cutoff
         or report["sha256"] != digest
     ):
         raise ValueError("01 §9：预训练截止期或向量文件摘要不符")
     data = load_file(str(path))
+    # 旧文件只支持 500m，且当时报告和向量文件均没有档位字段。
+    if "dataset" in data or "dataset" in report:
+        if ("dataset" not in data or "dataset" not in report
+                or data["dataset"].dtype != np.uint8 or data["dataset"].ndim != 1
+                or data["dataset"].tobytes() != dataset.encode("ascii")):
+            raise ValueError("01 §9：冻结向量与报告或目标面板的事件档位不符")
     keys, vectors = pd.Index(data["keys"]), data["vectors"]
     if (
         data["end"].tolist() != [cutoff]
@@ -72,11 +82,13 @@ def pool(events, end, users, keys, vectors):
 def build(events, source, early, frozen, out):
     out.mkdir(parents=True, exist_ok=False)
     summary = {}
+    dataset = None
     for anchor, end in (("A01", 11), ("A02", 19), ("A03", 27)):
         src, dest = source / "full" / anchor, out / "full" / anchor
         meta = json.loads((src / "meta.json").read_text())
         if (
-            meta["dataset"] != "yambda_500m"
+            meta["dataset"] not in YAMBDA_EVENTS
+            or (dataset is not None and meta["dataset"] != dataset)
             or meta["anchor"] != anchor
             or meta["feature_end"] != end
             or meta["feature_start"] != end - 11
@@ -84,8 +96,9 @@ def build(events, source, early, frozen, out):
             or meta["fitted"]
         ):
             raise ValueError("01 §9：需要原始十二周会话面板")
+        dataset = meta["dataset"]
         keys, vectors, artifact = load_context(
-            early if end == 11 else frozen, min(end, 19)
+            early if end == 11 else frozen, min(end, 19), dataset=dataset
         )
         parts = sorted((src / "features").glob("*.parquet"))
         uids = pd.concat(

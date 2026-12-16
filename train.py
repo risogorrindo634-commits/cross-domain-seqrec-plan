@@ -55,12 +55,12 @@ from model.ordinal import check_windows, POSITIONS
 from model.listens import check_listens
 from panel_io.session import check_session
 from model.net import PanelNet, load_init, save_model
-from panel_io.bridge import training_order
+from panel_io.bridge import YAMBDA_EVENTS, training_order
 from panel_io.hashing import SALTS
 from panel_io.meta import PanelMeta
 from panel_io.reader import UserFilter, training_population
 from panel_io.validate import validate_source
-from panel_io.views import verify_view
+from panel_io.views import verify_view, view_digest
 
 #: 03 §1 登记的契约版本，进报告，方便日后对账。
 CONTRACT_VERSIONS = {"01": "0.4", "02": "0.4", "03": "0.3"}
@@ -226,6 +226,8 @@ def main(argv: list[str] | None = None) -> int:
                               cutoff=meta.tasks[args.task].available_at,
                               sha256=canonical_user_digest(reader.selected_users),
                               auxiliary=list(reader.auxiliary)))
+        if meta.dataset in YAMBDA_EVENTS:
+            summaries[-1]["view_sha256"] = view_digest(panels[i][1])
     if any(not any(name in r.auxiliary for r in readers) for name in auxiliary):
         raise TrainError("01 §9：辅助任务在所有锚点均缺失或未到可用期")
     train_reader = AnchorBatches(readers, args.seed) if recipe.train.joint else readers[0]

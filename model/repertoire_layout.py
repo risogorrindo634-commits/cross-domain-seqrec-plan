@@ -1,6 +1,8 @@
 """神经网络和独立的树基线共用的三窗输入检查。这里不加载计算后端。"""
 
 from model.errors import ModelError
+from panel_io.bridge import YAMBDA_EVENTS
+from panel_io.listens import check_base_layout
 from panel_io.repertoire import (
     BASE, GROUP, INTERVAL_GROUP, INTERVAL_WIDTH, TASKS, TRAIN_ENDS, WIDTH, WINDOWS,
 )
@@ -15,7 +17,7 @@ def check_repertoire(meta, mode, direct="off"):
         return
     if (
         mode not in ("baseline", "observed")
-        or meta.dataset not in ("yambda_5b", "yambda_500m")
+        or meta.dataset not in YAMBDA_EVENTS
         or WINDOWS.get(meta.anchor) != meta.feature_end
         or meta.feature_start != meta.feature_end - 11
         or meta.n_periods != 12
@@ -26,24 +28,16 @@ def check_repertoire(meta, mode, direct="off"):
         or len(meta.columns) != (WIDTH if direct == "off" else INTERVAL_WIDTH)
     ):
         raise ModelError("01 §3、§8：复听仅使用登记的早期十二周 Yambda 面板")
-    weekly = ("活跃",) * 5 + ("反馈",) * 4 + ("比例", "比例", "时长", "间隔", "比例")
-    for i, c in enumerate(meta.columns):
-        group = (
-            weekly[i % 14]
-            if i < 56
-            else "周内日序列"
-            if i < 77
-            else "会话"
-            if i < BASE
-            else GROUP
-            if i < WIDTH
-            else INTERVAL_GROUP
-        )
-        transform = "none" if 14 <= i < 56 else "log1p"
+    try:
+        check_base_layout(meta)
+    except ValueError as exc:
+        raise ModelError(str(exc)) from exc
+    for i, c in enumerate(meta.columns[BASE:], BASE):
+        group = GROUP if i < WIDTH else INTERVAL_GROUP
         if (c.name, c.kind, c.transform, c.group) != (
             f"c_{i:03}",
             "numeric",
-            transform,
+            "log1p",
             group,
         ):
             raise ModelError(f"01 §3：复听面板第 {i} 列的名称、类型、变换或分组错误")
