@@ -26,7 +26,7 @@ from typing import Callable, Literal
 import numpy as np
 import pandas as pd
 
-from panel_io.bridge import numeric_parts, requires_vk_canary
+from panel_io.bridge import requires_vk_canary, uses_feature_parts
 from panel_io.meta import PanelMeta
 from panel_io.tables import PanelSource, ParquetSource, open_panel
 
@@ -338,8 +338,16 @@ def _check_static(ctx: _Ctx) -> list[Violation]:
                 f"static 表的列与 meta 不一致：表里多 {sorted(have - declared)}，少 {sorted(declared - have)}",
             )
         )
-    if "user_id" in ctx.static.columns and ctx.static["user_id"].duplicated().any():
-        out.append(_v("static_available", "static 表里有重复的 user_id；每个用户一行（01 §7）"))
+    if "user_id" not in ctx.static.columns or ctx.static["user_id"].isna().any():
+        out.append(_v("static_available", "01 §7：static 表须有非空的 user_id"))
+    else:
+        ids = ctx.static["user_id"].astype(str)
+        if ids.duplicated().any():
+            out.append(_v("static_available", "static 表里有重复的 user_id；每个用户一行（01 §7）"))
+        if m.static and "user_id" in ctx.features:
+            missing = set(ctx.features["user_id"].astype(str)).difference(ids)
+            if missing:
+                out.append(_v("static_available", f"01 §7：static 表缺少 {len(missing)} 名特征用户"))
     return out
 
 
@@ -536,7 +544,7 @@ def _check_fitted(ctx: _Ctx) -> list[Violation]:
 
 def validate_source(meta: PanelMeta, source: PanelSource) -> list[Violation]:
     """对一个已经打开的面板跑全部规则。规则之间互不依赖，一条炸了不影响别条。"""
-    if isinstance(source, ParquetSource) and numeric_parts(meta):
+    if isinstance(source, ParquetSource) and uses_feature_parts(meta):
         return _validate_parts(meta, source)
     ctx = _Ctx(
         meta=meta,
