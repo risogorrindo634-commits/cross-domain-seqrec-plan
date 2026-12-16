@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 #: `train` 输出的文件名（03 §1）。
 CONFIG_FILE = "config.json"
@@ -38,7 +39,10 @@ RESULT_FILE = "result_0.csv"
 #: `norm` 永远重拟合、不继承：按位置的归一化统计量是在新面板上算的，继承过来就等于把
 #: 旧面板的分布带进来，而那份分布有自己的截止期。
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
-    "projection": ("enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy.", "behavior.", "repertoire."),  # 按域
+    "projection": (  # 按域
+        "enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy.", "behavior.",
+        "repertoire.", "listen_values.",
+    ),
     "body": ("body.", "readout.", "residual.", "moe."),  # 共享
     "head": ("head.", "aux_head.", "cuts.", "skip.", "activity.", "window."),  # 按任务
     "norm": ("norm.",),  # 永远重拟合，不继承
@@ -114,7 +118,7 @@ class ModelConfig:
         return out
 
     @classmethod
-    def from_json(cls, d: Mapping[str, Any]) -> "ModelConfig":
+    def from_json(cls, d: Mapping[str, Any]) -> ModelConfig:
         known = {f for f in cls.__dataclass_fields__}
         unknown = sorted(set(d) - known)
         if unknown:
@@ -265,17 +269,21 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         raise ConfigError("01 §3：分群专家须使用布尔开关与有效收听分支")
     if train.stream_order not in ("default", "global", "shard"):
         raise ConfigError("03 §3：分片训练读序仅支持 default、global 或 shard")
+    # 01 §3：事件列轴和捷径只见基础列。旧投影保持原来的消融限制与权重布局。
+    projection_skip = model.input_layer == "projection" and model.use_shortcut
+    if type(model.use_shortcut) is not bool:
+        raise ConfigError("03 §1：线性捷径开关须为布尔值")
     if model.repertoire != "off" or model.ordinal != "off":
         from panel_io.repertoire import TASKS
 
         if (
             model.repertoire not in ("baseline", "observed") or model.ordinal not in ("control", "mass")
             or not model.moe or not train.joint or model.tasks != TASKS
-            or model.input_layer != "projection" or model.use_shortcut
+            or projection_skip
             or model.daily_encoder or model.window_encoder or model.behavior != "off"
             or model.hierarchy != "off" or model.listen_mode != "off"
         ):
-            raise ConfigError("01 §3、§8：复听与区间监督要求有效收听投影、分群专家和登记的十一项任务，关闭捷径和其他事件分支")
+            raise ConfigError("01 §3、§8：复听与区间监督要求有效收听、分群专家和登记的十一项任务，关闭投影捷径和其他事件分支")
     if type(train.joint) is not bool:
         raise ConfigError("03 §1：多锚点开关须为布尔值")
     if (type(train.aux_weight) not in (int, float) or not 0 <= train.aux_weight <= 1
@@ -291,21 +299,20 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
     if type(model.hinge) is not bool or (model.hinge and model.input_layer != "projection"):
         raise ConfigError("03 §1：折线特征开关须为布尔值且只能在投影输入层启用")
     if model.behavior not in ("off", "interest", "quality", "bag", "ordered") or (
-        model.behavior != "off" and (model.activity != "qualified" or model.input_layer != "projection"
-            or model.hierarchy != "off" or model.listen_mode != "off" or model.use_shortcut
+        model.behavior != "off" and (model.activity != "qualified"
+            or model.hierarchy != "off" or model.listen_mode != "off" or projection_skip
             or model.daily_encoder or model.window_encoder)
     ):
-        raise ConfigError("01 §3：会话模式需要独立的有效收听投影主干，关闭其他事件分支和捷径")
+        raise ConfigError("01 §3：会话模式需要独立的有效收听主干，关闭其他事件分支和投影捷径")
     if model.hierarchy not in ("off", "behavior", "context") or (
-        model.hierarchy != "off" and (model.activity != "qualified" or model.input_layer != "projection"
-            or model.daily_encoder or model.listen_mode != "off" or model.use_shortcut)
+        model.hierarchy != "off" and (model.activity != "qualified"
+            or model.daily_encoder or model.listen_mode != "off" or projection_skip)
     ):
-        raise ConfigError("01 §3：日周分层需要独立的有效收听投影分支并关闭捷径")
+        raise ConfigError("01 §3：日周分层需要独立的有效收听分支并关闭投影捷径")
     if model.listen_mode not in ("off", "flat", "sequence", "item", "compact") or (
-        model.listen_mode != "off" and (model.activity != "qualified" or model.input_layer != "projection"
-                                        or model.daily_encoder)
+        model.listen_mode != "off" and (model.activity != "qualified" or model.daily_encoder)
     ):
-        raise ConfigError("01 §3：收听模式须配合有效收听投影主干且不能同时使用日卷积")
+        raise ConfigError("01 §3：收听模式须配合有效收听主干且不能同时使用日卷积")
     if type(model.daily_encoder) is not bool or (model.daily_encoder and model.activity != "qualified"):
         raise ConfigError("01 §3：日序列编码器须用布尔开关并启用有效收听分支")
     if type(model.window_encoder) is not bool or (model.window_encoder and model.activity != "qualified"):

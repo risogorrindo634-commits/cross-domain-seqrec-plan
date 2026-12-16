@@ -60,7 +60,8 @@ def views(tmp_path_factory):
 
 
 @pytest.mark.parametrize("scale", ["500m", "5b"])
-def test_end_to_end(views, scale, tmp_path):
+@pytest.mark.parametrize("arm", ["TH", "CK"])
+def test_end_to_end(views, scale, tmp_path, arm):
     root = views / scale
     assert {p.name for p in (root / "train").iterdir()} == set(TRAIN_ENDS)
     assert {p.name for p in (root / "inference").iterdir()} == {"A02"}
@@ -81,7 +82,7 @@ def test_end_to_end(views, scale, tmp_path):
         else:
             assert not (path / "labels.parquet").exists()
     config = json.loads(
-        (Path(__file__).parents[1] / "recipes/joint_TH.json").read_text()
+        (Path(__file__).parents[1] / f"recipes/joint_{arm}.json").read_text()
     )
     config["train"].update(epochs=1, batch_size=32)
     recipe = tmp_path / "recipe.json"
@@ -102,6 +103,9 @@ def test_end_to_end(views, scale, tmp_path):
         ]
     )
     report = json.loads((model / "train_report.json").read_text())
+    if arm == "CK":
+        shape = report["memory"]["column_tokens"]
+        assert shape["n_tokens"] == 281 and shape["encoded_tokens"] == 85
     assert len(report["data_usage"]) == 3 * (len(TASKS) + 1)
     assert max(r["cutoff"] for r in report["data_usage"]) == 19
     assert all(r.get("split") != "test" for r in report["data_usage"])
