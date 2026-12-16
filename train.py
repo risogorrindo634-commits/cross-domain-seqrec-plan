@@ -260,32 +260,33 @@ def main(argv: list[str] | None = None) -> int:
     n_numeric = plan.n_numeric
     model = PanelNet(recipe.model, meta_fingerprint(primary), plan=plan)
 
-    norm_batches = fit_normalizer(model, norm_readers, device)
-    model.to(device)
-
-    # 3. --init：按组继承权重，并把那个模型登记的 data_usage 原样挂进来（01 §9）。
-    inherited_usage = None
-    inherited_weights = None
-    if args.init is not None:
-        inherited_usage = ledger.inherit(args.init)
-        inherited_weights = load_init(model, args.init, recipe.train.init_groups)
-
-    if not args.quiet:
-        print(
-            f"train: {primary.panel_id} / {args.task}，"
-            f"训练 {train_reader.n_users} 条（{len(unique_users)} 人）、验证 {val_reader.n_users} 人，"
-            f"设备 {device}，种子 {args.seed}"
-        )
-
     # 03 §1、§4.1：临时数据仅在本次训练期间、仅在 --out 所在文件系统内存在。
     cache_report = None
     with ExitStack() as stack:
-        for reader in readers:
+        for reader, stats in zip(readers, norm_readers, strict=True):
             if reader.stream_order != "default":
-                stack.enter_context(reader.stage_features(out))
-        # 分片训练已按用户暂存。逐轮验证也只解码一次，临时文件不写用户标识和标签。
-        if readers[-1].stream_order != "default" and val_reader.n_users:
-            stack.enter_context(val_reader.stage_validation(out))
+                # 01 §8：只在最后一窗分出验证用户。同一分片在统计和监督时共用特征解码，
+                # 两条读序与标签各由账本登记的读取器提供，不通过模型交换批次。
+                held = val_reader if reader is readers[-1] and val_reader.n_users else None
+                stack.enter_context(reader.stage_training(out, stats=stats, validation=held))
+
+        norm_batches = fit_normalizer(model, norm_readers, device)
+        model.to(device)
+
+        # 3. --init：按组继承权重，并把那个模型登记的 data_usage 原样挂进来（01 §9）。
+        inherited_usage = None
+        inherited_weights = None
+        if args.init is not None:
+            inherited_usage = ledger.inherit(args.init)
+            inherited_weights = load_init(model, args.init, recipe.train.init_groups)
+
+        if not args.quiet:
+            print(
+                f"train: {primary.panel_id} / {args.task}，"
+                f"训练 {train_reader.n_users} 条（{len(unique_users)} 人）、验证 {val_reader.n_users} 人，"
+                f"设备 {device}，种子 {args.seed}"
+            )
+
         training = train_reader
         validation = val_reader if val_reader.n_users else None
         if args.device_cache_mib:
