@@ -1,6 +1,7 @@
 """用真实的合成面板验证三窗树、批次补位、冻结产物和训练侧成对评估。"""
 
 from copy import deepcopy
+from dataclasses import replace
 import importlib.util
 import shutil
 import subprocess
@@ -23,7 +24,7 @@ from adapters.yambda import aggregate, WEEK
 from gbdt import repertoire as trees
 from ledger.usage import UsageLedger
 from panel_io.meta import PanelMeta
-from panel_io.repertoire import TRAIN_ENDS, WIDTH
+from panel_io.repertoire import INTERVAL_FIELDS, INTERVAL_WIDTH, TRAIN_ENDS, WIDTH
 from panel_io.views import verify_view
 from rsi import parallel, repertoire as audit
 from rsi.run import atomic, read
@@ -31,7 +32,10 @@ from rsi.run import atomic, read
 
 @pytest.fixture(scope="module")
 def panels(tmp_path_factory):
-    home = tmp_path_factory.mktemp("development")
+    return build_panels(tmp_path_factory.mktemp("development"))
+
+
+def build_panels(home, *, interval=False):
     uid, week, event = (x.ravel() for x in np.indices((480, 24, 7)))
     ends = np.array([11, 13, 15, 19, 24])[uid % 5]
     data = pd.DataFrame(dict(
@@ -40,9 +44,10 @@ def panels(tmp_path_factory):
     ))
     raw, weekly = home / "events.parquet", home / "weekly.parquet"
     data.loc[week <= ends].to_parquet(raw, index=False)
-    aggregate(raw, weekly, batch_size=1301, repertoire=True)
+    aggregate(raw, weekly, batch_size=1301, repertoire=True, interval=interval)
     for scale in ("500m", "5b"):
-        build(weekly, home / scale, scale, detail="repertoire", joint=True, development=True)
+        build(weekly, home / scale, scale, detail="interval" if interval else "repertoire",
+              joint=True, development=True)
     return home
 
 
@@ -80,23 +85,25 @@ def test_isolated(panels, scale):
 
 @pytest.fixture(scope="module")
 def fitted(panels, tmp_path_factory):
-    tmp_path = tmp_path_factory.mktemp("pair")
-    root = panels / "500m"
+    return fit_pair(panels / "500m", tmp_path_factory.mktemp("pair"), "TH")
+
+
+def fit_pair(root, tmp_path, arm, *, augmented=False):
     path = root / "train"
     tree = tmp_path / "baseline"
     subprocess.run([sys.executable, "-m", "rsi.repertoire", "fit", "--train", str(path),
-                    "--out", str(tree), "--seed", "17"], check=True)
+                    "--out", str(tree), "--seed", "17", *(["--augmented"] if augmented else [])], check=True)
     assert {p.name for p in tree.iterdir()} == {trees.TREE_FILE, "train_report.json"}
     args = [tok for a in TRAIN_ENDS for tok in ("--panel", str(path / a))]
     batch = tmp_path / "batch"
-    net = batch / "TH/seed_17"
+    net = batch / arm / "seed_17"
     recipe = tmp_path / "recipe.json"
-    cfg = read(Path(__file__).parents[1] / "recipes/joint_TH.json")
+    cfg = read(Path(__file__).parents[1] / "recipes" / f"joint_{arm}.json")
     cfg["train"].update(epochs=1, batch_size=64)
     atomic(recipe, cfg)
     plan = parallel.plan_for(parallel.parser().parse_args([
         *args, "--task", "drop_50", "--seeds", "17", "--slots", "0", "--out", str(batch),
-        "--recipe", f"TH={recipe}", "--version", "三窗核对",
+        "--recipe", f"{arm}={recipe}", "--version", "三窗核对",
     ]))
     train.main([*args, "--seed", "17", "--task", "drop_50", "--recipe", str(recipe), "--out", str(net), "--quiet"])
     atomic(batch / "plan.json", plan)
@@ -176,3 +183,82 @@ def test_runtime_isolation():
     # 即使完整套件已导入 torch，树进程也不能连带载入另一个运行时。
     script = "import sys, rsi.repertoire, gbdt.repertoire; assert 'torch' not in sys.modules"
     subprocess.run([sys.executable, "-c", script], check=True)
+
+
+@pytest.fixture(scope="module")
+def interval_panels(tmp_path_factory):
+    return build_panels(tmp_path_factory.mktemp("interval"), interval=True)
+
+
+@pytest.mark.parametrize("scale", ["500m", "5b"])
+def test_interval_boundaries(interval_panels, panels, scale):
+    from model.errors import ModelError
+    from model.repertoire_layout import check_repertoire
+
+    old, new = panels / scale, interval_panels / scale
+    ledger = UsageLedger()
+    metas, _ = trees.training_views(new / "train", ledger)
+    for meta in metas:
+        before = ledger.open_features(meta, use="inference")
+        current = next(iter(before))
+        original = UsageLedger()
+        other = original.register(old / "train" / meta.anchor)
+        prior = next(iter(original.open_features(other, use="inference")))
+        assert np.array_equal(current.user_id, prior.user_id)
+        assert np.array_equal(current.numeric[:, :, :WIDTH], prior.numeric)
+        assert not current.numeric[:, :4, 85:WIDTH].any()
+        # 每个合成用户每天听一次。每周首条单独起段，首四周也有定义。
+        assert np.allclose(current.numeric[:, :, WIDTH], current.present[:, :, 0] * np.log1p(7))
+        assert current.numeric[:, :4, WIDTH].any()
+        expected = trees.feature_width(INTERVAL_WIDTH)
+        basic = trees.flatten(current)
+        augmented = trees.flatten(current, augmented=True)
+        assert basic.shape == (current.n_real, expected)
+        assert np.array_equal(augmented[:, :expected], basic)
+        assert augmented.shape[1] == expected + 272
+        assert np.array_equal(basic[:, :-4].reshape(current.n_real, 12, -1)[:, :, 1:],
+                              current.numeric[:current.n_real])
+        with pytest.raises(ModelError, match="01 §3"):
+            check_repertoire(meta, "observed")
+        bad = replace(meta.columns[-1], group=meta.columns[-31].group)
+        with pytest.raises(ModelError, match="01 §3"):
+            trees.check_layout(replace(meta, columns=(*meta.columns[:-1], bad)))
+        with pytest.raises(ValueError, match="01 §3"):
+            trees.feature_width(WIDTH, 1)
+        a = new / "train" / meta.anchor / "labels.parquet"
+        b = old / "train" / meta.anchor / "labels.parquet"
+        assert a.read_bytes() == b.read_bytes()
+
+
+def test_interval_late(interval_panels, tmp_path):
+    weekly = pd.read_parquet(interval_panels / "weekly.parquet")
+    path = tmp_path / "weekly.parquet"
+    weekly.loc[weekly.week == 20, INTERVAL_FIELDS[0]] = 1
+    weekly.to_parquet(path, index=False)
+    with pytest.raises(ValueError, match="标签期"):
+        build(path, tmp_path / "late", "500m", detail="interval", joint=True)
+    weekly.loc[weekly.week == 20, INTERVAL_FIELDS[0]] = 0
+    weekly.loc[weekly.week == 5, INTERVAL_FIELDS[0]] = 0
+    weekly.to_parquet(path, index=False)
+    with pytest.raises(ValueError, match="01 §6"):
+        build(path, tmp_path / "mismatch", "5b", detail="interval", joint=True)
+
+
+def test_interval_pair(interval_panels, tmp_path, monkeypatch):
+    root, tree, batch, net = fit_pair(interval_panels / "5b", tmp_path, "DF", augmented=True)
+    record = read(tree / "train_report.json")
+    report = read(net / "train_report.json")
+    meta = PanelMeta.load(root / "development/A02")
+    for wrong in (dict(augmented=False), dict(augmented=1), dict(features=trees.FEATURES)):
+        with pytest.raises(ValueError, match="01 §"):
+            audit.validate_pair(report, record | wrong, meta, read(batch / "plan.json"))
+    # 与上面的 CPU 用例同样隔离调度器。两端均经过真实训练、落盘、重载和用户核对。
+    monkeypatch.setattr(audit, "pending_jobs", lambda *args: [])
+    out = tmp_path / "scored"
+    audit.compare(root / "development/A02", tree, batch, "DF", out, n_boot=10)
+    data = read(out / "development.json")
+    assert data["augmented"] and data["direct"] == "fine"
+    assert data["tree_features"] == trees.feature_width(INTERVAL_WIDTH, True)
+    assert data["evaluation_usage"][0]["cutoff"] == 23
+    assert max(r["cutoff"] for r in data["network_usage"]) == 19
+    assert set(data["metrics"]) == {"network", "150", "300", "900"}

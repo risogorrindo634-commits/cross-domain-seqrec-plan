@@ -1,10 +1,16 @@
 """神经网络和独立的树基线共用的三窗输入检查。这里不加载计算后端。"""
 
 from model.errors import ModelError
-from panel_io.repertoire import BASE, GROUP, TASKS, TRAIN_ENDS, WIDTH, WINDOWS
+from panel_io.repertoire import (
+    BASE, GROUP, INTERVAL_GROUP, INTERVAL_WIDTH, TASKS, TRAIN_ENDS, WIDTH, WINDOWS,
+)
+
+INTERVAL_MODES = ("masked", "fine", "ties", "boundary", "count", "qualified")
 
 
-def check_repertoire(meta, mode):
+def check_repertoire(meta, mode, direct="off"):
+    if direct != "off" and (mode != "observed" or direct not in INTERVAL_MODES):
+        raise ModelError("01 §3：播放时距需要已登记的复听分支")
     if mode == "off":
         return
     if (
@@ -17,7 +23,7 @@ def check_repertoire(meta, mode):
         or meta.static
         or meta.fitted
         or meta.backfilled
-        or len(meta.columns) != WIDTH
+        or len(meta.columns) != (WIDTH if direct == "off" else INTERVAL_WIDTH)
     ):
         raise ModelError("01 §3、§8：复听仅使用登记的早期十二周 Yambda 面板")
     weekly = ("活跃",) * 5 + ("反馈",) * 4 + ("比例", "比例", "时长", "间隔", "比例")
@@ -30,6 +36,8 @@ def check_repertoire(meta, mode):
             else "会话"
             if i < BASE
             else GROUP
+            if i < WIDTH
+            else INTERVAL_GROUP
         )
         transform = "none" if 14 <= i < 56 else "log1p"
         if (c.name, c.kind, c.transform, c.group) != (
