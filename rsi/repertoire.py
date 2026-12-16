@@ -42,6 +42,7 @@ def validate_pair(report, tree, meta, plan):
         dict(panel=p, dataset=meta.dataset, reads="labels:" + TASK, split="train", use="finetune", cutoff=e + 4)
         for p, e in zip(panels, TRAIN_ENDS.values(), strict=True)
     ]
+    fitted = [dict(name=a.name, max_period=a.max_period, sha256=a.sha256) for a in meta.fitted]
     if (
         plan["task"] != tree["task"] or tree["task"] != TASK or plan["panels"] != panels
         or plan["views"] != tree["views"] or set(tree["views"]) != set(panels)
@@ -51,6 +52,7 @@ def validate_pair(report, tree, meta, plan):
         or tree["rounds"] != list(ROUNDS)
         or tree["meta_fingerprint"] != meta_fingerprint(meta)
         or report["model"]["meta_fingerprint"] != tree["meta_fingerprint"]
+        or tree.get("adapter_fitted", []) != fitted or report.get("adapter_fitted", []) != fitted
         or tree["data_usage"] != expected
         or [u for u in report["data_usage"] if u["reads"] == "labels:" + TASK] != expected
         or any(u["cutoff"] > LAST_FEATURE or u.get("split") == "test" for u in report["data_usage"])
@@ -87,7 +89,7 @@ def frozen(batch, arm, tree, meta):
     report = read(folder / TRAIN_REPORT_FILE)
     validate_pair(report, record, meta, plan)
     cfg = load_model_config(folder)
-    check_repertoire(meta, cfg.repertoire, cfg.direct)
+    check_repertoire(meta, cfg.repertoire, cfg.direct, cfg.taste)
     if cfg.repertoire != "observed":
         raise ValueError("01 §3：同输入比较要求网络启用复听分支")
     net = PanelNet(cfg, meta_fingerprint(meta), plan=ColumnPlan.from_meta(meta))
@@ -171,7 +173,7 @@ def compare(panel, tree, batch, arm, out, n_boot=1000):
         result = score(reader, net, tree, seed, n_boot, Path(tmp),
                        width=record["features"], augmented=record["augmented"])
         result.update(tree_features=record["features"], augmented=record["augmented"],
-                      direct=net.cfg.direct)
+                      direct=net.cfg.direct, taste=net.cfg.taste)
     if [file_hash(p) for p in inputs] != snapshot or source_manifest() != read(batch / "plan.json")["source"]:
         raise ValueError("06 §3：评估期间输入摘要或源码发生变化")
     result.update(arm=arm, panel=meta.panel_id, task=TASK, evaluation_usage=ledger.to_json(),

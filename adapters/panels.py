@@ -10,7 +10,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from adapters import session
-from panel_io import repertoire
+from panel_io import repertoire, taste
 from panel_io.session import group as session_group
 from adapters.intraweek import DAILY, SESSIONS
 from adapters.listens import EVENTS, checked_items
@@ -137,7 +137,10 @@ def training_parts(path, clusters, extra):
 
 def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None,
           confirm=False, detail=None, joint=False, development=False):
-    interval = detail == "interval"
+    directions = detail == "taste"
+    if directions and (scale != "5b" or not joint):
+        raise ValueError("01 §3、§9：早期曲目须用首窗末冻结的 5b 联合面板")
+    interval = detail == "interval" or directions
     profile = detail == "repertoire" or interval
     if development and not (profile and joint and scale in ("500m", "5b")):
         raise ValueError("01 §8：单独的训练侧留出视图仅用于早期三窗复听面板")
@@ -164,6 +167,10 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         additional += EVENTS
         enums = [dict(name=f"c_{i:03}", kind="enum", group="曲目", n_values=m)
                  for i, m in enumerate(CARDINALITIES, start=4 * WIDTH + len(additional))]
+    # 曲目均值可为负，覆盖率也保留原值。其他周内明细仍统一按非负量取对数。
+    logged = len(additional)
+    if directions:
+        additional += taste.FIELDS
     if confirm and (not holdout or neural or scale != "vk"):
         raise ValueError("01 §8：桶 3 确认只允许独立的 VK 复核视图")
     if extra is not None and (scale != "vk" or holdout or neural):
@@ -180,6 +187,12 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         anchors = {"B01": 11}
     fields, groups, weeks = FIELDS, GROUPS, repertoire.WEEKS if profile else WEEKS
     fitted = []
+    if directions:
+        from adapters.taste import check as check_taste, read_record
+
+        ref, expected = read_record(path)
+        fitted = [ref]
+        played = np.zeros(weeks, dtype=np.int64)
     if layout == VK:
         from adapters.vk import FIELDS as vk_fields, cohort
 
@@ -222,7 +235,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         if additional:
             values = frame[list(additional)].to_numpy(dtype=np.float32)
             totals = values[:, :len(DAILY)].reshape(len(frame), 3, 7).sum(2)
-            if (not np.isfinite(values).all() or (values < 0).any()
+            if (not np.isfinite(values).all() or (values[:, :logged] < 0).any()
                     or not np.allclose(totals, frame[["listens", "qualified", "seconds"]], rtol=1e-6)):
                 raise ValueError("01 §3：周内明细非法或与周汇总不符")
             if profile:
@@ -236,10 +249,14 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                     from adapters.interval import check as check_interval
 
                     check_interval(
-                        values[past, history.stop:], frame.listens.to_numpy()[past],
+                        values[past, history.stop:logged], frame.listens.to_numpy()[past],
                         frame.qualified.to_numpy()[past], frame.sessions.to_numpy()[past],
                         organic_qualified=values[past, history][:, 1::7].sum(1),
                     )
+                if directions:
+                    np.add.at(played, frame.week.to_numpy(), frame.listens.to_numpy().astype(np.int64))
+                    check_taste(values[past, logged:], frame.week.to_numpy()[past],
+                                frame.listens.to_numpy()[past], frame.qualified.to_numpy()[past])
             within = np.zeros((len(ids), weeks, len(additional)), dtype=np.float32)
             within[idx, frame.week.to_numpy()] = values
         if enums:
@@ -273,7 +290,8 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             )
             if additional:
                 # 和主干共用观察边界，保留原列位置及滚动统计定义。
-                daily = np.log1p(within[keep, e - 11 : e + 1])
+                daily = within[keep, e - 11 : e + 1]
+                np.log1p(daily[:, :, :logged], out=daily[:, :, :logged])
                 if profile:
                     # 每个滑窗各自屏蔽前四周，避免 28 日回看跨过本窗的左边界。
                     daily[:, :4, history] = 0
@@ -291,6 +309,8 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
     if (confirm or joint) and seen_weeks != set(range(weeks)):
         raise ValueError("01 §8：周表不完整，不能把未观察周当成无事件")
     summary = {}
+    if directions and played[:len(expected)].tolist() != expected:
+        raise ValueError("01 §9：周表首窗收听量与曲目冻结记录不符")
     for a, e in anchors.items():
         d = root / "full" / a
         lab = pd.concat(labels[a], ignore_index=True)
@@ -337,12 +357,13 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 dict(
                     name=k,
                     kind="numeric",
-                    group=repertoire.INTERVAL_GROUP if interval and i >= repertoire.WIDTH else
+                    group=taste.GROUP if directions and i >= repertoire.INTERVAL_WIDTH else
+                    repertoire.INTERVAL_GROUP if interval and i >= repertoire.WIDTH else
                     repertoire.GROUP if profile and i >= BASE else
                     session_group(i) if detail == "behavior" and i >= BASE else groups[i % width] if i < 4 * width else (
                         "周内日序列" if i < 4 * width + len(DAILY) else ("会话" if i < BASE else "收听事件")
                     ),
-                    transform="log1p" if i < width or i >= 4 * width else "none",
+                    transform="log1p" if i < width or 4 * width <= i < 4 * width + logged else "none",
                 )
                 for i, k in enumerate(columns)
             ] + enums,
@@ -384,7 +405,7 @@ if __name__ == "__main__":
     p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
     p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
     p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
-    p.add_argument("--detail", choices=("daily", "session", "listens", "behavior", "repertoire", "interval"))
+    p.add_argument("--detail", choices=("daily", "session", "listens", "behavior", "repertoire", "interval", "taste"))
     p.add_argument("--joint", action="store_true", help="使用多锚点训练和辅助标签")
     p.add_argument("--development", action="store_true", help="另导出 A02 的复听训练侧评估视图")
     args = p.parse_args()

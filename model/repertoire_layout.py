@@ -1,6 +1,7 @@
 """神经网络和独立的树基线共用的三窗输入检查。这里不加载计算后端。"""
 
 from model.errors import ModelError
+from panel_io import taste as item_layout
 from panel_io.bridge import YAMBDA_EVENTS
 from panel_io.listens import check_base_layout
 from panel_io.repertoire import (
@@ -10,11 +11,16 @@ from panel_io.repertoire import (
 INTERVAL_MODES = ("masked", "fine", "ties", "boundary", "count", "qualified")
 
 
-def check_repertoire(meta, mode, direct="off"):
+def check_repertoire(meta, mode, direct="off", taste="off"):
+    if taste != "off" and (taste not in item_layout.MODES or direct != "fine"):
+        raise ModelError("01 §3：早期曲目需要完整的播放时距和登记过的方向模式")
     if direct != "off" and (mode != "observed" or direct not in INTERVAL_MODES):
         raise ModelError("01 §3：播放时距需要已登记的复听分支")
     if mode == "off":
         return
+    width = WIDTH if direct == "off" else INTERVAL_WIDTH
+    if taste != "off":
+        width = item_layout.WIDTH
     if (
         mode not in ("baseline", "observed")
         or meta.dataset not in YAMBDA_EVENTS
@@ -23,16 +29,18 @@ def check_repertoire(meta, mode, direct="off"):
         or meta.n_periods != 12
         or meta.period_unit != "week"
         or meta.static
-        or meta.fitted
+        or (taste == "off" and meta.fitted)
         or meta.backfilled
-        or len(meta.columns) != (WIDTH if direct == "off" else INTERVAL_WIDTH)
+        or len(meta.columns) != width
     ):
         raise ModelError("01 §3、§8：复听仅使用登记的早期十二周 Yambda 面板")
     try:
         check_base_layout(meta)
+        if taste != "off":
+            item_layout.check_frozen(meta)
     except ValueError as exc:
         raise ModelError(str(exc)) from exc
-    for i, c in enumerate(meta.columns[BASE:], BASE):
+    for i, c in enumerate(meta.columns[BASE:INTERVAL_WIDTH], BASE):
         group = GROUP if i < WIDTH else INTERVAL_GROUP
         if (c.name, c.kind, c.transform, c.group) != (
             f"c_{i:03}",
