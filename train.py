@@ -275,6 +275,9 @@ def main(argv: list[str] | None = None) -> int:
         for reader in readers:
             if reader.stream_order != "default":
                 stack.enter_context(reader.stage_features(out))
+        # 分片训练已按用户暂存。逐轮验证也只解码一次，临时文件不写用户标识和标签。
+        if readers[-1].stream_order != "default" and val_reader.n_users:
+            stack.enter_context(val_reader.stage_validation(out))
         history = train_epochs(
             model,
             train_reader=train_reader,
@@ -282,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg=recipe.train,
             device=device,
         )
+        routing = _routing(model, val_reader, device) if model.moe is not None and val_reader.n_users else None
 
     # 6. 落产物：权重（safetensors，不用 pickle）、config.json、train_report.json。
     save_model(model, out)
@@ -377,8 +381,8 @@ def main(argv: list[str] | None = None) -> int:
         "data_usage": ledger.to_json(),
         "ledger": ledger.stamp(),
     }
-    if model.moe is not None and val_reader.n_users:
-        report["validation_routing"] = _routing(model, val_reader, device)
+    if routing is not None:
+        report["validation_routing"] = routing
     if inherited_usage is not None:
         report["init"] = {
             "dir": inherited_usage.from_init,

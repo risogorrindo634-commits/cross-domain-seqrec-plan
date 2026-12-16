@@ -138,6 +138,21 @@ class Scores:
     score: list[float] = field(default_factory=list)
     label: list[float] = field(default_factory=list)
 
+    def append_batch(self, batch: TensorBatch, logit: torch.Tensor) -> None:
+        """02 §1：预测和验证使用同一种分数和补位规则，验证复用本批算损失的前向。"""
+        prob = torch.sigmoid(logit).detach().cpu().numpy()
+        keep = batch.pad_mask.detach().cpu().numpy() > 0
+        labels = None
+        if batch.label is not None:
+            labels = batch.label.detach().cpu().numpy()
+        for i, use in enumerate(keep):
+            if not use:
+                continue
+            self.user_id.append(str(batch.user_id[i]))
+            self.score.append(float(prob[i]))
+            if labels is not None:
+                self.label.append(float(labels[i]))
+
     @property
     def has_labels(self) -> bool:
         return len(self.label) == len(self.score) and bool(self.label)
@@ -222,19 +237,8 @@ def score_reader(model: PanelNet, reader: PanelReader, device: torch.device) -> 
     model.eval()
     out = Scores()
     for batch in iter_tensor_batches(reader, device):
-        logit = model(batch)
-        prob = torch.sigmoid(logit).detach().cpu().numpy()
-        keep = batch.pad_mask.detach().cpu().numpy() > 0
-        labels = None
-        if batch.label is not None:
-            labels = batch.label.detach().cpu().numpy()
-        for i, use in enumerate(keep):
-            if not use:
-                continue
-            out.user_id.append(str(batch.user_id[i]))
-            out.score.append(float(prob[i]))
-            if labels is not None:
-                out.label.append(float(labels[i]))
+        logit = model(batch._replace(label=None))
+        out.append_batch(batch, logit)
     return out
 
 
@@ -243,12 +247,13 @@ def evaluate(model: PanelNet, reader: PanelReader, device: torch.device) -> tupl
     """验证集上的 (loss, auc, ap, 样本数)。只有一类标签时 auc / ap 给 None。"""
     model.eval()
     total, n_total = 0.0, 0.0
+    scores = Scores()
     for batch in iter_tensor_batches(reader, device):
-        logit = model(batch)
+        logit = model(batch._replace(label=None))
+        scores.append_batch(batch, logit)
         loss, n = masked_bce(logit, batch)
         total += float(loss.item()) * n
         n_total += n
-    scores = score_reader(model, reader, device)
     if not scores.has_labels or len(set(scores.label)) < 2:
         return (total / n_total if n_total else None), None, None, int(n_total)
     y = np.asarray(scores.label, dtype=np.float64)
