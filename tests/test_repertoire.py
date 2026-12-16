@@ -94,7 +94,7 @@ def test_invalid(key, value):
 
 
 def test_original_columns_and_expansion():
-    import pyarrow as pa
+    pa = pytest.importorskip("pyarrow")
 
     from adapters.yambda import summarize
 
