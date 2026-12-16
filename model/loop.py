@@ -158,7 +158,61 @@ class Scores:
         return len(self.label) == len(self.score) and bool(self.label)
 
 
-def iter_tensor_batches(reader: PanelReader | AnchorBatches, device: torch.device) -> Iterator[TensorBatch]:
+class CachedBatches:
+    """03 §1、§4.1。仅在当前训练进程中按读取器的固定顺序保留张量。"""
+
+    def __init__(
+        self, reader: PanelReader | AnchorBatches, device: torch.device, *,
+        available_bytes: int, validation: bool,
+    ) -> None:
+        readers = reader.readers if isinstance(reader, AnchorBatches) else (reader,)
+        if not readers or (validation and isinstance(reader, AnchorBatches)):
+            raise TrainError("01 §8：训练至少需要一窗，验证只能使用最后一窗")
+        for part in readers:
+            selection = part.user_filter
+            if (
+                part.split != "train" or part.task is None
+                or selection is None or selection.purpose != "val_split"
+                or selection.complement == validation
+                or (validation and (part.shuffle or part.auxiliary))
+            ):
+                raise TrainError("01 §8：缓存只允许已分开的训练用户和未洗牌的主任务验证用户")
+        self.device = device
+        self.tensor_bytes = 0
+        batches = []
+        rows = 0
+        for batch in reader:
+            # 先按训练规定的 dtype 计算大小，预算不足时不能先拷到卡上再检查。
+            host = to_tensors(batch)
+            if host.label is None:
+                raise TrainError("01 §8：监督批次缺少标签")
+            size = sum(t.numel() * t.element_size() for t in host if torch.is_tensor(t))
+            if self.tensor_bytes + size > available_bytes:
+                raise TrainError("03 §4.1：训练与验证的张量合计超出设备缓存预算，可将 --device-cache-mib 设为 0")
+            # 主机数组可能是原始分片的视图。CPU 也要独立拷贝，避免持有整片的底层存储。
+            values = (
+                t.to(device=device, copy=True) if torch.is_tensor(t) else t.copy()
+                for t in host
+            )
+            batches.append(TensorBatch(*values))
+            self.tensor_bytes += size
+            rows += batch.n_real
+        if not batches or len(batches) != sum(map(len, readers)) or rows != reader.n_users:
+            raise TrainError("03 §3：设备缓存的批数或真实样本数与读取器不符")
+        self.batches = tuple(batches)
+
+    def summary(self) -> dict[str, int]:
+        return {"batches": len(self.batches), "tensor_bytes": self.tensor_bytes}
+
+
+def iter_tensor_batches(
+    reader: PanelReader | AnchorBatches | CachedBatches, device: torch.device
+) -> Iterator[TensorBatch]:
+    if isinstance(reader, CachedBatches):
+        if reader.device != device:
+            raise TrainError("03 §4.1：缓存张量与训练设备不一致")
+        yield from reader.batches
+        return
     for batch in reader:
         yield to_tensors(batch, device=device)
 
@@ -243,7 +297,9 @@ def score_reader(model: PanelNet, reader: PanelReader, device: torch.device) -> 
 
 
 @torch.no_grad()
-def evaluate(model: PanelNet, reader: PanelReader, device: torch.device) -> tuple[float | None, float | None, float | None, int]:
+def evaluate(
+    model: PanelNet, reader: PanelReader | CachedBatches, device: torch.device
+) -> tuple[float | None, float | None, float | None, int]:
     """验证集上的 (loss, auc, ap, 样本数)。只有一类标签时 auc / ap 给 None。"""
     model.eval()
     total, n_total = 0.0, 0.0
@@ -277,8 +333,8 @@ def epoch_lr(cfg: TrainConfig, epoch: int) -> float:
 def train_epochs(
     model: PanelNet,
     *,
-    train_reader: PanelReader | AnchorBatches,
-    val_reader: PanelReader | None,
+    train_reader: PanelReader | AnchorBatches | CachedBatches,
+    val_reader: PanelReader | CachedBatches | None,
     cfg: TrainConfig,
     device: torch.device,
 ) -> list[EpochMetrics]:

@@ -2,7 +2,7 @@
 
     train --panel <anchor_dir> [--panel <anchor_dir> ...] --task <name> --out <dir>
           --seed <int> [--pretrain-panel <anchor_dir> ...] [--init <model_dir>]
-          [--devices <n>] [--recipe <file>]
+          [--devices <n>] [--recipe <file>] [--device-cache-mib <MiB>]
 
 读写范围（03 §1）：业务文件只从 `--panel` / `--pretrain-panel` / `--init` / `--recipe`
 读，产物只写 `--out`，输入路径一律只读，不读环境变量里的数据路径，不写死任何目录。
@@ -37,6 +37,7 @@ from model.config import (
     load_recipe,
 )
 from model.loop import (
+    CachedBatches,
     TrainError,
     fit_normalizer,
     meta_fingerprint,
@@ -89,6 +90,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--init", type=Path, default=None, metavar="MODEL_DIR", help="从已有模型继续训练")
     p.add_argument("--require-npu", action="store_true", help="未取得昇腾设备时立即停止")
+    p.add_argument(
+        "--device-cache-mib", type=int, default=0, metavar="MiB",
+        help="训练和验证张量合计缓存上限（MiB）。默认 0 关闭，不包括模型和计算工作区",
+    )
     p.add_argument("--devices", type=int, default=1, help="卡数；M3 只支持 1")
     p.add_argument("--recipe", type=Path, default=None, help="recipe 文件（JSON）")
     p.add_argument(
@@ -154,6 +159,8 @@ def _routing(model, reader, device):
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.device_cache_mib < 0:
+        raise TrainError("03 §4.1：--device-cache-mib 必须为非负整数")
     started = time.perf_counter()
 
     out = Path(args.out)
@@ -271,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     # 03 §1、§4.1：临时数据仅在本次训练期间、仅在 --out 所在文件系统内存在。
+    cache_report = None
     with ExitStack() as stack:
         for reader in readers:
             if reader.stream_order != "default":
@@ -278,14 +286,25 @@ def main(argv: list[str] | None = None) -> int:
         # 分片训练已按用户暂存。逐轮验证也只解码一次，临时文件不写用户标识和标签。
         if readers[-1].stream_order != "default" and val_reader.n_users:
             stack.enter_context(val_reader.stage_validation(out))
+        training = train_reader
+        validation = val_reader if val_reader.n_users else None
+        if args.device_cache_mib:
+            # 03 §4.1：两个切分共用一份预算，分开保管。模型、优化器和工作区另计。
+            budget = args.device_cache_mib * 1024**2
+            training = CachedBatches(train_reader, device, available_bytes=budget, validation=False)
+            if validation is not None:
+                validation = CachedBatches(
+                    val_reader, device, available_bytes=budget - training.tensor_bytes, validation=True,
+                )
+            cache_report = {
+                "limit_bytes": budget, "train": training.summary(),
+                "validation": None if validation is None else validation.summary(),
+            }
         history = train_epochs(
-            model,
-            train_reader=train_reader,
-            val_reader=val_reader if val_reader.n_users else None,
-            cfg=recipe.train,
-            device=device,
+            model, train_reader=training, val_reader=validation, cfg=recipe.train, device=device,
         )
-        routing = _routing(model, val_reader, device) if model.moe is not None and val_reader.n_users else None
+        routing = _routing(model, validation, device) if model.moe is not None and validation is not None else None
+        del training, validation
 
     # 6. 落产物：权重（safetensors，不用 pickle）、config.json、train_report.json。
     save_model(model, out)
@@ -381,6 +400,8 @@ def main(argv: list[str] | None = None) -> int:
         "data_usage": ledger.to_json(),
         "ledger": ledger.stamp(),
     }
+    if cache_report is not None:
+        report["memory"]["device_cache"] = cache_report
     if routing is not None:
         report["validation_routing"] = routing
     if inherited_usage is not None:
