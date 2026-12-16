@@ -30,12 +30,15 @@ FIELDS = (
 )
 
 
-def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=False):
+def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=False, interval=False):
     """输入只含完整用户。按周计数，曲目数按用户、周和物品联合去重。"""
 
     def col(name):
         return batch.column(name).to_numpy(zero_copy_only=False)
 
+    if interval:
+        if not repertoire or col("timestamp").dtype.kind not in "iu":
+            raise ValueError("01 §3：播放时距需要复听周表和整数相对秒")
     u, t = col("uid").astype(np.int64), col("timestamp").astype(np.int64)
     if np.any(u[1:] < u[:-1]) or np.any((u[1:] == u[:-1]) & (t[1:] < t[:-1])):
         raise ValueError("01 §3：事件没有按用户及相对时间排序")
@@ -97,6 +100,16 @@ def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=
             duration[good], col("is_organic")[good], len(start),
         )
         extra.update(zip(profile.FIELDS, values_by_day.T, strict=True))
+        if interval:
+            from adapters.interval import counts as interval_counts
+
+            # 取全部收听，短听可影响下一条的间隔。喜欢等反馈不参与相邻关系。
+            past = listen & (wk <= profile.LAST_FEATURE)
+            gaps = interval_counts(
+                u[past], row[past], t[past], duration[past], ratio[past],
+                col("is_organic")[past], len(start),
+            )
+            extra.update(zip(profile.INTERVAL_FIELDS, gaps.T, strict=True))
     if sessions:
         from adapters.session import summarize as summarize_sessions
         extra.update(summarize_sessions(u[listen], t[listen], row[listen], col("item_id")[listen],
@@ -115,7 +128,8 @@ def summarize(batch, *, detail=False, listens=False, sessions=False, repertoire=
     )
 
 
-def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sessions=False, repertoire=False):
+def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sessions=False,
+              repertoire=False, interval=False):
     """保留每批末用户，防止跨批次拆开同一用户。先按时间过滤再计算特征。"""
     out.parent.mkdir(parents=True, exist_ok=True)
     temp = out.with_suffix(".partial")
@@ -129,7 +143,7 @@ def aggregate(path, out, batch_size=524288, *, detail=False, listens=False, sess
         if b.num_rows == 0:
             return
         table = summarize(b, detail=detail, listens=listens, sessions=sessions,
-                          repertoire=repertoire)
+                          repertoire=repertoire, interval=interval)
         if table["uid"][0].as_py() <= previous:
             raise ValueError("01 §3：跨批用户乱序")
         previous = table["uid"][-1].as_py()
@@ -170,6 +184,7 @@ if __name__ == "__main__":
     p.add_argument("--listens", action="store_true", help="同时保留周末尾收听序列和曲目编码")
     p.add_argument("--sessions", action="store_true", help="保留兴趣、质量和真实会话事件")
     p.add_argument("--repertoire", action="store_true", help="按过去 28 天复听日数分组，只准备早期四窗")
+    p.add_argument("--interval", action="store_true", help="与 --repertoire 同用，分解周内相邻收听时距")
     a = p.parse_args()
     aggregate(a.events, a.weekly, detail=a.detail, listens=a.listens, sessions=a.sessions,
-              repertoire=a.repertoire)
+              repertoire=a.repertoire, interval=a.interval)

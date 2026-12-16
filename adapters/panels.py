@@ -137,10 +137,11 @@ def training_parts(path, clusters, extra):
 
 def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extra=None,
           confirm=False, detail=None, joint=False, development=False):
-    profile = detail == "repertoire"
+    interval = detail == "interval"
+    profile = detail == "repertoire" or interval
     if development and not (profile and joint and scale in ("500m", "5b")):
         raise ValueError("01 §8：单独的训练侧留出视图仅用于早期三窗复听面板")
-    if joint and (scale not in ("500m", "5b") or detail not in ("session", "repertoire")):
+    if joint and (scale not in ("500m", "5b") or (detail != "session" and not profile)):
         raise ValueError("01 §3：联合训练需要 Yambda 500m 或 5b 的日序列与会话周表")
     if scale == "5b" and not joint:
         raise ValueError("01 §3：5b 扩量仅登记联合训练的会话视图")
@@ -148,10 +149,14 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
             scale != "500m" or detail not in ("daily", "session", "listens", "behavior")):
         raise ValueError("01 §3：周内细分仅支持 Yambda 500m 日序列、会话或收听事件")
     additional = DAILY if detail else ()
-    if detail in ("session", "listens", "behavior", "repertoire"):
+    if profile or detail in ("session", "listens", "behavior"):
         additional += SESSIONS
     if profile:
+        # 日级复听需 28 天回看，时距只需要同一周。两部分的左边界不同。
+        history = slice(len(additional), len(additional) + len(repertoire.FIELDS))
         additional += repertoire.FIELDS
+        if interval:
+            additional += repertoire.INTERVAL_FIELDS
     if detail == "behavior":
         additional += session.FIELDS
     enums = []
@@ -224,10 +229,17 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 from adapters.repertoire import check
 
                 past = frame.week.to_numpy() <= repertoire.LAST_FEATURE
-                start = -len(repertoire.FIELDS)
-                check(values[past, start:], values[past, 7:14])
-                if values[~past, start:].any():
+                check(values[past, history], values[past, 7:14])
+                if values[~past, history.start:].any():
                     raise ValueError("01 §3：标签期不能发布复听特征")
+                if interval:
+                    from adapters.interval import check as check_interval
+
+                    check_interval(
+                        values[past, history.stop:], frame.listens.to_numpy()[past],
+                        frame.qualified.to_numpy()[past], frame.sessions.to_numpy()[past],
+                        organic_qualified=values[past, history][:, 1::7].sum(1),
+                    )
             within = np.zeros((len(ids), weeks, len(additional)), dtype=np.float32)
             within[idx, frame.week.to_numpy()] = values
         if enums:
@@ -264,7 +276,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 daily = np.log1p(within[keep, e - 11 : e + 1])
                 if profile:
                     # 每个滑窗各自屏蔽前四周，避免 28 日回看跨过本窗的左边界。
-                    daily[:, :4, -len(repertoire.FIELDS):] = 0
+                    daily[:, :4, history] = 0
                 f = np.concatenate((f, daily), axis=2)
             if detail == "behavior":
                 session.mask_lags(f[:, :, BASE:])
@@ -325,7 +337,8 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
                 dict(
                     name=k,
                     kind="numeric",
-                    group=repertoire.GROUP if profile and i >= BASE else
+                    group=repertoire.INTERVAL_GROUP if interval and i >= repertoire.WIDTH else
+                    repertoire.GROUP if profile and i >= BASE else
                     session_group(i) if detail == "behavior" and i >= BASE else groups[i % width] if i < 4 * width else (
                         "周内日序列" if i < 4 * width + len(DAILY) else ("会话" if i < BASE else "收听事件")
                     ),
@@ -371,7 +384,7 @@ if __name__ == "__main__":
     p.add_argument("--neural", action="store_true", help="仅接受纯网络复核桶")
     p.add_argument("--extra", nargs=2, type=Path, action="append", help="按桶 1、2 顺序各给一对周表与簇文件")
     p.add_argument("--confirm", action="store_true", help="仅生成 B03 桶 3 独立复核面板")
-    p.add_argument("--detail", choices=("daily", "session", "listens", "behavior", "repertoire"))
+    p.add_argument("--detail", choices=("daily", "session", "listens", "behavior", "repertoire", "interval"))
     p.add_argument("--joint", action="store_true", help="使用多锚点训练和辅助标签")
     p.add_argument("--development", action="store_true", help="另导出 A02 的复听训练侧评估视图")
     args = p.parse_args()

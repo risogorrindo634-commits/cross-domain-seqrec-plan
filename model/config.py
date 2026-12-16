@@ -41,7 +41,7 @@ RESULT_FILE = "result_0.csv"
 PARAM_GROUPS: dict[str, tuple[str, ...]] = {
     "projection": (  # 按域
         "enc.", "mix.", "hinge.", "daily.", "listens.", "hierarchy.", "behavior.",
-        "repertoire.", "listen_values.",
+        "repertoire.", "listen_values.", "direct.",
     ),
     "body": ("body.", "readout.", "residual.", "moe."),  # 共享
     "head": ("head.", "aux_head.", "cuts.", "skip.", "activity.", "window."),  # 按任务
@@ -107,6 +107,7 @@ class ModelConfig:
     moe: bool = False
     #: baseline 屏蔽复听列，observed 单独编码，off 保留原输入结构。
     repertoire: str = "off"
+    direct: str = "off"
     #: control 沿用四项监督，mass 加入有序阈值对应的互斥区间。
     ordinal: str = "off"
     #: 首项为唯一推理任务，后续项只在训练中提供辅助监督。
@@ -273,6 +274,12 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
     projection_skip = model.input_layer == "projection" and model.use_shortcut
     if type(model.use_shortcut) is not bool:
         raise ConfigError("03 §1：线性捷径开关须为布尔值")
+    if model.direct != "off":
+        from model.repertoire_layout import INTERVAL_MODES
+
+        if (model.direct not in INTERVAL_MODES or model.repertoire != "observed"
+                or model.ordinal != "mass" or model.n_layers != 1):
+            raise ConfigError("01 §3、§8：播放时距仅用于单层复听和区间监督")
     if model.repertoire != "off" or model.ordinal != "off":
         from panel_io.repertoire import TASKS
 

@@ -7,13 +7,14 @@ from pathlib import Path
 
 import numpy as np
 
+from gbdt.repertoire_stats import N_STATS, summarize
 from gbdt.yambda import TASK, fit
 from ledger.usage import UsageLedger
 from model.repertoire_layout import check_repertoire, check_windows
 from panel_io.meta import meta_fingerprint
 from panel_io.hashing import SALTS
 from panel_io.reader import UserFilter
-from panel_io.repertoire import TASKS, TRAIN_ENDS, WIDTH
+from panel_io.repertoire import INTERVAL_WIDTH, TASKS, TRAIN_ENDS, WIDTH
 from panel_io.tables import canonical_user_digest
 from panel_io.views import verify_view
 
@@ -23,23 +24,40 @@ THREADS = 12
 SPLIT = dict(purpose="val_split", fraction=0.25, salt=SALTS["val_split"])
 TREE_FILE = "trees.txt"
 # 每周一列出席标志，末尾附原基线的四项固定汇总，见 gbdt.yambda。
-FEATURES = 12 * (WIDTH + 1) + 4
+def feature_width(width, augmented=False):
+    if width not in (WIDTH, INTERVAL_WIDTH) or type(augmented) is not bool:
+        raise ValueError("01 §3：树只接收已登记的复听或播放时距布局")
+    return 12 * (width + 1) + 4 + (N_STATS if augmented else 0)
 
 
-def flatten(batch):
+FEATURES = feature_width(WIDTH)
+LAYOUTS = tuple(feature_width(w, a) for w in (WIDTH, INTERVAL_WIDTH) for a in (False, True))
+
+
+def check_layout(meta):
+    # 宽度只选择候选布局，再逐列检查分组、变换、周期和数据来源。
+    mode = "fine" if len(meta.columns) == INTERVAL_WIDTH else "off"
+    check_repertoire(meta, "observed", mode)
+
+
+def flatten(batch, *, augmented=False):
     """不读取标签，不丢掉面板末尾的复听列。顺序为用户、周期、出席及数值列。"""
     n = batch.n_real
     if (
-        batch.label is not None or batch.numeric.shape[1:] != (12, WIDTH)
+        batch.label is not None or batch.numeric.ndim != 3 or batch.numeric.shape[1] != 12
+        or batch.present.shape != (len(batch.numeric), 12, 1)
         or not np.all(batch.pad_mask[:n] == 1) or not np.all(batch.pad_mask[n:] == 0)
     ):
         raise ValueError("01 §3、§8：树的展平入口只接收去掉标签的完整复听批次")
+    expected = feature_width(batch.numeric.shape[2], augmented)
     z = np.concatenate([batch.present[:n], batch.numeric[:n]], axis=2)
     q = np.expm1(z[:, :, 3])
     h = q[:, -4:].sum(1)
     simple = np.column_stack([h, q[:, -1], (h + 1) / (q[:, -8:-4].sum(1) + 1), (q == 0).sum(1)])
     x = np.column_stack([z.reshape(n, -1), simple]).astype(np.float32)
-    if x.shape != (n, FEATURES) or not np.isfinite(x).all():
+    if augmented:
+        x = np.column_stack((x, summarize(batch.numeric[:n, :, :WIDTH], batch.present[:n])))
+    if x.shape != (n, expected) or not np.isfinite(x).all():
         raise ValueError("01 §6：复听矩阵列数或数值异常")
     return x
 
@@ -60,7 +78,7 @@ def training_views(train, ledger):
     for anchor in TRAIN_ENDS:
         path = train / anchor
         meta = ledger.register(path)
-        check_repertoire(meta, "observed")
+        check_layout(meta)
         if (
             meta.anchor != anchor or tuple(meta.tasks) != TASKS
             or not verify_view(path, meta.panel_id, "train")
@@ -74,7 +92,7 @@ def training_views(train, ledger):
     return metas, views
 
 
-def fill(rows, labels, readers):
+def fill(rows, labels, readers, *, augmented=False):
     anchors, seen, cursor = [], set(), 0
     for meta, reader in readers:
         users = []
@@ -83,7 +101,7 @@ def fill(rows, labels, readers):
             if not n or batch.label.shape != (len(batch.pad_mask),) or not np.isin(batch.label[:n], (0, 1)).all():
                 raise ValueError("01 §8：训练批次为空或主任务标签非二值")
             users.extend(batch.user_id[:n])
-            rows[cursor:cursor + n] = flatten(batch._replace(label=None))
+            rows[cursor:cursor + n] = flatten(batch._replace(label=None), augmented=augmented)
             labels[cursor:cursor + n] = batch.label[:n]
             cursor += n
         if not users or users != sorted(users) or len(users) != len(set(users)) or set(users) != reader.selected_users:
@@ -96,7 +114,7 @@ def fill(rows, labels, readers):
     return anchors, len(seen)
 
 
-def run(train, out, seed):
+def run(train, out, seed, *, augmented=False):
     import lightgbm as lgb
 
     if seed not in SEEDS or out.resolve().is_relative_to(train.resolve()):
@@ -104,6 +122,7 @@ def run(train, out, seed):
     started = time.monotonic()
     ledger = UsageLedger()
     metas, views = training_views(train, ledger)
+    size = feature_width(len(metas[0].columns), augmented)
     readers = [(m, open_split(ledger, m, seed, development=False)) for m in metas]
     count = sum(r.n_users for _, r in readers)
     if not count:
@@ -111,30 +130,30 @@ def run(train, out, seed):
     out.mkdir(parents=True, exist_ok=False)
     # 数据量由实际入选人数决定。写入分片时只驻留一个批次，临时文件随作用域回收。
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        rows = np.memmap(Path(tmp) / "rows", mode="w+", dtype=np.float32, shape=(count, FEATURES))
+        rows = np.memmap(Path(tmp) / "rows", mode="w+", dtype=np.float32, shape=(count, size))
         labels = np.empty(count, dtype=np.int64)
-        anchors, people = fill(rows, labels, readers)
+        anchors, people = fill(rows, labels, readers, augmented=augmented)
         model = fit(rows, labels, seed, 31, ROUNDS[-1], threads=THREADS)
-        if model.num_feature() != FEATURES or model.current_iteration() != ROUNDS[-1]:
+        if model.num_feature() != size or model.current_iteration() != ROUNDS[-1]:
             raise ValueError("03 §1：树模型列宽或实际训练轮数不符，不能把短模型当作完整前缀")
         model.save_model(str(out / TREE_FILE))
         del rows
     return dict(
         task=TASK, seed=seed, device="cpu", params=model.params, rounds=ROUNDS, version=lgb.__version__,
-        train_rows=count, train_users=people, views=views, val_split=SPLIT, features=FEATURES,
+        train_rows=count, train_users=people, views=views, val_split=SPLIT, features=size, augmented=augmented,
         anchors=anchors, data_usage=ledger.to_json(), meta_fingerprint=meta_fingerprint(metas[0]),
         seconds=time.monotonic() - started,
     )
 
 
-def predict_prefixes(features, model, out):
+def predict_prefixes(features, model, out, width=FEATURES):
     """单独加载 LightGBM。矩阵由评估进程在临时目录中按同批用户顺序写入。"""
     import lightgbm as lgb
 
     tree = lgb.Booster(model_file=str(model))
-    if tree.num_feature() != FEATURES or tree.current_iteration() != ROUNDS[-1]:
+    if width not in LAYOUTS or tree.num_feature() != width or tree.current_iteration() != ROUNDS[-1]:
         raise ValueError("03 §1：树文件的列数或轮数与报告不符")
-    rows = np.memmap(features, mode="r", dtype=np.float32).reshape(-1, FEATURES)
+    rows = np.memmap(features, mode="r", dtype=np.float32).reshape(-1, width)
     scores = np.empty((len(ROUNDS), len(rows)), dtype=np.float64)
     for i, n in enumerate(ROUNDS):
         for start in range(0, len(rows), 4096):
@@ -150,4 +169,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     for key in ("features", "model", "out"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--width", type=int, choices=LAYOUTS, default=FEATURES)
     predict_prefixes(**vars(parser.parse_args()))

@@ -58,6 +58,8 @@ from model.mixer import ColumnMixer, SingleProjection, mix_columns
 from model.norm import PerPositionNormalizer
 from model.ordinal import ordered
 from model.repertoire import Repertoire
+from model.direct import Direct
+from panel_io.repertoire import INTERVAL_WIDTH
 from model.residual import HingeProjection, ResidualBlock
 from model.session import BehaviorEncoder
 from panel_io.item_context import BASE, WIDTH
@@ -170,6 +172,8 @@ def shared_columns(cfg: ModelConfig, plan: ColumnPlan) -> ColumnPlan:
 
     共享层不能给消融组开旁路。保留完整列清单供归一化、布局校验和权重重载使用。
     """
+    if cfg.direct != "off" and cfg.repertoire != "observed":
+        raise ModelError("01 §3：时距模式必须和复听历史同时启用")
     modes = (cfg.repertoire, cfg.behavior, cfg.hierarchy, cfg.listen_mode)
     count = sum(mode != "off" for mode in modes)
     if not count:
@@ -189,7 +193,7 @@ def shared_columns(cfg: ModelConfig, plan: ColumnPlan) -> ColumnPlan:
         if plan.n_enum or (cfg.input_layer == "projection" and cfg.use_shortcut):
             raise ModelError("01 §3：会话模式、曲库和分层布局不接受枚举列或投影捷径")
         if cfg.repertoire != "off":
-            width = REPERTOIRE_WIDTH
+            width = REPERTOIRE_WIDTH if cfg.direct == "off" else INTERVAL_WIDTH
         elif cfg.behavior != "off":
             width = SESSION_WIDTH
         else:
@@ -317,6 +321,10 @@ class PanelNet(nn.Module):
         if cfg.repertoire == "observed":
             with torch.random.fork_rng(devices=[]):
                 self.repertoire = Repertoire(cfg.d_model, cfg.dropout)
+        self.direct = None
+        if cfg.direct not in ("off", "masked"):
+            with torch.random.fork_rng(devices=[]):
+                self.direct = Direct(cfg.d_model, cfg.direct)
 
     # ------------------------------------------------------------------ 前向
 
@@ -392,7 +400,10 @@ class PanelNet(nn.Module):
         if self.window is not None:
             r = r + self.window(batch.numeric, batch.present)
         if self.repertoire is not None:
-            r = r + self.repertoire(batch.numeric, batch.present)
+            # 复听、基础列捷径和时距依次隔离。屏蔽时距不能通过完整数值矩阵绕回主干。
+            r = r + self.repertoire(batch.numeric[:, :, :REPERTOIRE_WIDTH], batch.present)
+        if self.direct is not None:
+            r = r + self.direct(batch.numeric, batch.present)
         state = self.residual(r + static)
         if self.moe is not None:
             state = self.moe(state, batch.numeric, batch.present)
