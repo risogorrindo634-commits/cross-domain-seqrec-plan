@@ -400,6 +400,16 @@ def main(argv: list[str] | None = None) -> int:
         "data_usage": ledger.to_json(),
         "ledger": ledger.stamp(),
     }
+    if recipe.train.ema_samples:
+        report["parameter_ema"] = {
+            "decay_samples": recipe.train.ema_samples,
+            "updates": sum(row.ema_updates for row in history),
+            "valid_samples": sum(row.n_train for row in history),
+            "applied_after_epoch": history[-1].epoch,
+        }
+        report["early_stopping"]["note"] = (
+            "04 §3.2：固定训满所有轮次，在最后一次验证前写回参数平均，不按指标选择权重"
+        )
     if cache_report is not None:
         report["memory"]["device_cache"] = cache_report
     if routing is not None:

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -158,10 +159,19 @@ class TrainConfig:
     init_groups: tuple[str, ...] = ()
     #: 登记过的消融名，只进报告，不改代码路径。
     ablation: str | None = None
+    #: 按有效样本计的参数指数移动平均时间常数。零关闭。
+    ema_samples: int = 0
+
+    def __post_init__(self) -> None:
+        # 拒绝布尔值和转成浮点数会溢出的整数，避免训练到第一次更新才出错。
+        if type(self.ema_samples) is not int or not 0 <= self.ema_samples <= sys.float_info.max:
+            raise ConfigError("03 §3：ema_samples 必须是浮点范围内的非负整数，0 表示关闭参数平均")
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
         out["init_groups"] = list(self.init_groups)
+        if not self.ema_samples:
+            out.pop("ema_samples")  # 旧配方的报告结构保持不变。
         return out
 
 

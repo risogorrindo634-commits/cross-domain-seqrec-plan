@@ -115,6 +115,7 @@ class EpochMetrics:
     val_ap: float | None = None
     n_val: int = 0
     seconds: float = 0.0
+    ema_updates: int = 0
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -127,6 +128,7 @@ class EpochMetrics:
             "val_ap": None if self.val_ap is None else round(self.val_ap, 6),
             "n_val": self.n_val,
             "seconds": round(self.seconds, 3),
+            **({"ema_updates": self.ema_updates} if self.ema_updates else {}),
         }
 
 
@@ -330,6 +332,34 @@ def epoch_lr(cfg: TrainConfig, epoch: int) -> float:
     return cfg.lr * (0.55 + 0.45 * math.cos(phase))
 
 
+class _ParameterEMA:
+    """按主任务有效样本数平滑可训练参数。冻结参数和归一化统计量保持原值。"""
+
+    def __init__(self, model: nn.Module, samples: int):
+        self.samples = samples
+        self.params = [(p, p.detach().clone()) for p in model.parameters() if p.requires_grad]
+        self.updates = 0
+        self.finished = False
+
+    @torch.no_grad()
+    def record(self, n: float) -> None:
+        if self.finished or not (n > 0 and float(n).is_integer()):
+            raise TrainError("01 §8、03 §3：每次参数平均必须对应一次非空的有效更新")
+        # 尾批、补位和未知标签都影响实际样本数。按样本计时，改变批大小仍能解释衰减尺度。
+        alpha = -math.expm1(-n / self.samples)
+        for p, avg in self.params:
+            avg.mul_(1.0 - alpha).add_(p, alpha=alpha)
+        self.updates += 1
+
+    @torch.no_grad()
+    def finish(self) -> None:
+        if self.finished or not self.updates:
+            raise TrainError("03 §3：只有完成过更新的参数平均可以在训练结束时结算一次")
+        for p, avg in self.params:
+            p.copy_(avg)
+        self.finished = True
+
+
 def train_epochs(
     model: PanelNet,
     *,
@@ -344,12 +374,14 @@ def train_epochs(
     内部口径的选模（审视（二）、04 §3.2）。
     """
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
+    ema = _ParameterEMA(model, cfg.ema_samples) if cfg.ema_samples else None
     history: list[EpochMetrics] = []
     for epoch in range(1, cfg.epochs + 1):
         for group in optimizer.param_groups:
             group["lr"] = epoch_lr(cfg, epoch)
         started = time.perf_counter()
         model.train()
+        prior_updates = ema.updates if ema is not None else 0
         total, main_total, n_total = 0.0, 0.0, 0.0
         for batch in iter_tensor_batches(train_reader, device):
             optimizer.zero_grad(set_to_none=True)
@@ -365,13 +397,16 @@ def train_epochs(
                 if n_main != n:
                     raise TrainError("01 §8：联合监督与主任务损失的有效人数不同")
             else:
-                loss, n = masked_bce(model(batch), batch)
+                # 与联合训练保持一致，当前标签只交给损失函数（01 §8）。
+                loss, n = masked_bce(model(batch._replace(label=None)), batch)
                 main = loss.detach()
             if n > 0:
                 if cfg.forecast_weight:
                     loss = loss + cfg.forecast_weight * historical_loss(model, batch)
                 loss.backward()
                 optimizer.step()
+                if ema is not None:
+                    ema.record(n)
             total += float(loss.item()) * n
             main_total += float(main.item()) * n
             n_total += n
@@ -380,8 +415,12 @@ def train_epochs(
                 "训练集里没有一个可用样本：检查 --panel 的 labels 表里 split = 'train'"
                 " 的人群是不是空的，或者 val_fraction 是不是把人全切到验证集去了"
             )
+        # 只在最后一轮验证前写回，后续路由统计、保存和独立推理因此使用同一份权重。
+        if ema is not None and epoch == cfg.epochs:
+            ema.finish()
         row = EpochMetrics(
             epoch=epoch, train_loss=total / n_total,
+            ema_updates=ema.updates - prior_updates if ema is not None else 0,
             train_main_bce=main_total / n_total, n_train=int(n_total),
         )
         if val_reader is not None:
