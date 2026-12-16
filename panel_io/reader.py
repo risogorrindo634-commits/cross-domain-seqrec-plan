@@ -421,8 +421,29 @@ class PanelReader:
     @contextmanager
     def stage_features(self, directory: Path) -> Iterator[None]:
         """03 §4.1：只留一片特征，按种子指定的行序散写，随后逐批顺读。"""
-        if self.stream_order == "default" or self._index is None or self._staged is not None:
-            raise ValueError("03 §1：只有尚未暂存的显式分片训练读序能申请临时文件")
+        if self.stream_order == "default":
+            raise ValueError("03 §1：只有显式分片训练读序能申请训练临时文件")
+        with self._stage_rows(directory):
+            yield
+
+    @contextmanager
+    def stage_validation(self, directory: Path) -> Iterator[None]:
+        """复用训练侧哈希留出的特征。顺序、标签和补位仍由该读取器提供。"""
+        selection = self.user_filter
+        if (
+            self.split != "train" or self.task is None or self.auxiliary
+            or self.stream_order != "default" or self.shuffle
+            or selection is None or selection.purpose != "val_split" or selection.complement
+        ):
+            raise ValueError("01 §8、03 §1：只允许未洗牌的训练侧验证用户和单一主任务")
+        with self._stage_rows(directory):
+            yield
+
+    @contextmanager
+    def _stage_rows(self, directory: Path) -> Iterator[None]:
+        """03 §4.1：每个读取器按自己的选中顺序暂存一份特征，训练和验证各自独立。"""
+        if self._index is None or self._staged is not None:
+            raise ValueError("03 §1：只有尚未暂存的分片读取器能申请临时文件")
         row_bytes = np.empty((1, *self._row_shape), dtype=self._row_dtype).nbytes
         destinations = {u: i * row_bytes for i, u in enumerate(self._order)}
         # 不通过外部路径接受缓存。文件不含标签或用户 ID，异常退出也由上下文关闭。
@@ -509,7 +530,7 @@ class PanelReader:
         )
 
     def __iter__(self) -> Iterator[PanelBatch]:
-        if self.stream_order != "default":
+        if self._staged is not None or self.stream_order != "default":
             yield from self._staged_batches()
             return
         if self._index is not None:

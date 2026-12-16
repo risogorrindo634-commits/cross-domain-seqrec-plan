@@ -141,3 +141,95 @@ def test_invalid_order_recipe(tmp_path):
     path.write_text('{"model":{"tasks":["primary"]},"train":{"stream_order":true}}')
     with pytest.raises(ConfigError, match="03 §3"):
         load_recipe(path, tasks=("primary",))
+
+
+@pytest.mark.parametrize("mode", ["features", "ladder", "train", "aux", "shuffle", "dense", "default"])
+def test_reject_invalid_validation_stage(tmp_path, mode):
+    """只有账本中的单任务分片验证读取器能暂存其特征。"""
+    path = tmp_path / "p"
+    panel = _split(path)
+    book = UsageLedger()
+    if mode == "dense":
+        meta = book.register(meta=panel.meta(), source=panel.source())
+    else:
+        meta = book.register(path)
+    select = UserFilter(
+        fraction=0.25, purpose="ladder" if mode == "ladder" else "val_split",
+        complement=mode == "train",
+    )
+    if mode == "features":
+        reader = book.open_features(meta, "inference", user_filter=select)
+    else:
+        reader = book.open_labels(
+            meta, "primary", "finetune", "train", shuffle=mode == "shuffle",
+            auxiliary=("aux",) if mode == "aux" else (),
+            user_filter=None if mode == "default" else select,
+        )
+    with pytest.raises(ValueError, match="03 §1"), reader.stage_validation(tmp_path):
+        pass
+
+
+def test_truncated_validation_and_retry(tmp_path):
+    path = tmp_path / "p"
+    _split(path)
+    book = UsageLedger()
+    reader = book.open_labels(
+        book.register(path), "primary", "finetune", "train",
+        user_filter=UserFilter(fraction=0.25, purpose="val_split"),
+    )
+    with pytest.raises(OSError, match="03 §4.1"), reader.stage_validation(tmp_path):
+        handle = reader._staged
+        handle.truncate(0)
+        list(reader)
+    assert handle.closed and reader._staged is None
+    with reader.stage_validation(tmp_path):
+        assert sum(b.n_real for b in reader) == reader.n_users > 0
+
+
+@pytest.mark.parametrize("one_class", [False, True])
+def test_validation_one_forward_per_batch(tmp_path, one_class):
+    """02 §8、03 §3：同一批只前向一次。拿不到标签、无补位，且与逐项调用评测器一致。"""
+    torch = pytest.importorskip("torch")
+    from evaluator.metrics import weighted_ap, weighted_auc
+    from model.loop import evaluate, score_reader
+
+    path = tmp_path / "p"
+    _split(path)
+    ledger = UsageLedger()
+    reader = ledger.open_labels(
+        ledger.register(path), "primary", "finetune", "train", batch_size=7,
+        user_filter=UserFilter(fraction=0.65, purpose="val_split"),
+    )
+
+    class Model(torch.nn.Module):
+        calls = 0
+
+        def forward(self, batch):
+            assert batch.label is None
+            assert not self.training
+            self.calls += 1
+            return batch.numeric[:, 0, 0] * batch.present[:, 0, 0]
+
+    class Once:
+        used = False
+
+        def __iter__(self):
+            assert not self.used
+            self.used = True
+            for batch in reader:
+                yield batch._replace(label=np.zeros_like(batch.label)) if one_class else batch
+
+    model = Model()
+    device = torch.device("cpu")
+    with reader.stage_validation(tmp_path):
+        loss, auc, ap, n = evaluate(model, Once(), device)
+        assert np.isfinite(loss) and n == reader.n_users and model.calls == len(reader)
+        ref = score_reader(model, Once(), device)
+        assert len(ref.label) == len(ref.user_id) == len(ref.score) == n
+        assert "" not in ref.user_id
+        if one_class:
+            assert auc is ap is None
+        else:
+            labels, scores = np.asarray(ref.label), np.asarray(ref.score)
+            assert auc == weighted_auc(labels, scores)
+            assert ap == weighted_ap(labels, scores)

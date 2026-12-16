@@ -306,3 +306,45 @@ def test_train_and_predict_from_isolated_mixed_parts(tmp_path, monkeypatch, data
     )
     users = pd.read_csv(out / "result_0.csv", dtype={"USER_ID": str})["USER_ID"]
     assert users.is_unique and set(users) == set(panel.eval_users["churn"].user_id)
+
+
+@pytest.mark.parametrize("pad", [False, True])
+def test_validation_replay_only_decodes_once(tmp_path, monkeypatch, pad):
+    """03 §4.1：临时文件只含特征，含跨片尾部、缺失、超出单精度整数精度的枚举。"""
+    _, path = _parts(tmp_path)
+    book = UsageLedger()
+    meta = book.register(path)
+    reader = book.open_labels(
+        meta, "a", "finetune", "train", batch_size=5, pad_last=pad,
+        user_filter=UserFilter(fraction=0.6, purpose="val_split"),
+    )
+    before = reader.order_fingerprint(), book.to_json(), tuple(dict(row) for row in book.reads)
+    reference = list(reader)
+    out = tmp_path / "out"
+    out.mkdir()
+    original = reader._read_part
+    visited = []
+
+    def count(path):
+        visited.append(path)
+        return original(path)
+
+    monkeypatch.setattr(reader, "_read_part", count)
+    with reader.stage_validation(out):
+        handle = reader._staged
+        row_bytes = np.empty(reader._row_shape, dtype=reader._row_dtype).nbytes
+        assert handle.seek(0, 2) == reader.n_users * row_bytes
+        assert set(reader._row_dtype.names) == {"numeric", "present", "enum", "hist"}
+        assert visited and len(visited) == len(set(visited))
+        calls = len(visited)
+        for _ in range(3):
+            for new, old in zip(reader, reference, strict=True):
+                for x, y in zip(new, old, strict=True):
+                    np.testing.assert_equal(x, y)
+        assert len(visited) == calls
+        with pytest.raises(ValueError, match="03 §1"), reader.stage_validation(out):
+            pass
+    assert handle.closed and reader._staged is None and not list(out.iterdir())
+    assert (reader.order_fingerprint(), book.to_json(), book.reads) == before
+    assert sum(b.n_real for b in reader) == reader.n_users
+    assert len(visited) == 2 * calls
