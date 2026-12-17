@@ -19,18 +19,20 @@ TASKS = ("drop_50", "silent_1w", "drop_days_50", "drop_75",
 WEEK_TARGETS = tuple(f"partial_07_{k:02}" for k in range(1, 9))
 
 
-def _base(reference):
-    recipe(reference)
-    model, train = reference["model"], reference["train"]
+def vq_reference():
+    """03§5.1：复验单独发起的六臂请求时也必须能从登记定义重建完整配方。"""
     # 配方名不足以标识实验。任务位置决定区间概率的含义，EMA 与读序也须固定。
     expected = dict(activity="qualified", input_layer="projection", n_bins=0, d_model=64, n_heads=4,
                     n_layers=1, dropout=0.3, use_shortcut=False, hinge=True, moe=True, tasks=list(TASKS),
                     repertoire="observed", ordinal="mass", direct="fine", taste="quality")
     settings = dict(batch_size=2048, epochs=10, lr=0.002, val_fraction=0.25, weight_decay=0.0001,
                     cosine_decay=True, joint=True, aux_weight=0.5, stream_order="global", ema_samples=466000)
-    require(set(reference) == {"name", "model", "train"} and reference["name"] == "joint_VQ"
-            and digest(model) == digest(expected)
-            and digest(train) == digest(settings), "03§5.1：VQ 对照、监督顺序、初始化或训练设置发生改变")
+    return dict(name="joint_VQ", model=expected, train=settings)
+
+
+def _base(reference):
+    recipe(reference)
+    require(digest(reference) == digest(vq_reference()), "03§5.1：VQ 对照、监督顺序、初始化或训练设置发生改变")
 
 
 def variant(reference, train_ends, tasks, moe):
@@ -78,6 +80,19 @@ def matrix(reference: dict, profile: str):
 def comparison_protocol():
     return dict(seeds=list(SEEDS), n_boot=1000, bootstrap_seed=0, expect="更高", delta=0.002,
                 mode="strict", view="oot", check_fusion=False, frozen_weights=True)
+
+
+def vq_order(arms, route):
+    """04§4：反馈只影响先运行哪一路，不能更换待研究的主候选。"""
+    return sorted(arms, key=lambda name: (not name.endswith("-" + route), arms[name]["n_tasks"]))
+
+
+def vq_questions(base):
+    """04§3：先前任务与新问题使用不同的登记标识，共用同一组单因素比较。"""
+    return [dict(candidate=x["candidate"], reference=x["reference"], factor=x["factor"],
+                 hypothesis=("保持任务不变，专家路由是否有益？" if x["factor"] == "moe"
+                             else "保持路由不变，增加任务监督是否有益？"))
+            for x in base["comparisons"]]
 
 
 def followup_questions():

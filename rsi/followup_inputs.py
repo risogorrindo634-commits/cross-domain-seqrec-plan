@@ -1,4 +1,4 @@
-"""M9 §10、04 §3：把七天、曲目和权重平均的后续假设逐个绑定到获准开发视图。
+"""M9 §10、04 §3：把监督与路由、七天、曲目和权重平均的后续假设逐个绑定到获准开发视图。
 
 独立准备端核验共同历史的逐行内容、划分和主辅标签，提供只读清单与另行取得的字节摘要。
 编排器不打开标签，复验原始问题、训练侧视图指纹、时期、名单和全部可见输入。只生成草案。
@@ -19,8 +19,9 @@ def _prior(graph, matrix, train, evaluation):
     require(digest(body) == graph["graph_sha256"] == matrix["source"]["graph_sha256"],
             "03§5.1：父任务清单变化")
     route = matrix["decision"]["routing"]
-    for n in (1, 11):
-        arm = f"tasks{n}-{route}"
+    parents = ([(name, 1) for name in first_round.NETWORKS] if graph["matrix_sha256"] is None
+               else [(f"tasks{n}-{route}", n) for n in (1, 11)])
+    for arm, n in parents:
         jobs = [j for j in graph["jobs"] if j["arm"] == arm]
         seeds = matrix["protocol"]["seeds"]
         inputs = [v["view_sha256"] for v in train["346"][str(n)]]
@@ -59,7 +60,23 @@ def _request(row, window):
     return requests
 
 
+def _vq(graph, matrix, evidence, catalog, views):
+    """01§8、04§3：复用十七份投影的校验，不由宿主查看各监督版本的标签值。"""
+    fields(catalog, "schema_version scope matrix_sha256 same_primary same_auxiliary rows_identical projections")
+    require(catalog["schema_version"] == "m9-vq-continuation-catalog-v1"
+            and catalog["scope"] == matrix["scope"] and catalog["matrix_sha256"] == digest(matrix)
+            and matrix["required_tree_widths"] == [346] and matrix["schedule"] == windows.schedule("five")
+            and catalog["rows_identical"] is catalog["same_primary"] is catalog["same_auxiliary"] is True,
+            "01§5、04§3：缺原主任务、共同监督或五窗六臂的行级核验")
+    validated = projections.bind(space.vq_reference(), "five", evidence, catalog["projections"], views)
+    return _bindings(graph, matrix, {"346": validated["train"]}, {"346": validated["evaluation"]},
+                     item_sha256=validated["item_sha256"], evidence_sha256=validated["evidence_sha256"],
+                     vq_matrix_sha256=validated["matrix_sha256"])
+
+
 def _bind(graph, matrix, evidence, catalog, views):
+    if graph["matrix_sha256"] is None:
+        return _vq(graph, matrix, evidence, catalog, views)
     coverage = windows.verify(evidence, profile="five")
     fields(catalog, "schema_version scope matrix_sha256 evidence_sha256 item_sha256 windows")
     require(catalog["schema_version"] == "m9-followup-catalog-v1"
@@ -95,6 +112,11 @@ def _bind(graph, matrix, evidence, catalog, views):
             else:
                 evaluation[str(width)].append(info)
     require(len(shared) == 1, "04§3：共同 311 列的元数据不一致")
+    return _bindings(graph, matrix, train, evaluation, common_columns_sha256=shared.pop(),
+                     item_sha256=item_sha, evidence_sha256=coverage["evidence_sha256"])
+
+
+def _bindings(graph, matrix, train, evaluation, **details):
     _prior(graph, matrix, train, evaluation)
     bindings = {}
     for name in matrix["order"]:
@@ -106,8 +128,7 @@ def _bind(graph, matrix, evidence, catalog, views):
         bindings[name] = dict(recipe_sha256=arm["recipe_sha256"], columns=arm["columns"],
                               tasks=arm["n_tasks"], train=[v["view_sha256"] for v in sources],
                               inference=[v["view_sha256"] for v in evaluation[width]])
-    return dict(train=train, evaluation=evaluation, bindings=bindings, common_columns_sha256=shared.pop(),
-                item_sha256=item_sha, evidence_sha256=coverage["evidence_sha256"])
+    return dict(train=train, evaluation=evaluation, bindings=bindings, **details)
 
 
 def prepare(code, graph, packet, packet_sha256, ledger, *, evidence, catalog, catalog_sha256, views,

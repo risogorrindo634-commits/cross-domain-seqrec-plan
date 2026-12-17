@@ -132,9 +132,11 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
     guard.disjoint(code, trust, inbox, views)
     if prior is not None:
         fields(prior, "graph packet packet_sha256 ledger catalog_sha256")
-        _policy(next_out is None and all(v is not None for v in prior.values()), "原凭据须齐全，后续轮不自动再提案")
+        _policy(all(v is not None for v in prior.values()), "原凭据须齐全")
         for key in ("graph", "packet", "ledger"):
             guard.disjoint(plain(prior[key]), work, ledger)
+            if next_out is not None:
+                guard.disjoint(plain(prior[key]), plain(next_out))
     if next_out is not None:
         for path in (code, trust, inbox, work, ledger, guard.SOURCE, evidence, catalog, views):
             guard.disjoint(plain(path), plain(next_out))
@@ -152,6 +154,8 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
     else:
         tune = followup_inputs.prepare(**settings, **prior, evidence=evidence, catalog=catalog)
         _policy(tune["proposal"]["scope"] == permit["scope"], "新授权与原回传所处范围不一致")
+        _policy(next_out is None or tune["schema_version"] == followup_study.VQ_SCHEMA,
+                "仅六臂的完整回传可以接续到九臂草案")
     request = _request("tune", permit, tune, None)
     summary = dict(scope=permit["scope"], round_id=permit["round_id"], study_sha256=tune["study_sha256"],
                    registrable=False, promoted=False, training_authorized=False)
@@ -168,7 +172,8 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
     if prior is not None:
         # 04§3：原树为冻结角色。训练留出重跑若改选其他配置，不得沿用原挑战问题。
         parent = notes._document(prior["graph"])
-        _policy(parent["graph_sha256"] == notes._document(prior["packet"], prior["packet_sha256"])["graph_sha256"],
+        previous = notes._document(prior["packet"], prior["packet_sha256"])
+        _policy(parent["graph_sha256"] == previous["graph_sha256"],
                 "父轮清单在交接中变化")
         frozen_control.same_reference(parent, graph)
     _publish(work / "tune-response.json", trained)
@@ -181,6 +186,8 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
             "反馈来自其他环境、版本或研究范围")
     notes.verify(graph, packet)
     _bind_records(tune, trained["payload"], packet)
+    if prior is not None:
+        frozen_control.check_retraining(previous, packet)
     _publish(work / "study-response.json", reported)
     _publish(work / "graph.json", graph)
     _publish(work / "packet.json", packet)
