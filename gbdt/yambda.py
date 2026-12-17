@@ -10,6 +10,7 @@ import pandas as pd
 
 from adapters.layout import JOINT_ANCHORS, LAYOUTS, VK, check_clusters
 from evaluator.metrics import weighted_auc
+from gbdt.activity import qualified_summary
 from panel_io.hashing import keep_fraction
 from panel_io.tables import open_panel
 from panel_io.views import verify_view
@@ -85,9 +86,7 @@ def read_matrix(path, anchor, *, scale=None, scratch=None):
     if not found.all():
         raise ValueError("01 §10：清单有缺人")
     # 简单对照只看有效次数。第三列是按周有效次数，第一通道是 present。
-    q = np.expm1(x[:, :, 3])
-    h = q[:, -4:].sum(1)
-    simple = np.column_stack([h, q[:, -1], (h + 1) / (q[:, -8:-4].sum(1) + 1), (q == 0).sum(1)])
+    simple = qualified_summary(x[:, :, 3])
     if scratch is None:
         all_x = np.column_stack([x.reshape(len(users), -1), simple])
     else:
