@@ -132,6 +132,15 @@ def test_train_report_records_no_early_stopping(trained):
     assert all(u.get("use") != "early_stop" for u in report["data_usage"])
 
 
+def test_training_distinguishes_interface_from_input_format(trained, panel_dir):
+    """00§5：旧面板不得因为重新训练就被标成新版数据。"""
+    meta = PanelMeta.load(panel_dir)
+    for name in (TRAIN_REPORT_FILE, CONFIG_FILE):
+        result = json.loads((trained / name).read_bytes())
+        assert result["panel_contract_versions"] == {meta.panel_id: meta.contract_version}
+        assert result["contract_target"] == "1.0"
+
+
 def test_data_usage_cutoffs_follow_the_contract(trained, panel_dir):
     """01 §9：读特征取 feature_end，读标签取该任务的 available_at。"""
     report = json.loads((trained / TRAIN_REPORT_FILE).read_text(encoding="utf-8"))
@@ -355,6 +364,7 @@ def test_predict_report_has_the_required_fields(tmp_path, trained, panel_dir):
     assert report["users_per_second"] > 0
     meta = PanelMeta.load(panel_dir)
     assert report["model_latest_cutoff"] == meta.tasks["churn"].available_at
+    assert report["panel_contract_version"] == meta.contract_version
 
 
 def test_predict_errors_and_writes_nothing_when_a_user_is_missing(tmp_path, trained, panel_dir):
