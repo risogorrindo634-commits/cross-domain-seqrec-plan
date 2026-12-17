@@ -15,7 +15,7 @@
 3. [`README.md`](./README.md)：目录职责和四条常用命令。
 4. 你要改的那个包里的模块 docstring。写代码时的判断理由多半写在那里，不在这个文件里。
 
-六份契约分别是：01 数据、02 评测、03 运行时、04 教训、05 边界、06 工程参照。
+契约 1.0 共八份：00 宪法，01 数据、02 评测、03 运行、04 科研、05 迁移五份正式契约，06 经验库与 07 工程实践两份参考资料。旧编号的对照见 [`contracts/README.md`](./contracts/README.md)。
 
 ## 二、三条红线
 
@@ -47,7 +47,7 @@
 | 权重走 safetensors，不许 pickle | 03 §1 | `model/net.py`；测试查没有 `.pt` / `.pkl` |
 | 三套哈希盐互不相同 | 审视（三） | `panel_io/hashing.py` |
 | 配方是 JSON，没有 yaml | 03 §2 白名单里没有 yaml | `model/config.py` 的 `load_recipe` 直接拒 |
-| 不做早停、不按测试集挑 epoch | 04 §3.2，审视（二） | `use` 枚举里没有 `early_stop`，`recipe` 里没有 `patience`，两者都会报错 |
+| 不做早停、不按测试集挑 epoch | 06§3#2，审视（二） | `use` 枚举里没有 `early_stop`，`recipe` 里没有 `patience`，两者都会报错 |
 
 ## 四、起环境
 
