@@ -6,14 +6,14 @@ import pytest
 
 pytest.importorskip("pyarrow")
 from adapters.layout import VK
-from rsi.holdout import ARMS, SEEDS, register
-from rsi.run import atomic, read
+from m8_replay.holdout import ARMS, SEEDS, register
+from m8_replay.run import atomic, read
 
 
 def test_refuse_changed_source(tmp_path):
     question = tmp_path / "question.json"
     clusters = tmp_path / "clusters.json"
-    atomic(question, read(Path(__file__).parents[1] / "rsi/vk_q6.json"))
+    atomic(question, read(Path(__file__).parents[1] / "m8_replay/vk_q6.json"))
     atomic(clusters, {"max_period": 11, "centers": [5, 10, 15, 20]})
     for arm in ARMS:
         for seed in SEEDS:

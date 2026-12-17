@@ -267,7 +267,7 @@ def prepare_event(args, plan, arm, seed):
 
 
 if __name__ == "__main__":
-    integrity.require("rsi.run")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
+    integrity.require("m8_replay.run")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     p = argparse.ArgumentParser()
     for key in ("train", "predict", "out"):
         p.add_argument("--" + key, type=Path, required=True)

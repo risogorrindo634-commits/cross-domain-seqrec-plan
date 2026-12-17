@@ -2,7 +2,7 @@
 
 import pytest
 
-from rsi.activity import SEEDS, choose
+from m8_replay.activity import SEEDS, choose
 
 
 def test_choose_complete_and_paired():
@@ -25,7 +25,7 @@ def test_forecast_configuration_and_cutoff(tmp_path):
     import json
     from adapters.layout import VK
     from model.config import ConfigError, load_recipe
-    from rsi.temporal import check_source
+    from m8_replay.temporal import check_source
 
     path = tmp_path / "config.json"
     for w in (-1, 2, "0.1", 0.1):

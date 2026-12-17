@@ -6,8 +6,8 @@ from pathlib import Path
 from statistics import mean
 
 from model.config import load_recipe
-from rsi.check import guard
-from rsi.run import atomic, exclusive, file_hash, read
+from m8_replay.check import guard
+from m8_replay.run import atomic, exclusive, file_hash, read
 from panel_io import integrity
 
 SEEDS = (17, 29, 43)
@@ -59,7 +59,7 @@ def select(models, recipes, out):
 
 
 if __name__ == "__main__":
-    integrity.require("rsi.activity")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
+    integrity.require("m8_replay.activity")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     parser = argparse.ArgumentParser()
     for key in ("models", "recipes", "out"):
         parser.add_argument("--" + key, type=Path, required=True)

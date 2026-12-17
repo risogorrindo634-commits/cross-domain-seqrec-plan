@@ -19,8 +19,8 @@ from pathlib import Path
 from model.config import CONFIG_FILE, TRAIN_REPORT_FILE, load_recipe
 from panel_io.meta import PanelMeta
 from panel_io.views import verify_view
-from rsi.budget import Budget
-from rsi.run import TRAIN_FILES, atomic, digest, exclusive, file_hash, freeze, read
+from m8_replay.budget import Budget
+from m8_replay.run import TRAIN_FILES, atomic, digest, exclusive, file_hash, freeze, read
 from tools.env_policy import BUSINESS_PACKAGES, ENTRY_MODULES
 from panel_io import integrity
 
@@ -486,7 +486,7 @@ def parser():
 
 
 if __name__ == "__main__":
-    integrity.require("rsi.parallel")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
+    integrity.require("m8_replay.parallel")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     results = run(parser().parse_args())
     failures = sum(e["state"] == "failed" for e in results)
     print("已复核", len(results), "次训练，卡时", round(sum(e["card_hours"] for e in results), 5))
