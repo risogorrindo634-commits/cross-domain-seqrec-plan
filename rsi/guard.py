@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -49,43 +50,53 @@ def _capture(cmd, code: Path) -> bytes:
     return result.stdout
 
 
-def check_publication(code: Path, trust: Path | None, report: dict) -> None:
+def _attachments() -> tuple[Path, ...]:
+    control = Path(READONLY_DIRS[0])
+    return control / "SHA256SUMS", control / "ENV_LOCK", Path("PROTECTED_SHA256SUMS")
+
+
+def check_publication(code: Path, trust: Path | None, report: dict | None = None) -> None:
     """00§5.1：本地自洽的清单仍须与发布账号提供的独立只读副本一致。"""
     require(trust is not None, "00§5.1：正式启动需要独立发布副本 --trust-root", "POLICY_BLOCKED")
     trust = plain(trust)
     disjoint(code, trust)
-    control = Path(READONLY_DIRS[0])
-    names = (control / "SHA256SUMS", control / "ENV_LOCK", Path("PROTECTED_SHA256SUMS"))
-    require(report["contract"]["name"] == names[0].name and report["protected"]["name"] == names[2].name,
-            "00§5.1：发布清单名称异常", "POLICY_BLOCKED")
-    for root in (trust, trust / control):
+    names = _attachments()
+    if report is not None:
+        require(report["contract"]["name"] == names[0].name and report["protected"]["name"] == names[2].name,
+                "00§5.1：发布清单名称异常", "POLICY_BLOCKED")
+    for root in (trust, trust / names[0].parent):
         require(plain(root).is_dir() and not os.access(root, os.W_OK),
                 "00§5.1：可信发布目录缺失或可写", "POLICY_BLOCKED")
     for name in names:
         path = plain(trust / name)
-        require(path.is_file() and not os.access(path, os.W_OK) and not path.samefile(code / name)
-                and file_hash(path) == file_hash(code / name), "00§5.1：发布副本可写、同源或不一致", "POLICY_BLOCKED")
+        target = plain(code / name)
+        require(path.is_file() and target.is_file() and not os.access(path, os.W_OK) and not path.samefile(target)
+                and file_hash(path) == file_hash(target), "00§5.1：发布附件缺失、可写、同源或不一致", "POLICY_BLOCKED")
 
 
-def integrity(code: Path, *, formal: bool, trust: Path | None = None) -> dict:
+def _readonly(code: Path) -> None:
+    # 先看权限。只核对受保护目录会漏掉启动时最先导入的 tools 包。
+    require(not os.access(code, os.W_OK) and all((code / name).is_dir() for name in
+            (*READONLY_DIRS, "launcher", "evaluator", "panel_io", "adapters", "tools"))
+            and not any(p.is_symlink() or os.access(p, os.W_OK) for p in code.rglob("*")),
+            "00§5.1、07§1.7：发布目录不完整、可写或含链接", "POLICY_BLOCKED")
+
+
+def _integrity(code: Path, *, formal: bool, trust: Path | None) -> dict:
+    if formal:
+        check_publication(code, trust)
+        _readonly(code)
     strict = ["--strict"] if formal else []
     report = decode(_capture(argv("tools.doctor", "--integrity-only", *strict), code))
     require(report["status"] in ("development", "verified"), "00§5.1：未知发布状态", "POLICY_BLOCKED")
-    if formal or report["status"] == "verified":
+    if formal:
         require(report["status"] == "verified" and report["protected"]["present"]
                 and report["contract"]["present"] and report["env"]["present"],
                 "00§5.1：正式启动缺少可信发布附件", "POLICY_BLOCKED")
         check_publication(code, trust, report)
-        for file in (code, code / report["protected"]["name"]):
-            require(file.exists() and not file.is_symlink() and not os.access(file, os.W_OK),
-                    "00§5.1：正式包根目录或受保护清单可写", "POLICY_BLOCKED")
-        for name in (*READONLY_DIRS, "launcher", "evaluator", "panel_io", "adapters"):
-            root = code / name
-            require(root.is_dir() and not root.is_symlink() and not os.access(root, os.W_OK)
-                    and not any(p.is_symlink() or os.access(p, os.W_OK) for p in root.rglob("*")),
-                    "00§5.1：受保护目录存在可写文件或链接", "POLICY_BLOCKED")
     else:
-        require(trust is None, "00§5.1：已指定可信副本，不能降级到开发模式", "POLICY_BLOCKED")
+        require(trust is None and report["status"] == "development",
+                "00§5.1：开发检出与正式发布不可混用", "POLICY_BLOCKED")
     return report
 
 
@@ -103,15 +114,26 @@ def code_digest(root: Path) -> str:
     return digest({p.relative_to(root).as_posix(): file_hash(p) for p in files})
 
 
-def installed(root: Path) -> tuple[str, str | None]:
-    if not (root / ".installed.json").exists():
+def installed(root: Path) -> tuple[str, str | None, str]:
+    root = plain(root)
+    marker = plain(root / ".installed.json")
+    if not marker.exists():
         # 开发检出也只接受干净工作区。已安装包没有 Git，走下方逐文件核对。
         require((root / ".git").exists(), "07§1.5：需要 Git 检出或安装完成标记", "POLICY_BLOCKED")
         changes = _capture(["git", "status", "--porcelain", "--untracked-files=normal"], root)
         require(not changes, "07§1.5：开发检出有未提交变更", "POLICY_BLOCKED")
-        return _capture(["git", "rev-parse", "HEAD"], root).decode().strip(), None
-    record = read(root / ".installed.json")
-    require(record["kind"] == "code" and record["version"] == root.name, "07§1.2：安装记录与版本目录不符")
+        return _capture(["git", "rev-parse", "HEAD"], root).decode().strip(), None, "development"
+    record = read(marker)
+    locks = {"development": "development.lock", "release": "runtime.lock"}
+    require(record["kind"] == "code" and record["format"] == 1 and record["version"] == root.name
+            and re.fullmatch("[0-9a-f]{7}-[1-9][0-9]*", root.name)
+            and isinstance(record["commit"], str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", record["commit"])
+            and record["commit"].startswith(root.name[:7]) and record["profile"] in locks
+            and record["lock"] == locks[record["profile"]] and record["lock"] in record["files"],
+            "07§1.2、§1.6：安装记录与版本目录不符", "POLICY_BLOCKED")
+    present = [(root / p).is_file() for p in _attachments()]
+    require(all(flag == (record["profile"] == "release") for flag in present),
+            "00§5.1：安装类型与三份发布附件不一致，禁止降级", "POLICY_BLOCKED")
     files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_symlink() or p.is_file()}
     require(files == {".installed.json", *record["files"]}, "07§1.5：代码包文件集不符", "POLICY_BLOCKED")
     for name, entry in record["files"].items():
@@ -119,11 +141,29 @@ def installed(root: Path) -> tuple[str, str | None]:
     env_root = Path(sys.prefix).resolve().parent
     require((env_root / ".installed.json").is_file(), "07§1.2：须使用配套离线包的解释器", "POLICY_BLOCKED")
     env = read(env_root / ".installed.json")
-    require(env["kind"] == "env" and env["profile"] == record["profile"]
+    require(env["kind"] == "env" and env["format"] == 1 and env["profile"] == record["profile"]
+            and env["lock"] == record["lock"] and env["lock"] in env["files"]
             and env["env_id"] == env_root.name and Path(sys.prefix).resolve() == env_root / "venv"
-            and env["env_id"] == record["env_id"] == file_hash(env_root / env["lock"])
+            and env["files"][env["lock"]]["sha256"] == env["env_id"] == record["env_id"]
+            == file_hash(env_root / env["lock"])
             == file_hash(root / record["lock"]), "07§1.2：解释器与代码包环境编号不匹配", "POLICY_BLOCKED")
-    return record["version"], record["env_id"]
+    if record["profile"] == "release":
+        require(file_hash(root / _attachments()[1]) == record["env_id"],
+                "03§2：发布附件与实际安装环境锁不匹配", "POLICY_BLOCKED")
+    return record["version"], record["env_id"], record["profile"]
+
+
+def preflight(code: Path, *, formal: bool = False, trust: Path | None = None) -> tuple[dict, str, str | None]:
+    """07§1.5：先在宿主核对安装记录和独立发布副本，再允许从目标代码目录启动核验器。"""
+    code = plain(code)
+    version, env_id, profile = installed(code)
+    release = profile == "release"
+    require(release or (not formal and trust is None),
+            "00§5.1：正式预检需要配套安装的发布包与可信发布副本", "POLICY_BLOCKED")
+    report = _integrity(code, formal=release, trust=trust)
+    if release:
+        require(report["env"]["env_id"] == env_id, "03§2：实际环境锁与代码包不匹配", "POLICY_BLOCKED")
+    return report, version, env_id
 
 
 def disjoint(*roots: Path) -> None:
@@ -140,10 +180,7 @@ def start(code: Path, work: Path, ledger: Path, *, formal: bool = False, trust: 
     disjoint(SOURCE, work, ledger)
     if trust is not None:
         disjoint(plain(trust), work, ledger)
-    report = integrity(code, formal=formal, trust=trust)
-    version, env_id = installed(code)
-    if report["status"] == "verified":
-        require(env_id and env_id == report["env"]["env_id"], "03§2：代码包与审批锁不符", "POLICY_BLOCKED")
+    report, version, env_id = preflight(code, formal=formal, trust=trust)
     return Runtime(code, work, ledger, report, code_digest(code), version, env_id)
 
 

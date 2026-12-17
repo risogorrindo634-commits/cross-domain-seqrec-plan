@@ -52,6 +52,8 @@ python3 -m rsi.cli views --policy "$POLICY" --work-root "$WORK" --ledger-root "$
 "$PYTHON" -EsB -m rsi.cli preflight --formal --code-root "$CODE" --trust-root "$TRUSTED"
 ```
 
+编排器先在宿主检查安装标记、代码文件集与摘要、解释器和两包的锁。发布包还要核对三份独立只读附件及整个代码目录的只读权限，再执行目标包的严格环境自检。省略 `--formal` 不会放宽发布包核验。核对安装记录不能代替安装前的归档验签和部署账号的只读保护。
+
 开发包复核时只传 `--code-root "$CODE"`。实际执行时给各条命令传入同一版本目录和解释器。源码仓库、开发锁、测试代签、评测签名与正式审批分别承担不同职责。未签发的检出、缺少可信副本或不一致的正式发布均不得切换成开发模式继续判定。
 
 ## 真实搜索之前

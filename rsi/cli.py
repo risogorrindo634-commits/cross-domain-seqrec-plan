@@ -59,10 +59,7 @@ def _step(runtime, journal, frozen, approval):
 def _startup(args):
     code = plain(args.code_root)
     if args.command == "preflight":
-        report = guard.integrity(code, formal=args.formal, trust=args.trust_root)
-        version, env_id = guard.installed(code)
-        require(report["status"] != "verified" or report["env"]["env_id"] == env_id,
-                "03§2：实际环境锁与代码包不匹配", "POLICY_BLOCKED")
+        report, version, env_id = guard.preflight(code, formal=args.formal, trust=args.trust_root)
         return {"preflight": "passed", "integrity": report, "version": version, "env_id": env_id,
                 "training_authorized": False}
     runtime = guard.start(code, args.work_root, args.ledger_root, formal=args.formal, trust=args.trust_root)
