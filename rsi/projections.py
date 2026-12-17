@@ -42,23 +42,28 @@ def _order(coverage, catalog):
     return requests
 
 
-def _check_meta(path, window, tasks, meta_sha256):
+def _check_meta(path, window, tasks, meta_sha256, *, width=346):
     data = read(path)
     require(digest(data) == meta_sha256, "01§10：两次核对时的元数据不同")
     fitted = data.get("fitted", [])
     require(data["period_unit"] == "week" and data["n_periods"] == 12 and data["static"] == []
             and all(data[k] == window[k] for k in ("feature_start", "feature_end"))
-            and len(data["columns"]) == 346 and all(col["name"] == f"c_{i:03}" and col["kind"] == "numeric"
+            and width in (311, 346) and len(data["columns"]) == width
+            and all(col["name"] == f"c_{i:03}" and col["kind"] == "numeric"
                 and col.get("transform") == ("none" if 14 <= i < 56 or i >= 311 else "log1p")
-                for i, col in enumerate(data["columns"]))
-            and len(fitted) == 1 and fitted[0]["name"] == "item_context"
-            and number(fitted[0]["max_period"], integer=True) == 11,
-            "01§3、§9：VQ 面板不是预期的十二周、346 列和首窗冻结坐标")
+                for i, col in enumerate(data["columns"])),
+            "01§3、§9：VQ 面板须使用预期的十二周和列布局")
+    if width == 346:
+        require(len(fitted) == 1 and fitted[0]["name"] == "item_context"
+                and number(fitted[0]["max_period"], integer=True) == 11,
+                "01§3、§9：须使用首窗冻结的曲目坐标")
+    else:
+        require(fitted == [], "01§9：剥离曲目后不能保留拟合产物")
     for name, spec in zip(tasks, data["tasks"], strict=True):
-        last = window["label_start"] if name == "silent_1w" else window["label_end"]
+        last = window["label_start"] if name == "silent_1w" or name in space.WEEK_TARGETS else window["label_end"]
         require(spec == dict(name=name, label_start=window["label_start"], label_end=last, available_at=last),
                 "01§8、§9：主辅任务及可用期必须符合已登记排布")
-    return valid_hash(fitted[0]["sha256"])
+    return (valid_hash(fitted[0]["sha256"]) if width == 346 else None), digest(data["columns"][:311])
 
 
 def bind(reference, profile, evidence, catalog, views):
@@ -74,8 +79,9 @@ def bind(reference, profile, evidence, catalog, views):
         info = guard.panel_spec(views, name, role, coverage["task"], roster_sha256=row["eval_users_sha256"],
                                 projected_tasks=row["tasks"])
         require(info["view_sha256"] == row["view_sha256"], "01§10：VQ 视图与清单摘要不一致")
-        folder = anchor if n == 1 else f"tasks{n}-{anchor}"
-        coordinates.add(_check_meta(views / folder / "meta.json", window, row["tasks"], info["meta_sha256"]))
+        folder = guard.view_folder(anchor, n)
+        coordinate, _ = _check_meta(views / folder / "meta.json", window, row["tasks"], info["meta_sha256"])
+        coordinates.add(coordinate)
         columns.add(info["columns_sha256"])
         if role == "train":
             require(evidence["available_at"][str(end)] == info["available_at"],

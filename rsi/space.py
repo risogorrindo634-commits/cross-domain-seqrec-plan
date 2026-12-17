@@ -16,6 +16,7 @@ from rsi.schema import Blocked, canonical, digest, plain, read, recipe, require,
 SEARCH_SPACE = {"moe": (False, True), "n_tasks": (1, 4, 11)}
 TASKS = ("drop_50", "silent_1w", "drop_days_50", "drop_75",
          "ratio_02", "ratio_06", "ratio_07", "ratio_09", "ratio_10", "ratio_12", "ratio_14")
+WEEK_TARGETS = tuple(f"partial_07_{k:02}" for k in range(1, 9))
 
 
 def _base(reference):
