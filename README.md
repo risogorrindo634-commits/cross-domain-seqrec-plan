@@ -26,7 +26,7 @@
 
 | 目录 | 里程碑 | 做什么 |
 | --- | --- | --- |
-| [`contracts/`](./contracts/) | M0 | 六份契约原文的只读参照，逐字节复制，不在这里改 |
+| [`contracts/`](./contracts/) | M0 | 契约 1.0 原文（00–07）的只读参照，逐字节复制，不在这里改 |
 | [`tools/`](./tools/) | M0 | `doctor` 环境自检：依赖白名单、只读挂载、可写白名单、不写死路径、昇腾算子逐项 |
 | [`panel_io/`](./panel_io/) | M1 | meta 解析、面板读写、01 §10 的全部校验项、合成面板生成器、三套互不相同的哈希 |
 | [`evaluator/`](./evaluator/) | M2 | AUC/AP/阈值/Top-k lift、配对 bootstrap、判定三前提、σ₀ 与 T、五种结局 |
@@ -36,6 +36,7 @@
 | [`rsi/`](./rsi/) | M9 部分 | L0 固定配方、执行记账、评测核对、回执和[跨批次谱系预算](YAMBDA.md#在同一轮累计试验次数和卡时) |
 | [`model/`](./model/) | M4 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
 | `train.py` / `predict.py` | M3 | 03 §1 的两个入口；`train_report.json` 与 `predict_report.json` |
+| [`launcher/`](./launcher/) | 受保护 | 03§1.1 的启动器：只收隔离视图，生成并签名 `access_log.json`，登记试验与卡时，封存产物（`python3 -m launcher`） |
 | [`recipes/`](./recipes/) | M3 | 超参数和训练流程（只有 JSON，白名单里没有 yaml）；`auto/` 留给 M9 |
 | [`tests/`](./tests/) | — | 校验器每条规则一个反例；02 §8 的七个判定样例加三个前提样例全部复现 |
 

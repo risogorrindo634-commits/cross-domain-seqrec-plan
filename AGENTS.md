@@ -52,6 +52,7 @@
 | 配方是 JSON，没有 yaml | 03 §2 白名单里没有 yaml | `model/config.py` 的 `load_recipe` 直接拒 |
 | 不做早停、不按测试集挑 epoch | 06§3#2，审视（二） | `use` 枚举里没有 `early_stop`，`recipe` 里没有 `patience`，两者都会报错 |
 | 两份哈希清单和 `ENV_LOCK` 存在就必须一致，缺了只作开发用途 | 00§5.1、03§2 | `panel_io/integrity.py`，评测器和 RSI 驱动启动时调用，`doctor` 报告；`tests/test_integrity.py` 有反例 |
+| 判定只认经启动器产生、签名有效的产物 | 03§1.1 | `launcher/`；`tests/test_launcher.py` 有换权重、换预测、改记录、断父链、直接运行产物等反例 |
 
 ## 四、起环境
 
@@ -124,8 +125,10 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 - `ledger/` 仍兼有代码包和可写白名单项两种身份。两个执行器将运行账本写入显式输出目录的
   `trials.json`。白名单由 `tools/env_policy.py` 定义。
 - 00§5.1 的双清单核对和 03§2 的 `ENV_LOCK` 环境核对已在 `panel_io/integrity.py` 实现，但三个文件都还
-  未到位，所以每次运行都是 `development`。启动器还不存在；CANN 版本的探测有意未实现，
+  未到位，所以每次运行都是 `development`。CANN 版本的探测有意未实现，
   `ENV_LOCK` 到位后在昇腾机器上会报「无法确认」并拒绝运行，要由维护者在卡上补。
+- 启动器在 `launcher/`（03§1.1），但评测器还不核对 `access_log.json` 的签名和自报对照（02§6 前提 2），
+  `rsi/` 的执行器也还直接调用 `train.py` / `predict.py`，没有改走启动器。真正的只读挂载、账号隔离和断网要靠部署。
 - 03 §4.1 的上限仍待填。CPU 的 `memory.peak_bytes` 为 `null`，不能据此通过单卡验收。
 - `UsageLedger` 中的非常规读取需显式打开开关、写明理由并登记。训练禁止读取测试标签的红线不变。
 - 通用 `train.py` 拒绝预训练面板和非零预训练轮数。单独准备的物品特征也不能当成此入口已支持预训练。

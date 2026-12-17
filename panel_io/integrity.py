@@ -47,7 +47,7 @@
 
 `env_id` 是 `ENV_LOCK` 原字节的 SHA-256（03§2），写进报告。
 
-尚未覆盖：启动器（本仓还没有）、登记工具、只读挂载的可信发布副本的位置（00§5.1）、
+尚未覆盖：登记工具、只读挂载的可信发布副本的位置（00§5.1）、
 CANN 版本的探测（见 `_detect_cann`）。
 """
 
@@ -78,8 +78,8 @@ CONTRACTS_DIR = "contracts"
 CONTRACT_SUMS = "SHA256SUMS"
 PROTECTED_SUMS = "PROTECTED_SHA256SUMS"
 
-#: 受保护包的范围（项目负责人的决定）。启动器和登记工具还不存在，存在后要加进来。
-PROTECTED_DIRS: tuple[str, ...] = ("evaluator", "panel_io", "adapters")
+#: 受保护包的范围（项目负责人的决定，加上启动器）。登记工具还不存在，存在后要加进来。
+PROTECTED_DIRS: tuple[str, ...] = ("launcher", "evaluator", "panel_io", "adapters")
 
 #: 不参与核对的派生文件：解释器缓存。别的文件一律要登记，多一个也算不一致。
 _IGNORED_DIRS = frozenset({"__pycache__"})

@@ -45,7 +45,7 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(d.import_name for d in DEPENDENCIES)
 
 #: 本仓自己的顶层包。03 §5：不 import 包外代码。
 OWN_PACKAGES: frozenset[str] = frozenset(
-    {"panel_io", "evaluator", "tools", "adapters", "model", "gbdt", "ledger", "rsi"}
+    {"panel_io", "evaluator", "tools", "adapters", "model", "gbdt", "ledger", "rsi", "launcher"}
     #: 两个入口是顶层模块，不是包。`tools/selftest.py` import 它们，白名单检查要认。
     | {m.removesuffix(".py") for m in ("train.py", "predict.py")}
 )
@@ -56,6 +56,7 @@ ENTRY_MODULES: tuple[str, ...] = ("train.py", "predict.py")
 
 #: 业务代码所在的目录，静态扫描只看这些（tests/ 和 tools/ 另有规矩）。
 BUSINESS_PACKAGES: tuple[str, ...] = (
+    "launcher",
     "panel_io",
     "evaluator",
     "adapters",
@@ -82,6 +83,7 @@ WRITABLE_DIRS: tuple[str, ...] = ("out", "runs", "ledger", "tmp")
 #: 交付进内网的目录（00§6）。rsi/ 不随包走。两个入口是顶层文件，见 ENTRY_MODULES。
 DELIVERED_DIRS: tuple[str, ...] = (
     "contracts",
+    "launcher",
     "panel_io",
     "adapters",
     "model",
