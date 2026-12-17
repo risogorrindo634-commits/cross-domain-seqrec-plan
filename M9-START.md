@@ -9,6 +9,17 @@
 * 正式预检核对实际环境、独立只读发布副本和安装记录。成功时仍返回 `training_authorized=false`。缺少附件、版本无法探测、锁不匹配、清单不一致或目录可写时，命令退出码为 2。
 * 现有研究入口只执行 `supervised`、`synthetic`、`cpu` 的组合。无真实面板、锁定令牌、独立登记服务或在线晋级权限。公开样例中的试验次数上限与 NPU 卡时审批相互独立。
 
+## 无训练空跑
+
+在干净的开发检出和纯 CPU 环境运行。只需一个独立空目录即可核对合成反例、单因素提议、计划冻结、两期评测和回传。
+
+```bash
+base="$(mktemp -d)"
+python3 -m rsi.cli rehearse --base "$(cd "$base" && pwd -P)"
+```
+
+空跑将候选提议的摘要写入 `preview.json`。评测器只比较由合成历史特征生成的固定算例。结果在 `returns/fixture/`，标记 `proposal_evaluated=false`、`registrable=false`、`training_authorized=false`。不调用训练或推理，不产生调度账本、密钥或可领取的计划。两期算例单独计数。复现性显示 `not_run`，须另跑下方含训练的演练。已有的 `round --dry-run` 用于冻结可继续执行的计划，仍会运行包含训练复现的金丝雀。
+
 ## 开发机首次演练
 
 在干净的仓库根目录运行。使用安装了模型依赖的纯 CPU 环境，确保 Git 可用。一条命令跑完：
@@ -52,6 +63,17 @@ python3 -m rsi.cli views --policy "$POLICY" --work-root "$WORK" --ledger-root "$
 * `$RECORDS/views/human_dashboard.md` 给人阅读。`agent_summary.json` 仅保留聚合反馈和预算状态。`notes/` 的六节草稿用 `stamp` 核对原始判定字节和字段引用。核对通过后仍为草稿。
 * 单卡预留同时覆盖对照和候选。未完成结算、缺回执、签名或前提失败、同种子漂移、基础设施错误率超限、连续跨期分歧都会阻止盲目续跑。先查看 `status`，再由宿主核对原始启动器记录和日志。已领取的卡使用原 `run_id` 查账。不得删除账本或反复提交以获取新判定。
 * 同一轮不允许变更策略。跨轮沿用同一账本和工作目录才能保留父链与查询历史。候选指纹含实际交付源码、计算后端、输入、初始权重、配方、对照和种子，不使用卡片名称去重。
+
+## 回传与复核
+
+每个完成双期判定的开发计划自动生成 `$RECORDS/returns/<card_id>/`。目录含两份评测器聚合结果及 `manifest.json`。清单绑定问题、计划、运行、逐种子签名记录摘要、计次、文件长度和内容摘要。原始凭据、密钥、模型、标签、逐用户分数、路径和堆栈不随目录回传。开发回传永远不可登记，保留在同一安全域（00§6、03§5.1、07§3.1）。
+
+在同一代码版本和工作区可按原计划重新核对本轮。若完整原始证据仍在、回传目录尚未生成，可执行 `seal` 从头生成目录。已有目录逐字节核对，缺件、链接、多余文件或摘要漂移一律拒绝，不能覆盖。命令不会重跑训练或查询评测器。`stamp` 同时核对新版回执对应的回传目录和分析草稿，只读复核。
+
+```bash
+python3 -m rsi.cli seal --policy "$POLICY" --work-root "$WORK" --ledger-root "$RECORDS"
+python3 -m rsi.cli stamp --policy "$POLICY" --work-root "$WORK" --ledger-root "$RECORDS"
+```
 
 ## 一次批准多轮额度
 
