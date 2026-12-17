@@ -1,0 +1,11 @@
+{
+  "estimator": "lightgbm",
+  "features": "statistics",
+  "joint": true,
+  "leaves": 31,
+  "rounds": 300,
+  "min_data_in_leaf": 100,
+  "threads": 8,
+  "batch_size": 512,
+  "val_fraction": 0.25
+}

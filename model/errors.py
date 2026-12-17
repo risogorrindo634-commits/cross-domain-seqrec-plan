@@ -12,4 +12,8 @@ class ModelError(RuntimeError):
     """模型建不起来、统计量没拟合、或者权重装不进去。"""
 
 
-__all__ = ["ModelError"]
+class TrainError(RuntimeError):
+    """训练跑不下去。"""
+
+
+__all__ = ["ModelError", "TrainError"]

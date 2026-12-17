@@ -28,6 +28,7 @@ import torch
 from torch import nn
 
 from evaluator.metrics import weighted_ap, weighted_auc
+from model.errors import TrainError
 from model.batch import TensorBatch, to_tensors
 from model.config import TrainConfig
 from model.joint import AnchorBatches, joint_loss
@@ -35,10 +36,6 @@ from model.ordinal import objective as ordinal_loss
 from model.net import PanelNet
 from panel_io.meta import meta_fingerprint
 from panel_io.reader import PanelReader
-
-
-class TrainError(RuntimeError):
-    """训练跑不下去。"""
 
 
 def _npu_available() -> bool:
