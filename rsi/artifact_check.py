@@ -117,9 +117,33 @@ def _mounts(views, task, role):
         result.append(dict(base, reads="features", cutoff=view["feature_end"]))
         if role == "train":
             result.append(dict(base, reads=f"labels:{task}", cutoff=view["available_at"], split="train"))
+            # 01§8：JSON 对象规范化会重排键名。挂载次序按原始配方的任务头列表核对。
+            aux = view.get("auxiliary", {})
+            order = view.get("task_order", [task])
+            premise(isinstance(order, list) and order and order[0] == task and len(order) == len(aux) + 1
+                    and task not in aux and set(order[1:]) == set(aux), "辅助监督次序或任务不一致")
+            for name in order[1:]:
+                premise(type(aux[name]) is int and view["feature_end"] < aux[name] <= view["available_at"],
+                        "辅助监督越过授权截止期")
+                result.append(dict(base, reads=f"labels:{name}", cutoff=aux[name], split="train"))
         else:
+            premise(not view.get("auxiliary") and view.get("task_order", [task]) == [task],
+                    "推理视图不得带辅助监督")
             result.append(dict(base, reads=f"eval_users:{task}", cutoff=view["feature_end"]))
     return result
+
+
+def _projected_heads(train, report, recipe):
+    if not any("task_order" in v for v in train):
+        return
+    # 01§8：头的次序也决定区间损失的含义。仅比较标签名集合会漏掉头位置错误。
+    tasks = recipe["model"].get("tasks")
+    anchors = report.get("anchors", [])
+    premise(isinstance(tasks, list) and tasks and tasks[0] == report["task"]
+            and len(train) == len(anchors) and all(
+                v.get("task_order") == tasks and a.get("auxiliary") == tasks[1:]
+                and a["cutoff"] == v["available_at"] for v, a in zip(train, anchors, strict=True)),
+            "训练报告、模型头与逐窗监督投影不一致")
 
 
 def training(folder: Path, policy: dict, plan: dict, recipe: dict, seed: int) -> tuple[dict, dict]:
@@ -130,6 +154,7 @@ def training(folder: Path, policy: dict, plan: dict, recipe: dict, seed: int) ->
     config = read(folder / "config.json")
     check_usage(report)
     check_schedule(report, plan["train"], task, seed)
+    _projected_heads(plan["train"], report, recipe)
     panels = {v["panel"]: v["contract_version"] for v in plan["train"]}
     premise(config["contract_target"] == report["contract_target"] == "1.1"
             and config["panel_contract_versions"] == report["panel_contract_versions"] == panels
