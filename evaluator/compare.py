@@ -13,6 +13,11 @@
 | `refused` | 候选越界（02 §6 前提 2） | 没有 | 没有 | 不能 |
 | `reference_only` | 对照越界（02 §6 前提 3） | 有，标为参考 | 没有 | 不能 |
 | `diagnostic` | `--diagnostic` 排障口径（02 §2.3） | 有 | 没有 | 不能 |
+
+前提 2 还包含读取记录的核对（02§6：签名、绑定、推理未挂标签、与自报对照），由
+`evaluator/access.py` 做，结果以 `AccessReport` 传进来。核对不过按候选/对照各自越界处理；
+开发阶段拿不到记录或密钥时只记 note，但 `registrable` 一律压成 False——没有签名记录的
+结论只作参考，不能用于晋级（02§6 前提 2、00§2#3）。
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from evaluator.predictions import (
     load_labels,
     load_predictions,
 )
+from evaluator.access import AccessReport
 from evaluator.premise import PremiseFailure, RunDir, View, premise_checks
 from evaluator.verdict import Expect, Judgement, judge, sigma0_from
 from panel_io.meta import PanelMeta
@@ -78,6 +84,8 @@ class Comparison:
     view: View
     coverage: CoverageReport | None = None
     premise_failures: tuple[PremiseFailure, ...] = ()
+    #: 读取记录的核对结果（候选、对照各一份）。空元组表示这次比较根本没做这项核对。
+    access: tuple[AccessReport, ...] = ()
     candidate_metrics: tuple[PointMetrics, ...] = ()
     reference_metrics: tuple[PointMetrics, ...] = ()
     pairs: tuple[PairedResult, ...] = ()
@@ -88,8 +96,10 @@ class Comparison:
 
     @property
     def registrable(self) -> bool:
-        """只有 `judged` 能登记、能用于晋级（02 §2.3、§6）。"""
-        return self.mode == "judged"
+        """只有 `judged`，且读取记录核对通过，才能登记、才能用于晋级（02 §2.3、§6）。"""
+        if self.mode != "judged":
+            return False
+        return all(r.verified for r in self.access)
 
     @property
     def reference_is_informational(self) -> bool:
@@ -105,6 +115,7 @@ class Comparison:
             "reference_is_informational": self.reference_is_informational,
             "coverage": None if self.coverage is None else self.coverage.to_json(),
             "premise_failures": [f.to_json() for f in self.premise_failures],
+            "access": [r.to_json() for r in self.access],
             "n_seeds": {"candidate": self.n_seeds_candidate, "reference": self.n_seeds_reference},
             "metrics": {
                 "candidate": [_metrics_json(m) for m in self.candidate_metrics],
@@ -126,7 +137,10 @@ class Comparison:
         if self.mode == "diagnostic":
             return "02 §2.3 排障口径：按交集计算，不登记、不参与判定"
         assert self.judgement is not None
-        return f"方向结论：{self.judgement.direction}；问题结论：{self.judgement.verdict}（{self.judgement.reason}）"
+        line = f"方向结论：{self.judgement.direction}；问题结论：{self.judgement.verdict}（{self.judgement.reason}）"
+        if not self.registrable:
+            line += "；读取记录未核对，结论只作参考，不可登记（02§6 前提 2）"
+        return line
 
 
 def _pair_up(
@@ -173,6 +187,7 @@ def compare(
     diagnostic: bool = False,
     candidate_predictions: Sequence[PredictionSet] | None = None,
     reference_predictions: Sequence[PredictionSet] | None = None,
+    access: Sequence[AccessReport] = (),
 ) -> Comparison:
     """跑一次完整比较。`candidate_predictions` 给了就不再从磁盘读（给测试用）。"""
     comp = Comparison(
@@ -182,6 +197,7 @@ def compare(
         view=view,
         n_seeds_candidate=candidate.n_seeds,
         n_seeds_reference=reference.n_seeds,
+        access=tuple(access),
     )
     labels = load_labels(meta, source, task)
     if labels.n_dropped:
@@ -236,6 +252,16 @@ def compare(
 
     # ---- 前提 2、3：时间截止（02 §6）
     failures = premise_checks(candidate, reference, meta, view)
+    verified = {r.side for r in comp.access if r.verified}
+    if verified:
+        # 读取记录通过核对的那一侧，截止期以记录为准（可见即已读，03§1.1 第 2 条），
+        # `data_usage` 的职责只剩与记录对照——那一步启动器在训练结束时做过并签名记下。
+        # 所以不再因为预测目录里没有 train_report.json 而判 missing_usage：产物按 03§1.1
+        # 分目录，训练报告在训练那次的 `--out` 里，不在预测目录里。
+        failures = [f for f in failures if not (f.kind == "missing_usage" and f.side in verified)]
+    for r in comp.access:
+        failures.extend(r.failures)
+        comp.notes.extend(r.notes)
     comp.premise_failures = tuple(failures)
     cand_bad = [f for f in failures if f.side == "candidate"]
     ref_bad = [f for f in failures if f.side == "reference"]

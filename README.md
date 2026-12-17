@@ -29,7 +29,7 @@
 | [`contracts/`](./contracts/) | M0 | 契约 1.0 原文（00–07）的只读参照，逐字节复制，不在这里改 |
 | [`tools/`](./tools/) | M0 | `doctor` 环境自检：依赖白名单、只读挂载、可写白名单、不写死路径、昇腾算子逐项 |
 | [`panel_io/`](./panel_io/) | M1 | meta 解析、面板读写、01 §10 的全部校验项、合成面板生成器、三套互不相同的哈希 |
-| [`evaluator/`](./evaluator/) | M2 | AUC/AP/阈值/Top-k lift、配对 bootstrap、判定三前提、σ₀ 与 T、五种结局 |
+| [`evaluator/`](./evaluator/) | M2 | AUC/AP/阈值/Top-k lift、配对 bootstrap、判定三前提（含读取记录的签名核对）、σ₀ 与 T、五种结局 |
 | [`ledger/`](./ledger/) | M3 | `UsageLedger`：所有面板读取都经过它，`data_usage`（03 §1）因此填不错 |
 | [`adapters/`](./adapters/) | M5、M7 | Yambda 与 VK 周表、单任务面板、训练与推理视图 |
 | [`gbdt/`](./gbdt/) | 对照 | 活跃量、树模型及平均秩融合 |
