@@ -245,8 +245,8 @@ def main(argv: list[str] | None = None) -> int:
     from model.listens import check_listens
     from model.loop import CachedBatches, fit_normalizer, peak_memory, seed_everything
     from model.net import PanelNet, load_init, save_model
-    from model.ordinal import check_windows
     from model.repertoire import check_repertoire
+    from model.repertoire_layout import check_windows
     from panel_io.session import check_session
 
     if args.init is not None and (args.init / CONFIG_FILE).is_file() and "estimator" in model_payload(args.init):
@@ -262,10 +262,10 @@ def main(argv: list[str] | None = None) -> int:
     _check_anchors(metas, args.task, recipe.train.joint)
     for meta in metas:
         check_repertoire(meta, recipe.model.repertoire, recipe.model.direct, recipe.model.taste)
-    if recipe.model.ordinal != "off":
-        check_windows(metas)
+    if recipe.model.repertoire != "off":
+        check_windows(metas, tasks=recipe.model.tasks, train_ends=recipe.model.repertoire_train_ends)
         if args.init is not None:
-            raise TrainError("01 §9：早期三窗复听对照从头训练，不继承其他模型的截止期和留出用户")
+            raise TrainError("01 §9：复听对照从头训练，不继承其他模型的截止期和留出用户")
     primary = metas[-1]
     auxiliary = recipe.model.tasks[1:]
 

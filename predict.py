@@ -100,7 +100,16 @@ def _score_neural(args, cfg, ledger, meta, data_usage):
     check_listens(meta, args.task, cfg.listen_mode)
     check_activity(meta, args.task, cfg.activity, cfg.daily_encoder)
     check_repertoire(meta, cfg.repertoire, cfg.direct, cfg.taste)
-    if cfg.repertoire != "off":
+    if cfg.repertoire_train_ends:
+        from model.repertoire_layout import check_forecast
+
+        if cfg.repertoire == "off":
+            raise PredictError("01 §9：复听模型配置与训练末周不一致")
+        try:
+            check_forecast(meta, cfg.tasks, cfg.repertoire_train_ends, data_usage)
+        except ModelError as exc:
+            raise PredictError(str(exc)) from exc
+    elif cfg.repertoire != "off":
         from panel_io.repertoire import LAST_FEATURE
 
         if meta.feature_end != LAST_FEATURE or latest_cutoff_in(data_usage) != LAST_FEATURE:

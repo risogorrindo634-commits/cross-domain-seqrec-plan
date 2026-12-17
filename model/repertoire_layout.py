@@ -1,4 +1,4 @@
-"""神经网络和独立的树基线共用的三窗输入检查。这里不加载计算后端。"""
+"""神经网络和独立的树基线共用的复听输入检查。可见锚点由受保护面板定义。"""
 
 from model.errors import ModelError
 from panel_io import taste as item_layout
@@ -51,12 +51,16 @@ def check_repertoire(meta, mode, direct="off", taste="off"):
             raise ModelError(f"01 §3：复听面板第 {i} 列的名称、类型、变换或分组错误")
 
 
-def check_windows(metas):
+def check_windows(metas, *, tasks=TASKS, train_ends=()):
     """四周任务和首周静默各自按真实观察长度登记。"""
-    if [(m.anchor, m.feature_end) for m in metas] != list(TRAIN_ENDS.items()):
+    if train_ends:
+        if (tuple(m.feature_end for m in metas) != train_ends or tasks not in (TASKS[:1], TASKS[:4], TASKS)
+                or any(WINDOWS.get(m.anchor) != m.feature_end or set(m.tasks) != set(tasks) for m in metas)):
+            raise ModelError("01 §8、§9：训练锚点或可见任务与登记不符，须由准备端投影实际监督列")
+    elif tasks != TASKS or [(m.anchor, m.feature_end) for m in metas] != list(TRAIN_ENDS.items()):
         raise ModelError("01 §8、§9：阈值训练只使用按时间排列的早期三窗")
     for meta in metas:
-        for name in TASKS:
+        for name in tasks:
             start = meta.feature_end + 1
             end = start if name == "silent_1w" else start + 3
             spec = meta.tasks.get(name)
@@ -66,3 +70,29 @@ def check_windows(metas):
                 spec.available_at,
             ) != (start, end, end):
                 raise ModelError("01 §8、§9：阈值任务的标签起止周或可用日期不一致")
+
+
+def check_forecast(meta, tasks, train_ends, usage):
+    """01 §9：逐一核对完整训练来源，不允许通过改写最大截止期匹配后续推理窗。"""
+    if (not train_ends or tasks not in (TASKS[:1], TASKS[:4], TASKS)
+            or WINDOWS.get(meta.anchor) != meta.feature_end or meta.feature_end < train_ends[-1] + 4):
+        raise ModelError("01 §9：推理窗必须经登记且晚于训练窗，全部监督必须已揭晓")
+    spec = meta.tasks.get(TASKS[0])
+    if (spec is None or spec.label_start != meta.feature_end + 1 or spec.label_end != meta.feature_end + 4
+            or spec.available_at < spec.label_end):
+        raise ModelError("01 §8、§9：推理主任务须覆盖其后四周且可用期不得早于标签结束")
+    expected = []
+    for end in train_ends:
+        # 只从登记数据集中匹配窗口。不能将本期借名为旧窗，也不复用其他域的同名用户。
+        anchors = [anchor for anchor, week in WINDOWS.items() if week == end]
+        if len(anchors) != 1:
+            raise ModelError("01 §9：训练末周未登记或存在多个锚点，不能推断来源")
+        source = dict(dataset=meta.dataset, panel=f"{meta.dataset}/{anchors[0]}")
+        expected.append(dict(source, use="norm_stats", reads="features", cutoff=end))
+        for name in tasks:
+            available = end + (1 if name == "silent_1w" else 4)
+            expected.append(dict(source, use="finetune", reads=f"labels:{name}", cutoff=available, split="train"))
+    if (not isinstance(usage, list) or len(usage) != len(expected)
+            or not all(isinstance(row, dict) and type(row.get("cutoff")) is int for row in usage)
+            or any(usage.count(item) != 1 for item in expected)):
+        raise ModelError("01 §9：复听预测的训练窗口、任务或截止期与登记不一致")

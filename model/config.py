@@ -113,10 +113,16 @@ class ModelConfig:
     ordinal: str = "off"
     #: 首项为唯一推理任务，后续项只在训练中提供辅助监督。
     tasks: tuple[str, ...] = ()
+    #: M9 §10：显式登记监督训练末周，区分三窗、五窗和原版固定下一窗协议。
+    repertoire_train_ends: tuple[int, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
         out["tasks"] = list(self.tasks)
+        if self.repertoire_train_ends:
+            out["repertoire_train_ends"] = list(self.repertoire_train_ends)
+        else:
+            out.pop("repertoire_train_ends")
         return out
 
     @classmethod
@@ -126,6 +132,12 @@ class ModelConfig:
         if unknown:
             raise ConfigError(f"config.json 里有不认识的字段 {unknown}")
         payload = dict(d)
+        if "repertoire_train_ends" in payload:
+            ends = payload["repertoire_train_ends"]
+            if (not isinstance(ends, (list, tuple)) or not all(type(e) is int for e in ends)
+                    or tuple(ends) not in ((11, 13, 15), (11, 13, 15, 17, 19))):
+                raise ConfigError("01 §2、§9：复听训练末周须按已登记的三窗或五窗顺序给出")
+            payload["repertoire_train_ends"] = tuple(ends)
         if "tasks" in payload:
             if (not isinstance(payload["tasks"], (tuple, list))
                     or not all(isinstance(k, str) and k.strip() for k in payload["tasks"])
@@ -294,6 +306,11 @@ def parse_recipe(payload: dict[str, Any], *, path: Path | None, tasks: Sequence[
     projection_skip = model.input_layer == "projection" and model.use_shortcut
     if type(model.use_shortcut) is not bool:
         raise ConfigError("03 §1：线性捷径开关须为布尔值")
+    # 04 §3：关掉专家或辅助监督并不改变可见输入。只有显式登记各训练末周的配方
+    # 才能拆开这两个因素，原版多阈值和下一窗协议保持不变。
+    scheduled = bool(model.repertoire_train_ends)
+    if scheduled and model.repertoire == "off":
+        raise ConfigError("01 §3：复听训练末周只用于已登记的复听输入")
     if model.taste != "off":
         from panel_io.taste import MODES
 
@@ -303,19 +320,23 @@ def parse_recipe(payload: dict[str, Any], *, path: Path | None, tasks: Sequence[
         from model.repertoire_layout import INTERVAL_MODES
 
         if (model.direct not in INTERVAL_MODES or model.repertoire != "observed"
-                or model.ordinal != "mass" or model.n_layers != 1):
-            raise ConfigError("01 §3、§8：播放时距仅用于单层复听和区间监督")
+                or (not scheduled and model.ordinal != "mass") or model.n_layers != 1):
+            raise ConfigError("01 §3、§8：播放时距需要单层复听，原版配方还须使用区间监督")
     if model.repertoire != "off" or model.ordinal != "off":
         from panel_io.repertoire import TASKS
 
+        ordinal = model.ordinal in ("control", "mass") and model.tasks == TASKS
+        # 单头不建辅助层，四头直接用联合损失。不得靠补零或丢列伪装十一项监督。
+        plain = scheduled and model.ordinal == "off" and model.tasks in (TASKS[:1], TASKS[:4])
         if (
-            model.repertoire not in ("baseline", "observed") or model.ordinal not in ("control", "mass")
-            or not model.moe or not train.joint or model.tasks != TASKS
+            model.repertoire not in ("baseline", "observed") or not (ordinal or plain)
+            or (not scheduled and not model.moe) or not train.joint or model.activity != "qualified"
             or projection_skip
             or model.daily_encoder or model.window_encoder or model.behavior != "off"
             or model.hierarchy != "off" or model.listen_mode != "off"
         ):
-            raise ConfigError("01 §3、§8：复听与区间监督要求有效收听、分群专家和登记的十一项任务，关闭投影捷径和其他事件分支")
+            raise ConfigError("01 §3、§8：复听要求有效收听、登记的监督组合、关闭投影捷径和其他事件分支。"
+                              "原版仅支持分群专家与十一项监督，新排布允许单头、四头或十一项监督")
     if type(train.joint) is not bool:
         raise ConfigError("03 §1：多锚点开关须为布尔值")
     if (type(train.aux_weight) not in (int, float) or not 0 <= train.aux_weight <= 1
