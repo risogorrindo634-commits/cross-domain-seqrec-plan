@@ -153,3 +153,15 @@ def test_checked_lock_profile_must_match_install_markers(deployment, monkeypatch
     monkeypatch.setattr(guard, "_integrity", lambda *a, **kw: {"env": {"profile": "intranet", "env_id": env_id}})
     with pytest.raises(schema.Blocked, match="档位"):
         guard.preflight(code, formal=True, trust=trust)
+
+
+@pytest.mark.parametrize("name", ["tools/m9_fixture.py", "recipes/auto/trial.json", "recipes/extra.py",
+                                   "rsi/cli.py", "rsi/policy.example.json"])
+def test_host_only_file_cannot_enter_installed_code_even_with_record(deployment, name):
+    code, _, trust, _, calls = deployment
+    files = schema.read(code / ".installed.json")["files"]
+    files[name] = _write(code / name, b"")
+    _change_marker(code, files=files)
+    with pytest.raises(schema.Blocked, match="交付范围"):
+        guard.preflight(code, formal=True, trust=trust)
+    assert not calls

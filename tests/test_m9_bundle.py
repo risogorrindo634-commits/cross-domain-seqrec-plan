@@ -244,3 +244,62 @@ def test_missing_or_invalid_release_profile(profile, npu, cann):
         f"# glibc: 2.34\n# npu: {npu}\n# cann: {cann}\n").encode()
     with pytest.raises(ValueError):
         offline.read_lock(raw, "release")
+
+
+def _commit(repo):
+    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@invalid", "-c", "commit.gpgsign=false",
+                    "commit", "-qm", "合成交付边界"], cwd=repo, check=True)
+
+
+def test_proposal_binds_identical_python_files_from_git_and_installed_code(repo, tmp_path):
+    """07§1：从同一提交建包再离线安装，宿主与目标端的交付源码摘要必须一致。"""
+    from rsi import guard, schema
+    from tools.env_policy import DELIVERED_DIRS, READONLY_DIRS
+
+    for directory in DELIVERED_DIRS:
+        if directory not in READONLY_DIRS and directory != "recipes":
+            module = repo / directory / "__init__.py"
+            module.parent.mkdir(parents=True, exist_ok=True)
+            module.write_bytes(b"")
+    for rel in ("model/m9_fixture.py", "tools/sub/m9_fixture.py", "tools/doctor.py", "recipes/README.md"):
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(rel.encode())
+    _commit(repo)
+    archive = code(repo, "checkout")
+    dest = offline.install(archive, offline.file_hash(archive), tmp_path / "paired")
+    try:
+        expected = guard.code_digest(dest.resolve())
+        assert guard.code_digest(repo.resolve()) == expected
+        assert not (dest / "tools/m9_fixture.py").exists() and not (dest / "recipes/README.md").exists()
+        assert not (dest / "recipes/auto").exists() and not (dest / "rsi").exists()
+        for rel in ("tools/m9_fixture.py", "recipes/auto/draft.json", "rsi/cli.py"):
+            (repo / rel).write_text("演练器单独更新")
+            assert guard.code_digest(repo.resolve()) == expected
+        for rel in ("train.py", "predict.py", "model/m9_fixture.py", "tools/sub/m9_fixture.py",
+                    "tools/doctor.py", "ledger/usage.py"):
+            path = repo / rel
+            old = path.read_bytes()
+            path.write_bytes(old + b"\n")
+            assert guard.code_digest(repo.resolve()) != expected
+            path.write_bytes(old)
+        fixture = repo / "tools/m9_fixture.py"
+        fixture.unlink()
+        fixture.symlink_to("doctor.py")
+        with pytest.raises(schema.Blocked, match="链接"):
+            guard.code_digest(repo.resolve())
+        _commit(repo)
+        with pytest.raises(ValueError, match="链接"):
+            bundle.source(repo, "HEAD")
+    finally:
+        for path in [dest, *dest.rglob("*")]:
+            if path.is_dir():
+                path.chmod(0o755)
+
+
+def test_reject_python_disguised_as_recipe(repo):
+    (repo / "recipes/extra.py").write_text("跳过配方核对")
+    _commit(repo)
+    with pytest.raises(ValueError, match="00§6"):
+        bundle.source(repo, "HEAD")
