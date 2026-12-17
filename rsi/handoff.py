@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from rsi import first_round, followup, guard, notes, study
+from rsi import first_round, followup, followup_inputs, followup_study, guard, notes, study
 from rsi.dag_ledger import CODES
 from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, file_hash, identifier, number, plain, require, save
@@ -50,11 +50,16 @@ def _input(inbox: Path, name: str):
     return first_round._document(path)
 
 
-def _check_allocation(permit, release):
+def _check_allocation(permit, release, prior=None):
+    extra = " parent_packet_sha256 catalog_sha256" if prior else ""
     fields(permit, "schema_version scope round_id authorization_sha256 study_sha256 version env_id "
-                   "protected_version protected_sha256 max_card_hours include_vq")
-    _policy(permit["schema_version"] == "m9-allocation-v1" and permit["scope"] in ("synthetic", "development")
+                   "protected_version protected_sha256 max_card_hours include_vq" + extra)
+    expected = "m9-followup-allocation-v1" if prior else "m9-allocation-v1"
+    _policy(permit["schema_version"] == expected and permit["scope"] in ("synthetic", "development")
             and (not release["test_only"] or permit["scope"] == "synthetic"), "范围或测试档不符")
+    if prior:
+        _policy(permit["include_vq"] is True and permit["parent_packet_sha256"] == valid_hash(prior["packet_sha256"])
+                and permit["catalog_sha256"] == valid_hash(prior["catalog_sha256"]), "原反馈或新准备清单不符")
     _policy(all(permit[k] == release[k] for k in ("version", "env_id", "protected_version", "protected_sha256")),
             "发布版本或环境与预算所指对象不一致")
     identifier(permit["round_id"])
@@ -117,13 +122,18 @@ def _bind_records(tune, trials, packet):
 
 
 def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path, catalog: Path,
-            views: Path, ledger: Path, next_out: Path | None = None) -> dict:
+            views: Path, ledger: Path, next_out: Path | None = None, prior: dict | None = None) -> dict:
     """检查服务给出的额度快照与范围。缺响应时返回在等的那一项，不阻塞、不自行执行。"""
     code, trust, inbox, work, evidence, catalog, views, ledger = map(
         plain, (code, trust, inbox, work, evidence, catalog, views, ledger))
     for path in (code, trust, inbox, guard.SOURCE, evidence, catalog, views):
         guard.disjoint(plain(path), work, ledger)
     guard.disjoint(code, trust, inbox, views)
+    if prior is not None:
+        fields(prior, "graph packet packet_sha256 ledger catalog_sha256")
+        _policy(next_out is None and all(v is not None for v in prior.values()), "原凭据须齐全，后续轮不自动再提案")
+        for key in ("graph", "packet", "ledger"):
+            guard.disjoint(plain(prior[key]), work, ledger)
     if next_out is not None:
         for path in (code, trust, inbox, work, ledger, guard.SOURCE, evidence, catalog, views):
             guard.disjoint(plain(path), plain(next_out))
@@ -132,11 +142,15 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
     _immutable(inbox)
     _immutable(inbox.parent)
     permit = _input(inbox, "allocation.json")
-    _check_allocation(permit, release)
-    settings = dict(code=code, views=views, evidence=first_round._document(evidence),
-                    catalog=first_round._document(catalog), round_id=permit["round_id"],
-                    max_card_hours=permit["max_card_hours"], include_vq=permit["include_vq"])
-    tune = study.build(**settings)
+    _check_allocation(permit, release, prior)
+    settings = dict(code=code, views=views, round_id=permit["round_id"], max_card_hours=permit["max_card_hours"])
+    if prior is None:
+        settings.update(evidence=first_round._document(evidence), catalog=first_round._document(catalog),
+                        include_vq=permit["include_vq"])
+        tune = study.build(**settings)
+    else:
+        tune = followup_inputs.prepare(**settings, **prior, evidence=evidence, catalog=catalog)
+        _policy(tune["proposal"]["scope"] == permit["scope"], "新授权与原回传所处范围不一致")
     request = _request("tune", permit, tune, None)
     summary = dict(scope=permit["scope"], round_id=permit["round_id"], study_sha256=tune["study_sha256"],
                    registrable=False, promoted=False, training_authorized=False)
@@ -146,7 +160,8 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
     trained = _response(inbox, work, "tune", request)
     if trained is None:
         return dict(summary, state="awaiting_tune", request_sha256=request["request_sha256"])
-    graph = study.build(**settings, reports=trained["payload"])
+    graph = (study.build(**settings, reports=trained["payload"]) if prior is None
+             else followup_study.complete(tune, trained["payload"]))
     _policy(graph["jobs"][:len(tune["jobs"])] == tune["jobs"] and graph["nomination"] is not None,
             "第二阶段没有原样引用训练侧选树清单")
     _publish(work / "tune-response.json", trained)
@@ -179,10 +194,19 @@ def main(argv=None):
     for name in ("code-root", "trust-root", "inbox", "work-root", "evidence", "catalog", "views", "ledger-root"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--next-out", type=Path, help="整轮复核后自动输出后续假设，不执行或继承额度")
+    for name in ("parent-graph", "parent-packet", "parent-ledger"):
+        p.add_argument("--" + name, type=Path)
+    p.add_argument("--parent-packet-sha256")
+    p.add_argument("--catalog-sha256")
     a = p.parse_args(argv)
     try:
+        prior = dict(graph=a.parent_graph, packet=a.parent_packet, ledger=a.parent_ledger,
+                     packet_sha256=a.parent_packet_sha256, catalog_sha256=a.catalog_sha256)
+        if all(v is None for v in prior.values()):
+            prior = None
         value = advance(code=a.code_root, trust=a.trust_root, inbox=a.inbox, work=a.work_root,
-                        evidence=a.evidence, catalog=a.catalog, views=a.views, ledger=a.ledger_root, next_out=a.next_out)
+                        evidence=a.evidence, catalog=a.catalog, views=a.views, ledger=a.ledger_root,
+                        next_out=a.next_out, prior=prior)
     except (KeyError, IndexError, TypeError, ValueError, OSError, AttributeError, RuntimeError,
             subprocess.SubprocessError) as exc:
         code = exc.code if isinstance(exc, Blocked) else "PREMISE_FAILED"

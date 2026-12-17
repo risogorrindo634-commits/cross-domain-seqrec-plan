@@ -61,8 +61,7 @@ def matrix(reference: dict, profile: str):
                 baseline = "tasks1-" + ("experts" if moe else "shared")
                 edges.append(dict(reference=baseline, candidate=name, factor="supervision"))
     # 三窗和历史三窗复用同一训练定义，但不能按配方名或权重摘要把两个问题合并。
-    protocol = dict(seeds=list(SEEDS), n_boot=1000, bootstrap_seed=0, expect="更高", delta=0.002,
-                    mode="strict", view="oot", check_fusion=False, frozen_weights=True)
+    protocol = comparison_protocol()
     for edge in edges:
         pair = [arms[edge[key]]["recipe_sha256"] for key in ("candidate", "reference")]
         edge["comparison_id"] = digest([schedule, pair, protocol, edge["factor"]])
@@ -74,6 +73,32 @@ def matrix(reference: dict, profile: str):
                 disclosures=["三种监督分别使用准备端投影的相同特征、相同主任务人群与不同标签列。",
                              "十一项监督包含区间损失。对单头的差异不能全部归因于模型结构。",
                              "消融仅比较单网，不能代替两项强树挑战和独立确认。"])
+
+
+def comparison_protocol():
+    return dict(seeds=list(SEEDS), n_boot=1000, bootstrap_seed=0, expect="更高", delta=0.002,
+                mode="strict", view="oot", check_fusion=False, frozen_weights=True)
+
+
+def followup_questions():
+    """04§3：同一份问题用于提案和两期反馈复核。"""
+    edges = []
+
+    def edge(candidate, reference, factor, question):
+        edges.append(dict(candidate=candidate, reference=reference, factor=factor, hypothesis=question))
+
+    for rich, simple in (("full", "main"), ("no-items", "no-items-main")):
+        edge(rich, simple, "supervision", "固定可见历史，增加辅助监督与区间损失能否改善四周减半预测？")
+    for rich, simple in (("full", "no-items"), ("main", "no-items-main"), ("no-ema", "no-items-no-ema")):
+        edge(rich, simple, "item_quality", "保持权重平均和监督不变，加入曲目方向及覆盖率是否有益？")
+    for ema, base in (("full", "no-ema"), ("no-items", "no-items-no-ema")):
+        edge(ema, base, "ema", "固定输入和训练步数，参数平均能否带来稳定增益？")
+    edge("week-auxiliary", "full", "seven_day", "原有主头加首周十档监督是否有益？")
+    edge("week-marginal", "week-auxiliary", "seven_day", "对预测档位边际化能否改善主分数？")
+    edge("week-conditional", "week-marginal", "seven_day", "显式训练各档内的条件风险是否有额外收益？")
+    # 实验目标也是检查整个分支。多个组成项共同改变，不能用这一对解释单项机制。
+    edge("week-conditional", "full", "seven_day", "完整首周分支作为一组改动，相对原版是否改善？")
+    return edges
 
 
 def _input(base, path, profile):

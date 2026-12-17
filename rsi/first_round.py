@@ -9,7 +9,7 @@ import sys
 
 from rsi import guard, priors, windows
 from rsi.policy import SEEDS
-from rsi.recorded import training_choice, valid_hash
+from rsi.recorded import bounded, training_choice, valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, identifier, number, plain, read, recipe, require, save
 
 
@@ -44,13 +44,24 @@ def _network_pair(recipes):
     return {arm: digest(value) for arm, value in zip(NETWORKS, (main, without), strict=True)}
 
 
+def tree_recipe(family, leaves):
+    """04§3：登记时核对文件，离线回放时还须独立复核完整参数。"""
+    return dict(estimator="lightgbm", features=family, joint=True, leaves=leaves, rounds=300,
+                min_data_in_leaf=100, threads=8, batch_size=512, val_fraction=0.25)
+
+
+def tree_search(grid, anchor):
+    return dict(grid=grid, trials=len(grid)*len(SEEDS), backend="cpu", anchor_end=anchor,
+                selection="last_train_holdout_mean_val_auc", tie="registration_order",
+                fraction=0.25, early_stop=False)
+
+
 def _grid(recipes):
     """04§3：四组特征相同调参范围，全部训练行，不在评测后追加配置。"""
     rows = []
     for family in FAMILIES:
         value = _document(recipes / f"tree_{family}.json")
-        expected = dict(estimator="lightgbm", features=family, joint=True, leaves=31, rounds=300,
-                        min_data_in_leaf=100, threads=8, batch_size=512, val_fraction=0.25)
+        expected = tree_recipe(family, 31)
         require(digest(value) == digest(expected), "02§7：树起始配方有变化，须先另立搜索计划")
         for size in (31, 63):
             params = dict(value, leaves=size)
@@ -126,23 +137,16 @@ def propose(code, round_id, max_card_hours, *, evidence=None, catalog=None, view
                     inputs=inputs, objective=target, primary=NETWORKS[0], ablation=NETWORKS[1],
                     hypothesis="相同历史、主标签和训练行下，用户分群专家能否改善跨期区分能力？",
                     changed_factor="moe", prior=priors.profile("moe"), parent_candidates=[], network_recipes=network,
-                    tree_search=dict(grid=grid, trials=len(grid)*len(SEEDS), backend="cpu",
-                                     selection="last_train_holdout_mean_val_auc", tie="registration_order",
-                                     anchor_end=layout["training_ends"][-1], fraction=0.25, early_stop=False),
+                    tree_search=tree_search(grid, layout["training_ends"][-1]),
                     stop_condition="完成登记的同号三种子两期比较后停止，超预算或任一硬门禁失败即停止发新任务。",
                     disclosures=["两项树问题独立保留。仅当输入、训练和选参完全相同时可复用同一签名结果。"],
                     state="draft", training_authorized=False, registrable=False)
     return proposal
 
 
-def nominate(proposal, reports):
-    """02§7：对保护端已报告的训练侧标量取序。输出交登记端验签，本方法不签发资格。"""
-    require(proposal.get("changed_factor") == "moe" and proposal.get("prior") == priors.profile("moe"),
-            "06§0、07§4.5：提案的改动、先验或历史理由发生变化", "POLICY_BLOCKED")
-    require(proposal["inputs"] is not None, "01§8：绑定视图后才能核对选参回执")
+def tuning_scores(key, search, reports):
+    """04§3：不同宽度也必须共用同一训练和留出人群。统一核对全部回执后再按宽度选树。"""
     fields(reports, "proposal_sha256 split anchor_end validation_sha256 trials")
-    key = digest(proposal)
-    search = proposal["tree_search"]
     require(reports["proposal_sha256"] == key and reports["split"] == "train_holdout"
             and number(reports["anchor_end"], integer=True) == search["anchor_end"],
             "02§7：只接受本计划最后训练窗的留出汇总")
@@ -162,11 +166,23 @@ def nominate(proposal, reports):
         seen.add(uid)
         records.add(record)
         population.add(valid_hash(row["population_sha256"]))
-        scores[arm][seed] = row["val_auc"]
+        # 先检查取值再生成证据摘要，非有限数要按契约拒绝，不能在 JSON 编码阶段报错。
+        scores[arm][seed] = bounded(row["val_auc"])
     require(len(population) == 1, "04§3：调参臂的逐窗训练人群或监督不一致")
-    choice = training_choice(scores, candidates=list(grid), seeds=SEEDS)
+    require(all(set(values) == set(SEEDS) for values in scores.values()), "02§7：调参种子不齐")
     # 调度先后不应改变同一问题的幂等键，保留原始报告字节供登记端另行核验。
     evidence = digest(dict(reports, trials=sorted(matrix, key=lambda row: (row["arm"], row["seed"]))))
+    return grid, scores, evidence
+
+
+def nominate(proposal, reports):
+    """02§7：对保护端已报告的训练侧标量取序。输出交登记端验签，本方法不签发资格。"""
+    require(proposal.get("changed_factor") == "moe" and proposal.get("prior") == priors.profile("moe"),
+            "06§0、07§4.5：提案的改动、先验或历史理由发生变化", "POLICY_BLOCKED")
+    require(proposal["inputs"] is not None, "01§8：绑定视图后才能核对选参回执")
+    key = digest(proposal)
+    grid, scores, evidence = tuning_scores(key, proposal["tree_search"], reports)
+    choice = training_choice(scores, candidates=list(grid), seeds=SEEDS)
     # 问题草案只绑定角色，签名权重的复用由登记端另核。缺少两者之一时不得减少对照。
     intents = [{"question_id": "challenge-" + digest([key, evidence, ref])[:24], "reference": ref,
                 "recipe_sha256": grid[choice]} for ref in proposal["objective"]["required_references"]]

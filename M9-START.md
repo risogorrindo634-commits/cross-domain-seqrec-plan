@@ -359,6 +359,30 @@ python3 -m rsi.followup_inputs --code-root "$CODE" \
 
 每个训练窗有五份视图。以 A01 为例，完整输入为 `A01`、`tasks11-A01` 和 `tasks19-A01`，剥离曲目的输入为 `slim-A01` 和 `slim-tasks11-A01`。每个推理窗仅需两份无标签主任务视图，如 `J1` 和 `slim-J1`。共 29 份，前轮的四项监督视图不参与。新增 8 个七天阈值与七天静默均在第 1 周可用，其余监督仍为 4 周。每份配方只绑定自己的视图。绑定记录只供交接，不能发起训练、重置预算或替代保护端的逐行核验。
 
+### 后续调参与两期回传
+
+上一节命令增加 `--round-id "$NEXT_ROUND" --max-card-hours "$NEXT_LIMIT"` 会固定调参范围，生成 `m9-followup-study-v1` 草案。再加 `--trials "$NEXT_TRIALS" --trials-sha256 "$NEXT_TRIALS_DIGEST"` 生成完整任务。两个阶段分别指定新输出。预算参数用于核对范围，编排器不执行训练。
+
+| 阶段 | 本轮固定的工作 |
+| --- | --- |
+| 训练侧选参 | 346 和 311 列分别按四个特征族、两项叶数和三个种子拟合，共 48 份回执。两组共用相同的主任务训练人群和训练侧留出。按各自的三种子留出均值选树，同分按登记顺序 |
+| 预测准备 | 九个单网各三种子，共 27 次从头训练。两项强树各复用选参时已有的三个训练记录。两期共 54 次单网推理和 12 次树推理 |
+| 预登记问题 | 每期 11 项单网对照。完整与剥离版本的多任务单网分别对照冻结树和同输入树，再增加 4 项。两个角色都引用完整输入树时仍保留两次查询。共 30 次判定 |
+| 复核 | 逐条绑定 141 项任务和 30 项判定。复现、额外试验和失败仍由独立服务累计。本轮和父轮的查询数仅作局部核对，全分支、历史及人工查询由独立账本归集 |
+
+服务完成历史、实际预算、只读输入和问题核对后，宿主可在同一个交接入口推进。前一轮的 `--graph`、`--packet` 和 `--ledger-root` 在此分别改用以下父轮参数。新回传存入独立目录。
+
+```bash
+python3 -m rsi.handoff --code-root "$CODE" --trust-root "$TRUST" \
+  --inbox "$NEXT_INBOX" --work-root "$NEXT_WORK" --ledger-root "$NEXT_RECORDS" \
+  --evidence "$EVIDENCE" --views "$VIEWS" --catalog "$NEXT_CATALOG" \
+  --catalog-sha256 "$NEXT_CATALOG_DIGEST" --parent-graph "$STUDY" \
+  --parent-packet "$FEEDBACK" --parent-packet-sha256 "$APPROVED_DIGEST" \
+  --parent-ledger "$RECORDS"
+```
+
+新投递使用 `m9-followup-allocation-v1`，保留首轮额度快照的全部字段，要求 `include_vq=true`，增加 `parent_packet_sha256` 和 `catalog_sha256`。轮次必须不同，原授权不能自行续用。常设预算仍由服务跨轮扣减。每阶段等待只读投递，成功后保留六节草稿，不自动用该草稿再提第三轮。合成流程与开发流程禁止互换。
+
 ## 训练侧的独立树对照
 
 按 02 §7 和 04 §2–3，树和单网各自经启动器运行。树配方仍然走原有的训练和推理入口，单次只拟合一组超参数。示例 [逐期历史](recipes/tree_history.json) 和 [历史加统计量](recipes/tree_statistics.json) 都接受按时间递增的多个训练窗。单窗须显式设 `joint=false`。示例参数只用于说明配置格式，选定强树需要训练侧的调参记录。

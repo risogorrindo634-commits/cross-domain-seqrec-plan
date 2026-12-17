@@ -8,7 +8,7 @@ import argparse
 from pathlib import Path
 import sys
 
-from rsi import first_round, followup, guard, notes, projections, space, windows
+from rsi import first_round, followup, followup_study, guard, notes, projections, space, windows
 from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, identifier, number, plain, require, save
 
@@ -110,7 +110,8 @@ def _bind(graph, matrix, evidence, catalog, views):
                 item_sha256=item_sha, evidence_sha256=coverage["evidence_sha256"])
 
 
-def prepare(code, graph, packet, packet_sha256, ledger, *, evidence, catalog, catalog_sha256, views):
+def prepare(code, graph, packet, packet_sha256, ledger, *, evidence, catalog, catalog_sha256, views,
+            round_id=None, max_card_hours=None, reports=None):
     """父回传和准备端清单各自绑定独立摘要，不能用草案目录中的自报摘要替代。"""
     matrix = followup.propose(code, graph, packet, packet_sha256, ledger)
     original = notes._document(graph)
@@ -119,7 +120,11 @@ def prepare(code, graph, packet, packet_sha256, ledger, *, evidence, catalog, ca
     body = dict(schema_version="m9-followup-inputs-v1", scope=matrix["scope"], state="draft",
                 matrix_sha256=digest(matrix), catalog_sha256=catalog_sha256, source=matrix["source"], **checked,
                 registrable=False, promoted=False, training_authorized=False)
-    return dict(body, inputs_sha256=digest(body))
+    bound = dict(body, inputs_sha256=digest(body))
+    if round_id is None:
+        require(max_card_hours is reports is None, "03§4.2：缺后续轮次标识")
+        return bound
+    return followup_study.build(plain(code), round_id, max_card_hours, matrix, bound, reports)
 
 
 def main(argv=None):
@@ -129,6 +134,10 @@ def main(argv=None):
         parser.add_argument("--" + key, required=True, type=Path)
     parser.add_argument("--packet-sha256", required=True)
     parser.add_argument("--catalog-sha256", required=True)
+    parser.add_argument("--round-id", help="另列轮次和预算时生成调参任务，收到回执后再生成完整清单")
+    parser.add_argument("--max-card-hours", type=float)
+    parser.add_argument("--trials", type=Path)
+    parser.add_argument("--trials-sha256")
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--out", type=Path)
     group.add_argument("--verify", type=Path)
@@ -140,13 +149,18 @@ def main(argv=None):
             guard.disjoint(plain(src), dest)
         require(not dest.exists() or (dest.is_file() and dest.stat().st_nlink == 1),
                 "03§1：输出必须为独立文件")
+        require((args.trials is None) == (args.trials_sha256 is None), "03§5.1：调参回传需要独立摘要")
+        if args.trials is not None:
+            guard.disjoint(plain(args.trials), dest)
+        reports = notes._document(args.trials, args.trials_sha256) if args.trials else None
         value = prepare(args.code_root, args.graph, args.packet, args.packet_sha256, args.ledger_root,
                         evidence=args.evidence, catalog=args.catalog, catalog_sha256=args.catalog_sha256,
-                        views=args.views)
+                        views=args.views, round_id=args.round_id, max_card_hours=args.max_card_hours, reports=reports)
         if args.out:
             save(dest, value)
         require(dest.read_bytes() == canonical(value) + b"\n", "03§5.1：既有视图绑定与复核结果不同")
-        print(canonical({k: value[k] for k in ("inputs_sha256", "matrix_sha256", "training_authorized")}).decode())
+        keys = ("proposal_sha256", "study_sha256", "graph_sha256") if args.round_id else ("inputs_sha256",)
+        print(canonical({k: value[k] for k in (*keys, "matrix_sha256", "training_authorized")}).decode())
         return 0
     except (Blocked, OSError, RuntimeError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         print("01§5、04§3：上一批回传、后续投影或准备端清单不符，拒绝生成", file=sys.stderr)
