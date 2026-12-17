@@ -7,10 +7,10 @@
    顺带查两条 03 §1 的硬规定：不写死盘符或目录、不从环境变量读数据路径。
 3. **依赖白名单**：03 §2 那一行，一个不多。装了白名单外的第三方包不算错，
    但本仓的代码 import 了它就算错。
-4. **哈希清单**：契约 1.0 的 00§5.1 要求每次启动核对 `contracts/SHA256SUMS` 和
+4. **哈希清单与环境锁**：契约 1.0 的 00§5.1 要求每次启动核对 `contracts/SHA256SUMS` 和
    `PROTECTED_SHA256SUMS`，本仓原先不做哈希核对的例外已取消。按 `panel_io/integrity.py`
    核对：清单在而不一致算失败；清单不在只算警告，本仓只作开发用途（见 AGENTS.md 红线 1），
-   `--strict` 下警告也算失败。
+   `--strict` 下警告也算失败。`ENV_LOCK` 在时还逐项核对实际环境（03§2），不一致算失败。
 5. **昇腾**：torch_npu、CANN、算子落回主机的逐项检查。没有 torch_npu 时整段跳过，
    这样 CPU 上也能跑 `doctor` 和全部测试。
 
@@ -347,7 +347,7 @@ def _load_integrity(root: Path):
 
 def check_integrity(root: Path) -> Check:
     """00§5.1 的双清单哈希核对。清单缺失只算警告（开发用途），--strict 下变成失败。"""
-    name = "哈希清单（00§5.1）"
+    name = "哈希清单与环境锁（00§5.1、03§2）"
     try:
         mod = _load_integrity(root)
     except Exception as exc:  # noqa: BLE001 — 加载失败本身就是要报的问题
@@ -360,9 +360,15 @@ def check_integrity(root: Path) -> Check:
         f"{r.name}：版本 {r.version}，{r.n_files} 个文件" if r.present else f"{r.name}：缺失"
         for r in (report.contract, report.protected)
     ]
+    env = report.env
+    items.append(
+        f"ENV_LOCK：env_id {env.env_id[:12]}，锁定 {env.n_packages} 个包，与实际环境一致"
+        if env.present
+        else "ENV_LOCK：缺失，未核对实际环境（03§2）"
+    )
     if report.status == "development":
         return Check(name, "warn", "；".join(report.notes), items)
-    return Check(name, "pass", "两份清单与磁盘一致", items)
+    return Check(name, "pass", "两份清单与磁盘一致，实际环境与 ENV_LOCK 一致", items)
 
 
 def run_checks(root: Path | None = None, *, strict: bool = False) -> list[Check]:

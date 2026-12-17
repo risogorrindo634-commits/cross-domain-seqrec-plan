@@ -15,12 +15,51 @@ from panel_io import integrity
 from panel_io.integrity import (
     CONTRACT_SET_FILES,
     CONTRACT_SUMS,
+    ENV_FIELDS,
     ENV_LOCK,
     PROTECTED_SUMS,
+    WHITELIST_DISTS,
+    Environment,
     IntegrityError,
     check,
     require,
 )
+
+#: 假仓库里锁定的环境，和下面的 ACTUAL 逐项相等。
+LOCK_FIELDS = {
+    "os": "Linux", "arch": "aarch64", "glibc": "2.34", "python": "3.11.9",
+    "npu": "Ascend910B4", "cann": "8.0.RC2",
+}
+LOCK_PINS = {**{d: "1.0" for d in WHITELIST_DISTS}, "typing-extensions": "4.12.2"}
+
+
+def _lock_text(fields: dict[str, str] = LOCK_FIELDS, pins: dict[str, str] = LOCK_PINS) -> str:
+    head = [f"# {k}: {v}" for k, v in fields.items()]
+    body = [f"{k}=={v}" for k, v in pins.items()]
+    return "\n".join(["# 已知冲突：无", *head, *body]) + "\n"
+
+
+def _actual(**over: str | None) -> Environment:
+    fields: dict[str, str | None] = {**LOCK_FIELDS}
+    packages = {**LOCK_PINS, "pytest": "8.3.0"}  # 锁外的包不算错
+    for k, v in over.items():
+        if k in ENV_FIELDS:
+            fields[k] = v
+        elif v is None:
+            packages.pop(k, None)
+        else:
+            packages[k] = v
+    return Environment(fields=fields, packages=packages)
+
+
+ACTUAL = _actual()
+_REAL_PROBE = integrity.actual_environment
+
+
+@pytest.fixture(autouse=True)
+def _fixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认把实际环境固定成 ACTUAL，测试不依赖跑测试的这台机器。"""
+    monkeypatch.setattr(integrity, "actual_environment", lambda: ACTUAL)
 
 
 def _sha(data: bytes) -> str:
@@ -57,7 +96,7 @@ def repo(tmp_path: Path) -> Path:
     """一个两份清单都正确的假仓库。"""
     for name in CONTRACT_SET_FILES:
         _write(tmp_path / "contracts" / name, f"# {name}\n\n版本 1.0 · 2026-12-17 · 契约集 · 代理只读\n\n正文\n")
-    _write(tmp_path / "contracts" / ENV_LOCK, "python 3.11\n")
+    _write(tmp_path / "contracts" / ENV_LOCK, _lock_text())
     _write(tmp_path / "contracts" / "06_lessons.md", "不属于契约集，不登记\n")
     _write(tmp_path / "evaluator" / "__init__.py", "")
     _write(tmp_path / "evaluator" / "samples" / "cases.json", "{}\n")
@@ -77,6 +116,8 @@ def test_both_lists_verified(repo: Path) -> None:
     report = check(repo)
     assert report.status == "verified"
     assert report.contract.version == "1.0" and report.contract.n_files == 7
+    assert report.env.env_id == _sha((repo / "contracts" / ENV_LOCK).read_bytes())
+    assert report.env.n_packages == len(LOCK_PINS) and report.env.n_unlocked_installed == 1
     assert report.protected.version == "1"
     assert report.protected.n_files == 4  # __pycache__ 不计
     assert json.loads(json.dumps(report.to_json()))["status"] == "verified"
@@ -100,16 +141,22 @@ def test_star_separator_is_accepted(repo: Path) -> None:
 # ------------------------------------------------------------------ 缺清单：开发或拒绝
 
 
-@pytest.mark.parametrize("missing", ["contract", "protected", "both"])
+@pytest.mark.parametrize("missing", ["contract", "protected", "env_lock", "all"])
 def test_missing_list_is_development_only(repo: Path, missing: str) -> None:
-    if missing in ("contract", "both"):
+    if missing in ("contract", "all"):
         (repo / "contracts" / CONTRACT_SUMS).unlink()
-    if missing in ("protected", "both"):
+    if missing in ("protected", "all"):
         (repo / PROTECTED_SUMS).unlink()
+    if missing in ("env_lock", "all"):
+        (repo / "contracts" / ENV_LOCK).unlink()
+        if missing == "env_lock":
+            _contract_sums(repo, skip=ENV_LOCK)
+            # 清单少登记 ENV_LOCK 本身就是错，所以这里只看 ENV_LOCK 那条路径：删清单
+            (repo / "contracts" / CONTRACT_SUMS).unlink()
     report = check(repo)
     assert report.status == "development"
     assert report.notes and "开发用途" in report.notes[0]
-    with pytest.raises(IntegrityError, match="00§5.1：正式运行缺少"):
+    with pytest.raises(IntegrityError, match="正式运行缺少"):
         check(repo, formal=True)
 
 
@@ -132,7 +179,7 @@ def test_tampered_contract_file(repo: Path) -> None:
 
 
 def test_tampered_env_lock(repo: Path) -> None:
-    _write(repo / "contracts" / ENV_LOCK, "python 3.12\n")
+    _write(repo / "contracts" / ENV_LOCK, _lock_text() + "# 改过\n")
     with pytest.raises(IntegrityError, match="ENV_LOCK：摘要不符"):
         check(repo)
 
@@ -282,9 +329,17 @@ def test_evaluator_cli_formal_refuses_without_lists(tmp_path: Path) -> None:
     assert exc.value.code == 2
 
 
-def test_doctor_reports_integrity(repo: Path) -> None:
+def test_doctor_reports_integrity(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from tools import doctor
 
+    load = doctor._load_integrity
+
+    def patched(root: Path):
+        mod = load(root)
+        mod.actual_environment = lambda: mod.Environment(fields=dict(ACTUAL.fields), packages=dict(ACTUAL.packages))
+        return mod
+
+    monkeypatch.setattr(doctor, "_load_integrity", patched)
     # 假仓库里没有 integrity.py，doctor 按路径加载，所以放一份本仓的进去，再重算受保护清单。
     _write(repo / "panel_io" / "integrity.py", (integrity.repo_root() / "panel_io" / "integrity.py").read_bytes())
     _protected_sums(repo)
@@ -339,3 +394,80 @@ def test_integrity_module_never_writes() -> None:
 def test_write_scan_catches_writes(src: str) -> None:
     """反例：上面那条扫描真能抓到写调用。"""
     assert _write_calls(src)
+
+
+# ------------------------------------------------------------------ ENV_LOCK 与实际环境（03§2）
+
+
+@pytest.mark.parametrize(
+    "over, message",
+    [
+        ({"os": "Windows"}, "os：锁定 Linux，实际 Windows"),
+        ({"arch": "x86_64"}, "arch：锁定 aarch64，实际 x86_64"),
+        ({"glibc": "2.39"}, "glibc：锁定 2.34，实际 2.39"),
+        ({"glibc": None}, "glibc：锁定 2.34，实际无法确认"),
+        ({"python": "3.11.10"}, "python：锁定 3.11.9，实际 3.11.10"),
+        ({"npu": None}, "npu：锁定 Ascend910B4，实际无法确认"),
+        ({"cann": None}, "cann：锁定 8.0.RC2，实际无法确认"),
+        ({"numpy": "2.0.0"}, "numpy：锁定 1.0，实际 2.0.0"),
+        ({"torch": "1.0+cpu"}, "torch：锁定 1.0，实际 1.0\\+cpu"),
+        ({"typing-extensions": None}, "typing-extensions：锁定 4.12.2，实际未安装"),
+    ],
+)
+def test_environment_mismatch_refuses(repo: Path, over: dict, message: str) -> None:
+    with pytest.raises(IntegrityError, match="03§2：实际环境与 ENV_LOCK 不一致.*" + message):
+        check(repo, actual=_actual(**over))
+
+
+def test_environment_mismatch_refuses_without_hash_lists(repo: Path) -> None:
+    """清单没到也照样核对环境：开发模式不是绕过核对的口子。"""
+    (repo / "contracts" / CONTRACT_SUMS).unlink()
+    (repo / PROTECTED_SUMS).unlink()
+    with pytest.raises(IntegrityError, match="python"):
+        check(repo, actual=_actual(python="3.13.0"))
+
+
+def test_package_names_are_normalized(repo: Path) -> None:
+    """锁里写 Scikit_Learn、实际装的是 scikit-learn：同一个包。"""
+    pins = {**LOCK_PINS}
+    pins.pop("scikit-learn")
+    pins["Scikit_Learn"] = "1.0"
+    _write(repo / "contracts" / ENV_LOCK, _lock_text(pins=pins))
+    _contract_sums(repo)
+    assert check(repo).status == "verified"
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        (_lock_text() + "numpy>=1.0\n", "不是 `名字==版本`"),
+        (_lock_text() + "-e .\n", "不是 `名字==版本`"),
+        (_lock_text() + "numpy==1.0 ; python_version<'3.12'\n", "不是 `名字==版本`"),
+        (_lock_text() + "numpy==1.1\n", "重复锁定"),
+        (_lock_text() + "# python: 3.12\n", "重复写了 python"),
+        (_lock_text(fields={k: v for k, v in LOCK_FIELDS.items() if k != "cann"}), "缺少平台字段 cann"),
+        (_lock_text(pins={k: v for k, v in LOCK_PINS.items() if k != "lightgbm"}), "没有锁定白名单依赖 lightgbm"),
+    ],
+)
+def test_malformed_env_lock(repo: Path, text: str, message: str) -> None:
+    _write(repo / "contracts" / ENV_LOCK, text)
+    _contract_sums(repo)
+    with pytest.raises(IntegrityError, match=message):
+        check(repo)
+
+
+def test_whitelist_matches_env_policy() -> None:
+    """integrity 不 import tools，白名单另抄一份；这里保证两份一致。"""
+    from tools.env_policy import DEPENDENCIES
+
+    assert set(WHITELIST_DISTS) == {integrity.normalize_dist(d.dist_name) for d in DEPENDENCIES}
+
+
+def test_actual_environment_probe_on_this_machine() -> None:
+    """真探测一次本机：六个字段都有键，包名都已规范化。CANN 探测有意未实现，必须是 None。"""
+    env = _REAL_PROBE()
+    assert set(env.fields) == set(ENV_FIELDS)
+    assert env.fields["python"] and env.fields["os"] and env.fields["arch"]
+    assert env.fields["cann"] is None
+    assert env.packages and all(k == integrity.normalize_dist(k) for k in env.packages)
+    assert "pytest" in env.packages
