@@ -99,10 +99,11 @@ class Comparison:
     @property
     def registrable(self) -> bool:
         """只有 `judged`、00§5.1 核对通过，且候选与对照双侧读取记录均 `verified`，才能登记（02 §2.3、§6、00§5.1）。"""
-        if self.mode != "judged" or self.integrity_status != "verified":
+        if (self.mode != "judged" or self.view != "oot" or self.integrity_status != "verified"
+                or self.premise_failures or len(self.access) != 2 or not self.pairs):
             return False
-        sides = {r.side: r.verified for r in self.access}
-        return sides.get("candidate") is True and sides.get("reference") is True
+        return ({r.side for r in self.access} == {"candidate", "reference"}
+                and all(r.verified and not r.failures for r in self.access))
 
     @property
     def reference_is_informational(self) -> bool:
@@ -145,7 +146,7 @@ class Comparison:
             if self.integrity_status != "verified":
                 line += "；当前为开发核对状态，结论只作参考，不可登记（00§5.1）"
             else:
-                line += "；读取记录未核对，结论只作参考，不可登记（02§6 前提 2）"
+                line += "。本次口径、种子或读取记录不满足登记条件（02§6）"
         return line
 
 
@@ -160,10 +161,17 @@ def _pair_up(
     seeds_cand: Sequence[int],
     seeds_ref: Sequence[int],
 ) -> list[PairedResult]:
-    """按种子一一配对（02 §6.1 规则 1）。多出来的种子不参与配对。"""
+    """02 §6.1 规则 1：按同号匹配。不能截断较长的一侧，也不能按位置配对。"""
+    if (len(seeds_cand) != len(cand) or len(seeds_ref) != len(ref)
+            or any(type(s) is not int for s in (*seeds_cand, *seeds_ref))
+            or len(set(seeds_cand)) != len(cand) or len(set(seeds_ref)) != len(ref)
+            or set(seeds_cand) != set(seeds_ref)):
+        return []
+    by_seed = dict(zip(seeds_ref, ref, strict=True))
     y = labels.take(eval_users)
     out: list[PairedResult] = []
-    for i, (a, b) in enumerate(zip(cand, ref)):
+    for number, a in zip(seeds_cand, cand, strict=True):
+        b = by_seed[number]
         out.append(
             paired_bootstrap(
                 y,
@@ -172,8 +180,8 @@ def _pair_up(
                 n_boot=n_boot,
                 seed=seed,
                 user_id=eval_users,
-                seed_a=seeds_cand[i] if i < len(seeds_cand) else None,
-                seed_b=seeds_ref[i] if i < len(seeds_ref) else None,
+                seed_a=number,
+                seed_b=number,
             )
         )
     return out
@@ -237,7 +245,12 @@ def compare(
     # ---- 前提 1：覆盖（02 §2.2）。不过就只出覆盖报告。
     eval_users = load_eval_users(meta, source, task)
     comp.coverage = check_coverage(eval_users, labels, cand_preds[0], ref_preds[0])
-    for extra_cand, extra_ref in [(p, q) for p, q in zip(cand_preds[1:], ref_preds[1:])]:
+    # 先逐份查覆盖。即便一侧种子数较多，末尾的缺预测也须给出覆盖报告。
+    for i in range(1, max(len(cand_preds), len(ref_preds))):
+        if not comp.coverage.ok:
+            break
+        extra_cand = cand_preds[i] if i < len(cand_preds) else cand_preds[0]
+        extra_ref = ref_preds[i] if i < len(ref_preds) else ref_preds[0]
         more = check_coverage(eval_users, labels, extra_cand, extra_ref)
         if not more.ok:
             comp.coverage = more
@@ -292,15 +305,12 @@ def compare(
         return comp
 
     # ---- 配对比较与判定
-    n_pairs = min(len(cand_preds), len(ref_preds))
-    if n_pairs < min(len(cand_preds), len(ref_preds)):  # pragma: no cover - 防御
-        comp.notes.append("候选与对照的种子数不等，多出来的不参与配对")
     comp.pairs = tuple(
         _pair_up(
             eval_users,
             labels,
-            cand_preds[:n_pairs],
-            ref_preds[:n_pairs],
+            cand_preds,
+            ref_preds,
             n_boot=n_boot,
             seed=seed,
             seeds_cand=candidate.seeds,

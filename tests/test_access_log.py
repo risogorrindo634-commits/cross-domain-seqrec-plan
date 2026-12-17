@@ -428,8 +428,11 @@ def test_cross_domain_cutoff_ignores_self_report_and_uses_protected_source_cutof
     world: dict, tmp_path: Path
 ) -> None:
     """00§2#3、01§9：跨域源域截止期不得采信自报 train_report.json，只认受保护 source_cutoffs。"""
-    def mutate(log: dict) -> None:
-        log["inherited"][0]["mounts"].append({
+    from launcher.core import record_digest
+
+    # 源域挂载先登记到父训练记录，再让预测继承。仅改预测摘要属于另一个违规反例。
+    def add_source(log: dict) -> None:
+        log["mounts"].append({
             "panel": "other_ds/S01",
             "dataset": "other_ds",
             "view_sha256": "x",
@@ -437,7 +440,15 @@ def test_cross_domain_cutoff_ignores_self_report_and_uses_protected_source_cutof
             "cutoff": 12,
         })
 
-    dst = _forge(world, world["pred"], tmp_path / "xdom", mutate)
+    parent_dir = _forge(world, world["model"], tmp_path / "parent", add_source)
+    parent = json.loads((parent_dir / ACCESS_LOG).read_text())
+
+    def inherit(log: dict) -> None:
+        log["parents"] = [{"run_id": parent["run_id"], "record_sha256": record_digest(parent),
+                           "artifacts": parent["artifacts"]}]
+        log["inherited"] = [{"run_id": parent["run_id"], "mounts": parent["mounts"]}]
+
+    dst = _forge(world, world["pred"], tmp_path / "xdom", inherit)
     # 故意在自报里塞一个极大的 source_dev_anchor_end，必须被忽略并判为 incomparable_cutoff
     inflated_self_report = [{
         "panel": "other_ds/S01",
@@ -497,3 +508,27 @@ def test_missing_log_in_one_seed_does_not_hide_tampered_log_in_another(world: di
     rep = _check(world, _run_dir(world, tampered, plain, seeds=(11, 22)), strict=False)
     assert rep.status == "failed"
     assert any(f.kind == "bad_access_log" for f in rep.failures)
+
+
+@pytest.mark.parametrize("kind", ["omitted", "early", "other_view", "duplicate", "missing_parent_artifacts"])
+def test_parent_chain_and_inference_view_must_match_even_when_signed(world, tmp_path, kind):
+    def mutate(log):
+        if kind == "omitted":
+            log["inherited"] = []
+        elif kind == "early":
+            for m in log["mounts"]:
+                m["cutoff"] -= 1
+        elif kind == "other_view":
+            log["mounts"][1]["view_sha256"] = "a" * 64
+        elif kind == "duplicate":
+            log["mounts"].append(log["mounts"][-1])
+        else:
+            del log["parents"][0]["artifacts"]
+    dst = _forge(world, world["pred"], tmp_path / "inconsistent", mutate)
+    rep = _check(world, _run_dir(world, dst))
+    assert rep.status == "failed" and any(f.kind == "bad_access_log" for f in rep.failures)
+
+
+def test_seed_list_must_cover_every_output(world):
+    rep = _check(world, _run_dir(world, world["pred"], seeds=()))
+    assert rep.status == "failed" and "整数种子" in rep.failures[0].detail

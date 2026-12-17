@@ -395,3 +395,65 @@ def test_trial_still_recorded_when_child_writes_symlink(world: dict, tmp_path: P
         launch(_train(world, out, registry=reg))
     rows = [json.loads(x) for x in (reg / TRIALS_FILE).read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1 and rows[0]["card_hours"] >= 0
+
+
+def test_hash_binds_tree_and_rejects_directory_links(tmp_path):
+    from launcher.core import CODE_DIRS, ENTRY_FILES, code_digest
+
+    assert "gbdt" in CODE_DIRS
+    for folder in CODE_DIRS:
+        (tmp_path / folder).mkdir()
+    for name in ENTRY_FILES:
+        (tmp_path / name).write_text("")
+    tree = tmp_path / "gbdt" / "control.py"
+    tree.write_text("x = 1")
+    before = code_digest(tmp_path)
+    tree.write_text("x = 2")
+    assert code_digest(tmp_path) != before
+    (tree.parent / "alias").symlink_to(tmp_path / "model", target_is_directory=True)
+    with pytest.raises(LaunchError, match="符号链接"):
+        code_digest(tmp_path)
+
+
+@pytest.mark.parametrize("extra", [
+    ["--quiet", "--quiet"], ["--device-cache-mib=8", "--device-cache-mib", "12"],
+])
+def test_repeated_options_refused_before_launch(world, tmp_path, extra):
+    with pytest.raises(LaunchError, match="只能指定一次"):
+        launch(_train(world, tmp_path / "out", extra_args=extra))
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("kind", ["hardlink", "reserved", "fifo"])
+def test_invalid_child_output_is_charged_and_not_sealed(world, tmp_path, monkeypatch, kind):
+    import subprocess
+    from launcher import core
+
+    sentinel = tmp_path / "file"
+    sentinel.write_bytes(b"keep")
+    original = sentinel.stat().st_mode
+
+    def fake_run(cmd, cwd, check=False):
+        if kind == "hardlink":
+            os.link(sentinel, cwd / "bad")
+        elif kind == "fifo":
+            os.mkfifo(cwd / "bad")
+        else:
+            (cwd / ACCESS_LOG).write_text("{}")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(core.subprocess, "run", fake_run)
+    registry = tmp_path / "reg"
+    with pytest.raises(LaunchError, match="03§1.1"):
+        launch(_train(world, tmp_path / "out", registry=registry))
+    assert sentinel.stat().st_mode == original and sentinel.read_bytes() == b"keep"
+    assert len((registry / TRIALS_FILE).read_text().splitlines()) == 1
+    assert not list((registry / RUNS_DIR).iterdir())
+
+
+@pytest.mark.parametrize("bad", ["[]", "{", '{"k":1,"k":2}', '{"signature":"损坏"}'])
+def test_malformed_records_are_a_premise_failure(world, tmp_path, bad):
+    run = _copy_run(world["model"], tmp_path / "model")
+    (run / ACCESS_LOG).write_text(bad)
+    with pytest.raises(LaunchError, match="03§1.1"):
+        verify_access_log(run, world["key"].read_bytes(), world["reg"])

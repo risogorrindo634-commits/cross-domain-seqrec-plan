@@ -44,7 +44,8 @@ _LOCK_FIELDS = frozenset({"os", "arch", "glibc", "python", "npu", "cann", "profi
 def read_lock(raw: bytes, profile: str) -> tuple[dict, dict]:
     fields, pins = {}, {}
     for line in raw.decode().splitlines():
-        if not line.strip():
+        line = line.strip()
+        if not line:
             continue
         if line.startswith("#"):
             field = re.fullmatch(r"#\s*([a-z]+):\s*(\S+(?:\s+\S+)*)\s*", line)
@@ -63,7 +64,7 @@ def read_lock(raw: bytes, profile: str) -> tuple[dict, dict]:
         pins[name] = found[2]
     if (not pins or not {"os", "arch", "python"} <= fields.keys()
             or profile not in {"development", "release"}
-            or (profile == "development") != (fields.get("profile") == "development")):
+            or fields.get("profile", "release") != profile):
         raise ValueError("03§2：开发锁必须显式声明开发用途，且锁中需有平台、解释器与依赖")
     return fields, pins
 

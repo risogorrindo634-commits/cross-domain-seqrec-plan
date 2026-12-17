@@ -50,8 +50,8 @@ TRIALS_FILE = "trials.jsonl"
 LOG_FORMAT = 1
 
 #: 子进程能 import 的代码。代码摘要覆盖它们，加上两个入口（03§1.1 第 5 条：代码摘要）。
-#: `predict.py` 会 import `evaluator.predictions.load_eval_users`，因此把 `evaluator` 一并纳入。
-CODE_DIRS: tuple[str, ...] = ("model", "ledger", "panel_io", "adapters", "evaluator")
+#: 预测用评测器读取清单。独立树与单网共用入口，运行任何一臂都须覆盖两个后端。
+CODE_DIRS: tuple[str, ...] = ("model", "ledger", "panel_io", "adapters", "evaluator", "gbdt")
 ENTRY_FILES: tuple[str, ...] = ("train.py", "predict.py")
 
 Role = Literal["train", "predict"]
@@ -79,6 +79,8 @@ def normalize_extra_args(role: Role, extra_args: Sequence[str]) -> list[str]:
     绝不允许任意透传参数：`argparse` 中后出现的 `--panel` / `--init` / `--model` / `--recipe` /
     `--seed` / `--devices` / `--out` / `--unsafe-read` 会覆盖或追加启动器已核验的输入。
     """
+    if role not in _EXTRA_BOOL_FLAGS:
+        raise LaunchError("03§1：启动器只接受 train 或 predict")
     allowed_bool = _EXTRA_BOOL_FLAGS[role]
     allowed_int = _EXTRA_INT_FLAGS[role]
     out: list[str] = []
@@ -88,6 +90,8 @@ def normalize_extra_args(role: Role, extra_args: Sequence[str]) -> list[str]:
         token = items[i]
         if not isinstance(token, str):
             raise LaunchError(f"03§1.1：转发参数必须是字符串，收到 {token!r}")
+        if token.partition("=")[0] in out:
+            raise LaunchError("03§1.1：同一转发参数只能指定一次")
         if token in allowed_bool:
             out.append(token)
             i += 1
@@ -103,7 +107,10 @@ def normalize_extra_args(role: Role, extra_args: Sequence[str]) -> list[str]:
                 i += 1
             if not isinstance(raw_val, str) or not re.fullmatch(r"[0-9]+", raw_val):
                 raise LaunchError(f"03§1.1：转发参数 {flag} 只接受非负整数，收到 {raw_val!r}")
-            val = int(raw_val)
+            try:
+                val = int(raw_val)
+            except ValueError as exc:
+                raise LaunchError(f"03§1.1：转发参数 {flag} 的整数过长") from exc
             if val < allowed_int[flag]:
                 raise LaunchError(f"03§1.1：转发参数 {flag} 不能小于 {allowed_int[flag]}，收到 {val}")
             out.extend([flag, str(val)])
@@ -151,14 +158,18 @@ def read_key(path: Path) -> bytes:
 
 def tree_digests(base: Path, *, skip: tuple[str, ...] = ()) -> dict[str, str]:
     """目录下全部文件的摘要（相对路径 → sha256）。符号链接直接拒绝。"""
+    if base.is_symlink() or not base.is_dir():
+        raise LaunchError("03§1.1：产物目录不存在或为符号链接")
     out: dict[str, str] = {}
     for p in sorted(base.rglob("*")):
         rel = p.relative_to(base).as_posix()
-        if rel in skip:
-            continue
         if p.is_symlink():
             raise LaunchError(f"03§1.1：{base} 下有符号链接 {rel}")
-        if p.is_file():
+        if p.is_dir():
+            continue
+        if not p.is_file() or p.stat().st_nlink != 1:
+            raise LaunchError("03§1.1：产物须为普通文件，不能有硬链接或特殊文件")
+        if rel not in skip:
             out[rel] = integrity.sha256_file(p)
     return out
 
@@ -168,8 +179,16 @@ def code_digest(root: Path) -> str:
     h = hashlib.sha256()
     files = [root / f for f in ENTRY_FILES]
     for d in CODE_DIRS:
-        files += sorted((root / d).rglob("*.py"))
+        base = root / d
+        if base.is_symlink() or not base.is_dir():
+            raise LaunchError(f"03§1.1：代码包 {d} 缺失或为符号链接")
+        paths = sorted(base.rglob("*"))
+        if any(p.is_symlink() for p in paths):
+            raise LaunchError(f"03§1.1：代码包 {d} 中含符号链接")
+        files.extend(p for p in paths if p.suffix == ".py" and p.is_file())
     for p in files:
+        if p.is_symlink() or not p.is_file():
+            raise LaunchError("03§1.1：代码文件缺失或为符号链接")
         h.update(p.relative_to(root).as_posix().encode() + b"\0")
         h.update(integrity.sha256_file(p).encode() + b"\n")
     return h.hexdigest()
@@ -233,7 +252,26 @@ def load_log(run_dir: Path) -> dict[str, Any]:
     path = run_dir / ACCESS_LOG
     if path.is_symlink() or not path.is_file():
         raise LaunchError(f"03§1.1：{run_dir} 没有 {ACCESS_LOG}，不是经启动器产生的产物")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return _read_record(path)
+
+
+def _read_record(path: Path) -> dict[str, Any]:
+    """03§1.1：把损坏或字段有歧义的记录转成可审计的前提失败。"""
+    def unique(pairs):
+        data = {}
+        for name, value in pairs:
+            if name in data:
+                raise LaunchError("03§1.1：读取记录有重复字段")
+            data[name] = value
+        return data
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+    except (ValueError, OSError, RecursionError) as exc:
+        raise LaunchError("03§1.1：读取记录无法解析") from exc
+    if not isinstance(data, dict):
+        raise LaunchError("03§1.1：读取记录须为对象")
+    return data
 
 
 def verify_record(log: dict[str, Any], key: bytes, registry: Path, *, _depth: int = 0) -> None:
@@ -241,19 +279,20 @@ def verify_record(log: dict[str, Any], key: bytes, registry: Path, *, _depth: in
     if _depth > 64:
         raise LaunchError("03§1.1：继承链过长或成环")
     sig = log.get("signature")
-    if not isinstance(sig, str) or not hmac.compare_digest(sig, sign(log, key)):
+    if not isinstance(sig, str) or not re.fullmatch("[0-9a-f]{64}", sig) or not hmac.compare_digest(sig, sign(log, key)):
         raise LaunchError("03§1.1：读取记录签名不符")
     rid = _safe_run_id(log.get("run_id"))
     copy = registry / RUNS_DIR / f"{rid}.json"
-    if copy.is_symlink() or not copy.is_file() or json.loads(copy.read_text(encoding="utf-8")) != log:
+    if copy.is_symlink() or not copy.is_file() or canonical(_read_record(copy)) != canonical(log):
         raise LaunchError("03§1.1：读取记录与登记目录里的副本不一致或副本缺失")
     for parent in log.get("parents", []):
         pid = _safe_run_id(parent.get("run_id"))
         pcopy = registry / RUNS_DIR / f"{pid}.json"
         if pcopy.is_symlink() or not pcopy.is_file():
             raise LaunchError(f"03§1.1：父记录 {pid} 缺失")
-        plog = json.loads(pcopy.read_text(encoding="utf-8"))
-        if record_digest(plog) != parent["record_sha256"]:
+        plog = _read_record(pcopy)
+        if (record_digest(plog) != parent.get("record_sha256") or plog.get("run_id") != pid
+                or plog.get("artifacts") != parent.get("artifacts")):
             raise LaunchError(f"03§1.1：父记录 {pid} 已变动")
         verify_record(plog, key, registry, _depth=_depth + 1)
 
@@ -331,6 +370,9 @@ class LaunchRequest:
 def _check_paths(req: LaunchRequest) -> None:
     """输出、密钥、登记目录、输入互不包含（03§1：产物只写 --out；00§5.1：密钥不可见）。"""
     inputs = [*req.panels, *req.pretrain_panels, *(p for p in (req.init, req.model, req.recipe) if p)]
+    if any(p.is_symlink() for p in (req.out, req.registry, req.registry / RUNS_DIR,
+                                   req.registry / TRIALS_FILE, *inputs)):
+        raise LaunchError("03§1.1：输入、输出和登记路径不能是符号链接")
     if req.out.exists() and (not req.out.is_dir() or any(req.out.iterdir())):
         raise LaunchError("03§1.1：--out 必须是不存在或空的目录，防止夹带未登记的文件")
     for p in inputs:
@@ -391,11 +433,11 @@ def launch(req: LaunchRequest, *, root: Path | None = None) -> dict[str, Any]:
     req.init, req.model, req.recipe = absolute(req.init), absolute(req.model), absolute(req.recipe)
     report = integrity.require("launcher", root=root, formal=req.formal)
     key = read_key(req.key)
-    if req.role == "train" and req.seed is None:
+    if req.role == "train" and type(req.seed) is not int:
         raise LaunchError("03§1：train 必须给 --seed")
     if req.role == "predict" and (req.model is None or len(req.panels) != 1):
         raise LaunchError("03§1：predict 需要 --model 和一个 --panel")
-    if req.devices < 1:
+    if type(req.devices) is not int or req.devices < 1:
         raise LaunchError("03§1：--devices 至少为 1")
     extra_args = normalize_extra_args(req.role, req.extra_args)
     if req.recipe is not None and (req.recipe.is_symlink() or not req.recipe.is_file()):
@@ -436,8 +478,11 @@ def launch(req: LaunchRequest, *, root: Path | None = None) -> dict[str, Any]:
             if req.recipe.is_symlink() or not req.recipe.is_file() or integrity.sha256_file(req.recipe) != recipe_before:
                 raise LaunchError("03§1.1：运行期间配方文件发生变化")
 
-        _seal(req.out)
+        # 先排除能指向目录外部的文件，再改权限，避免影响输入或登记目录里的原件。
         artifacts = tree_digests(req.out)
+        if (req.out / ACCESS_LOG).exists():
+            raise LaunchError("03§1.1：子进程不能预先写入启动器的读取记录")
+        _seal(req.out)
         self_report: dict[str, Any] = {"checked": False}
         report_file = req.out / "train_report.json"
         if req.role == "train" and proc.returncode == 0 and report_file.is_file() and not report_file.is_symlink():

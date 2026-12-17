@@ -199,6 +199,11 @@ def check_run(
 
     failures: list[PremiseFailure] = []
     ancestors = _ancestor_logs(log, registry)
+    # 03§1.1：核对父记录签名还不够。截止期采用的展开清单必须等于整条已核验父链。
+    expected = [{"run_id": a["run_id"], "mounts": a["mounts"]} for a in ancestors]
+    if log.get("inherited") != expected or any(a.get("role") != "train" for a in ancestors):
+        failures.append(PremiseFailure("bad_access_log", side,
+                                      "03§1.1：展开的继承挂载与登记目录中的父训练链不一致"))
 
     # 1. 02§1：判定和登记只认发布权重经启动器运行 `predict` 得到的推理结果。
     if log.get("role") != "predict":
@@ -265,7 +270,9 @@ def check_run(
 
     if log.get("role") == "predict":
         feat_mounts = [m for m in mounts if m.get("reads") == "features"]
-        if len(feat_mounts) != 1 or feat_mounts[0].get("panel") != anchor.panel_id or feat_mounts[0].get("dataset") != anchor.dataset:
+        if (len(feat_mounts) != 1 or feat_mounts[0].get("panel") != anchor.panel_id
+                or feat_mounts[0].get("dataset") != anchor.dataset
+                or feat_mounts[0].get("cutoff") != anchor.feature_end):
             failures.append(
                 PremiseFailure(
                     "bad_access_log",
@@ -276,12 +283,17 @@ def check_run(
         target_task = task if task is not None else log_task
         if isinstance(target_task, str):
             eval_mounts = [m for m in mounts if m.get("reads") == f"eval_users:{target_task}"]
-            if not eval_mounts or any(m.get("panel") != anchor.panel_id for m in eval_mounts):
+            if (len(mounts) != 2 or len(eval_mounts) != 1 or len(feat_mounts) != 1
+                    or eval_mounts[0].get("panel") != anchor.panel_id
+                    or eval_mounts[0].get("dataset") != anchor.dataset
+                    or eval_mounts[0].get("cutoff") != anchor.feature_end
+                    or not feat_mounts[0].get("view_sha256")
+                    or eval_mounts[0].get("view_sha256") != feat_mounts[0]["view_sha256"]):
                 failures.append(
                     PremiseFailure(
                         "bad_access_log",
                         side,
-                        f"02§2.2、03§1.1：推理记录缺少评测锚点 {anchor.panel_id} 的应评清单挂载 eval_users:{target_task}",
+                        f"02§2.2、03§1.1：推理须且仅须挂载 {anchor.panel_id} 同一视图的特征和 eval_users:{target_task}",
                     )
                 )
 
@@ -312,10 +324,13 @@ def check_run(
                 )
             else:
                 parent_run_id = str(plog.get("run_id"))
+                if plog.get("task") != log_task:
+                    failures.append(PremiseFailure("bad_access_log", side,
+                                                   "02§1：推理任务与直属父训练记录不一致"))
                 raw_seed = plog.get("seed")
                 if isinstance(raw_seed, int) and not isinstance(raw_seed, bool):
                     parent_seed = raw_seed
-                if expected_seed is not None and parent_seed != expected_seed:
+                if parent_seed is None or (expected_seed is not None and parent_seed != expected_seed):
                     failures.append(
                         PremiseFailure(
                             "bad_access_log",
@@ -419,6 +434,8 @@ def check_access_logs(
     seen_parent_ids: set[str] = set()
     seen_parent_seeds: set[int] = set()
     has_seed_list = len(run.seeds) == len(dirs)
+    if not has_seed_list or any(type(s) is not int for s in run.seeds):
+        failures.append(PremiseFailure("bad_access_log", side, "02§6.1：每个产物目录都须绑定整数种子"))
 
     for i, d in present:
         f, summary = check_run(

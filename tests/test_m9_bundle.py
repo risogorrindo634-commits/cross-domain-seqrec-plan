@@ -213,3 +213,10 @@ def test_panel_spec_allows_zero_static_columns(tmp_path):
     (view / "receipt.json").write_bytes(schema.canonical(receipt))
     with pytest.raises(schema.Blocked):
         guard.panel_spec(tmp_path.resolve(), "synth/A00", "train", "churn")
+
+
+def test_indented_lock_fields_cannot_change_profile():
+    indented = b"\n".join(b"  " + line + b"  " for line in LOCK.splitlines())
+    assert offline.read_lock(indented, "development") == offline.read_lock(LOCK, "development")
+    with pytest.raises(ValueError, match="03§2"):
+        offline.read_lock(indented.replace(b"development", b"unknown"), "release")

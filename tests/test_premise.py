@@ -612,7 +612,7 @@ def test_verified_access_log_registers_and_waives_missing_data_usage() -> None:
         panel.meta(),
         panel.source(),
         empty,
-        _run("ref", _ok_usage()),
+        _run("ref", _ok_usage(), n_seeds=1),
         task=TASK,
         expect=Expect("更高"),
         candidate_predictions=[_preds(panel, users, strength=0.8, seed=91, name="c")],
@@ -696,3 +696,49 @@ def test_empty_or_single_side_access_blocks_registration(access: tuple[AccessRep
     )
     assert comp.mode == "judged"
     assert comp.registrable is False
+
+
+def _seed_comparison(left, right, *, view="oot", extra=(), missing_last=False):
+    """02 §6.1：故意让两侧分数相差很大，错误配对也必须只得到证据不足。"""
+    panel = _panel()
+    users = _eval_users(panel)
+    usage = _run("cand", _ok_usage()).usage
+    a = [_preds(panel, users, strength=0.99, seed=100+i, name=f"a{i}") for i in left]
+    b = [_preds(panel, users, strength=0.02, seed=200+i, name=f"b{i}") for i in right]
+    if missing_last:
+        a[-1] = _preds(panel, users[:-1], strength=0.99, seed=119, name="incomplete")
+    return compare(panel.meta(), panel.source(), RunDir(name="c", seeds=left, usage=usage),
+                   RunDir(name="r", seeds=right, usage=usage), task=TASK, expect=Expect("更高"),
+                   view=view, candidate_predictions=a, reference_predictions=b, n_boot=45,
+                   access=(*extra, AccessReport(side="candidate", status="verified"),
+                           AccessReport(side="reference", status="verified")), integrity_status="verified")
+
+
+@pytest.mark.parametrize("left,right", [
+    ((17, 29, 43), (17, 29, 47)), ((17, 29, 43, 47), (17, 29, 43)),
+    ((17, 29, 29), (17, 29, 29)), ((17, 29, 43), (18, 30, 44)),
+])
+def test_seed_values_must_be_identical_and_distinct(left, right):
+    import json
+    comp = _seed_comparison(left, right)
+    assert comp.judgement.verdict == comp.judgement.direction == "证据不足"
+    assert comp.pairs == () and not comp.registrable
+    assert "种子" in comp.judgement.reason
+    json.dumps(comp.to_json(), allow_nan=False)
+
+
+def test_pairs_follow_seed_numbers_even_in_different_order():
+    comp = _seed_comparison((17, 29, 43), (29, 43, 17))
+    assert [(p.seed_a, p.seed_b) for p in comp.pairs] == [(17, 17), (29, 29), (43, 43)]
+    assert comp.registrable
+
+
+def test_all_seed_outputs_are_checked_for_coverage():
+    comp = _seed_comparison((17, 29, 43, 47), (17, 29, 43), missing_last=True)
+    assert comp.mode == "coverage_failed" and comp.judgement is None
+
+
+def test_duplicate_access_reports_and_internal_diagnosis_are_not_registrable():
+    seeds = (17, 29, 43)
+    assert not _seed_comparison(seeds, seeds, extra=(AccessReport(side="candidate", status="absent"),)).registrable
+    assert not _seed_comparison(seeds, seeds, view="internal").registrable
