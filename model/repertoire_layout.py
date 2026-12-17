@@ -9,6 +9,24 @@ from panel_io.repertoire import (
 )
 
 INTERVAL_MODES = ("masked", "fine", "ties", "boundary", "count", "qualified")
+# 七天辅助监督是前缀计数的八个严格阈值。零次已由 silent_1w 表示，不重复登记。
+WEEK_THRESHOLDS = tuple(f"partial_07_{k:02}" for k in range(1, 9))
+WEEK_TASKS = TASKS + WEEK_THRESHOLDS
+WEEK_MODES = ("auxiliary", "marginal", "conditional")
+PROJECTIONS = (TASKS[:1], TASKS[:4], TASKS, WEEK_TASKS)
+
+
+def label_weeks(name):
+    """01 §9：只有第一周结束就可揭晓的任务记为一周。"""
+    return 1 if name == "silent_1w" or name in WEEK_THRESHOLDS else 4
+
+
+def check_week_order(reader):
+    """01 §8：复用账本已打开的训练视图，先查嵌套，再查同一阈值下的跨期约束。"""
+    reader.check_label_order((1, *range(len(TASKS), len(WEEK_TASKS))))
+    # F7 ≤ F28。若四周总量仍小于 kH/16，首周也一定小于同一阈值。
+    for k, name in ((2, "ratio_02"), (4, "drop_75"), (6, "ratio_06"), (7, "ratio_07"), (8, "drop_50")):
+        reader.check_label_order((TASKS.index(name), len(TASKS) + k - 1))
 
 
 def check_repertoire(meta, mode, direct="off", taste="off"):
@@ -54,7 +72,7 @@ def check_repertoire(meta, mode, direct="off", taste="off"):
 def check_windows(metas, *, tasks=TASKS, train_ends=()):
     """四周任务和首周静默各自按真实观察长度登记。"""
     if train_ends:
-        if (tuple(m.feature_end for m in metas) != train_ends or tasks not in (TASKS[:1], TASKS[:4], TASKS)
+        if (tuple(m.feature_end for m in metas) != train_ends or tasks not in PROJECTIONS
                 or any(WINDOWS.get(m.anchor) != m.feature_end or set(m.tasks) != set(tasks) for m in metas)):
             raise ModelError("01 §8、§9：训练锚点或可见任务与登记不符，须由准备端投影实际监督列")
     elif tasks != TASKS or [(m.anchor, m.feature_end) for m in metas] != list(TRAIN_ENDS.items()):
@@ -62,7 +80,7 @@ def check_windows(metas, *, tasks=TASKS, train_ends=()):
     for meta in metas:
         for name in tasks:
             start = meta.feature_end + 1
-            end = start if name == "silent_1w" else start + 3
+            end = meta.feature_end + label_weeks(name)
             spec = meta.tasks.get(name)
             if spec is None or (
                 spec.label_start,
@@ -74,7 +92,7 @@ def check_windows(metas, *, tasks=TASKS, train_ends=()):
 
 def check_forecast(meta, tasks, train_ends, usage):
     """01 §9：逐一核对完整训练来源，不允许通过改写最大截止期匹配后续推理窗。"""
-    if (not train_ends or tasks not in (TASKS[:1], TASKS[:4], TASKS)
+    if (not train_ends or tasks not in PROJECTIONS
             or WINDOWS.get(meta.anchor) != meta.feature_end or meta.feature_end < train_ends[-1] + 4):
         raise ModelError("01 §9：推理窗必须经登记且晚于训练窗，全部监督必须已揭晓")
     spec = meta.tasks.get(TASKS[0])
@@ -90,7 +108,7 @@ def check_forecast(meta, tasks, train_ends, usage):
         source = dict(dataset=meta.dataset, panel=f"{meta.dataset}/{anchors[0]}")
         expected.append(dict(source, use="norm_stats", reads="features", cutoff=end))
         for name in tasks:
-            available = end + (1 if name == "silent_1w" else 4)
+            available = end + label_weeks(name)
             expected.append(dict(source, use="finetune", reads=f"labels:{name}", cutoff=available, split="train"))
     if (not isinstance(usage, list) or len(usage) != len(expected)
             or not all(isinstance(row, dict) and type(row.get("cutoff")) is int for row in usage)
