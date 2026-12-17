@@ -226,6 +226,29 @@ python3 -m rsi.projections --reference recipes/joint_VQ.json --profile five \
 
 程序先核对整份清单的范围，再核对回执、实际特征文件、主任务定义、十二周 346 列和第 11 周冻结的曲目坐标。每份视图有独立回执，同一锚点的三份投影还要有相同输入摘要。主任务预测四周，`silent_1w` 预测一周，本排布的标签按窗末揭晓。程序不打开标签表，不核实其中的逐行值。准备端另须保证主标签逐行相等，启动器须核对挂载和训练报告，评测器须核对来源链。草案不能代替这些证据。
 
+## 从首轮问题生成可复核的任务清单
+
+授权开发视图就绪后，宿主可用一条命令输出已知的训练任务。使用与首轮草案相同的七视图开发清单。以下命令可重复执行，`--verify` 从原始输入重建并逐字节比对。
+
+```bash
+python3 -m rsi.study --round-id "$ROUND" --max-card-hours "$CAP" \
+  --evidence "$EVIDENCE" --views "$VIEWS" --catalog "$CATALOG" --out "$SEARCH"
+python3 -m rsi.study --round-id "$ROUND" --max-card-hours "$CAP" \
+  --evidence "$EVIDENCE" --views "$VIEWS" --catalog "$CATALOG" --trials "$TRAIN_REPORTS" --out "$STUDY"
+python3 -m rsi.study --round-id "$ROUND" --max-card-hours "$CAP" \
+  --evidence "$EVIDENCE" --views "$VIEWS" --catalog "$CATALOG" --trials "$TRAIN_REPORTS" --out "$STUDY" --verify
+```
+
+| 已有输入 | 累计训练 | 累计推理 | 判定请求 |
+| --- | --- | --- | --- |
+| 只给开发覆盖摘要和视图 | 24 次训练侧树搜索 | 0 | 0 |
+| 补齐 24 份训练侧回执的汇总 | 24 次树、6 次单网 | 6 次树、12 次单网 | 6 次 |
+| 同时预登记 VQ 消融 | 24 次树、24 次单网 | 6 次树、48 次单网 | 20 次 |
+
+只有已批准范围含消融时才在三条命令都加 `--include-vq` 并使用同一份五窗 17 视图清单。表中计数不含独立的复现、金丝雀、失败与重试。实际消耗按启动器及合并后的受保护账本另核。变更消融范围会改变 `study_sha256`。补齐同一次调参的回执会改变 `graph_sha256`，`study_sha256` 和既有调参任务指纹保持不变。
+
+每个推理请求只引用同种子、同模型的训练指纹。每项比较绑定两边的三对预测、判定期、应评清单和问题，两个时间窗复用同一权重。两棵树须经独立核验可以复用时，才可按表共用调参和推理产物。保护端在选参后分别登记两个问题。图中的任务是累计清单，不能重新发出已完成的调参任务。调度端还要核对独立发布、权限、范围摘要、问题登记、已执行任务及全部预算。该命令没有设备、签名、查询或执行权限。
+
 ## 训练侧的独立树对照
 
 按 02 §7 和 04 §2–3，树和单网各自经启动器运行。树配方仍然走原有的训练和推理入口，单次只拟合一组超参数。示例 [逐期历史](recipes/tree_history.json) 和 [历史加统计量](recipes/tree_statistics.json) 都接受按时间递增的多个训练窗。单窗须显式设 `joint=false`。示例参数只用于说明配置格式，选定强树需要训练侧的调参记录。

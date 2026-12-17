@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from rsi import artifact_check as audit, first_round, guard, projections, schema, space, windows
+from rsi import artifact_check as audit, first_round, guard, projections, schema, space, study, windows
 
 
 def _fixture(base, profile="five"):
@@ -219,3 +219,126 @@ def test_cli_never_authorizes_or_overwrites_inputs(tmp_path):
     assert schema.read(base / "output") == projections.bind(**params)
     for bad in (params["views"] / "extra", base / "catalog", base / "evidence", base):
         assert projections.main(argv + ["--out", str(bad)]) == 2
+
+
+def _study_reports(plan):
+    # 训练侧等分，选树时依赖已登记的平分规则，不接触推理回执。
+    rows = []
+    for tree in plan["tree_search"]["grid"]:
+        for seed in plan["seeds"]:
+            trial = f"{tree['arm']}-{seed}"
+            rows.append(dict(run_id=trial, arm=tree["arm"], seed=seed, val_auc=0.5,
+                             recipe_sha256=tree["recipe_sha256"], record_sha256=schema.digest(trial),
+                             population_sha256="5"*64, validation_sha256="6"*64))
+    return dict(trials=rows, proposal_sha256=schema.digest(plan), split="train_holdout",
+                anchor_end=19, validation_sha256="6"*64)
+
+
+def _study_params(tmp_path):
+    args = {k: v for k, v in _fixture(tmp_path).items() if k in ("evidence", "catalog", "views")}
+    args.update(code=guard.SOURCE, max_card_hours=5, round_id="synthetic")
+    single = dict(args, catalog=study._primary(args["catalog"]))
+    plan = first_round.propose(**single)
+    return single, dict(args, include_vq=True), _study_reports(plan)
+
+
+def test_two_stages_keep_training_ids_and_pair_every_prediction(tmp_path):
+    single, multi, reports = _study_params(tmp_path)
+    early = study.build(**multi)
+    assert early["next"] == "register_training_search" and not early["comparisons"]
+    assert len(early["jobs"]) == 24 and {r["phase"] for r in early["jobs"]} == {"tune"}
+    assert not early["training_authorized"] and not early["registrable"] and not early["promoted"]
+    core = study.build(**single, reports=reports)
+    value = study.build(**multi, reports=reports)
+    assert core["jobs"] == value["jobs"][:48] and core["comparisons"] == value["comparisons"][:6]
+    assert early["jobs"] == core["jobs"][:24] and value["nomination"]["selection"] == "history_31"
+    assert core["matrix_sha256"] is core["projection_sha256"] is None
+    assert early["study_sha256"] == value["study_sha256"] != core["study_sha256"]
+    assert early["matrix_sha256"] == value["matrix_sha256"] and early["projection_sha256"] == value["projection_sha256"]
+    assert core["counts"] == dict(cpu_train=24, cpu_predict=6, npu_train=6, npu_predict=12)
+    assert value["counts"] == dict(cpu_train=24, cpu_predict=6, npu_train=24, npu_predict=48)
+    assert len(value["jobs"]) == 102 and len(value["comparisons"]) == 20
+    jobs = {j["fingerprint"]: j for j in value["jobs"]}
+    assert len(jobs) == len({j["job_id"] for j in jobs.values()}) == 102
+    assert len({j["request_sha256"] for j in value["comparisons"]}) == 20
+    assert {j["arm"] for j in jobs.values() if j["backend"] == "cpu" and j["role"] == "predict"} == {"history_31"}
+    for job in jobs.values():
+        if job["role"] == "train":
+            n = int(job["arm"].split("-")[0][5:]) if job["phase"] == "vq" else 1
+            assert job["task_order"] == list(space.TASKS[:n])
+            assert job["model"] is None and len(job["view_sha256"]) == 5
+        else:
+            parent = jobs[job["model"]]
+            assert parent["role"] == "train"
+            assert (parent["arm"], parent["seed"]) == (job["arm"], job["seed"])
+            assert "recipe_sha256" not in job and "task_order" not in job
+    for edge in value["comparisons"]:
+        for side in ("candidate", "reference"):
+            scores = [jobs[h] for h in edge["predictions"][side]]
+            assert [j["seed"] for j in scores] == [17, 29, 43] == edge["protocol"]["seeds"]
+            assert all(j["arm"] == edge[side] and j["panel"] == edge["panel"] and j["role"] == "predict"
+                       and j["eval_users_sha256"] == edge["eval_users_sha256"] for j in scores)
+        assert not edge["protocol"]["check_fusion"] and edge["protocol"]["mode"] == "strict"
+    for anchor in ("J1", "A03"):
+        first, other = [c for c in value["comparisons"] if c["factor"] in ("frozen", "same_input")
+                        and c["panel"].endswith("/" + anchor)]
+        assert first["predictions"] == other["predictions"]
+        assert first["comparison_id"] != other["comparison_id"]
+    reports["trials"].reverse()
+    assert study.build(**multi, reports=reports) == value
+    reports["trials"][0]["val_auc"] = 0.7
+    changed = study.build(**multi, reports=reports)
+    assert changed["nomination"]["selection"] == "qualified_statistics_63"
+    assert changed["jobs"][:24] == early["jobs"]
+    assert not ({v["fingerprint"] for v in changed["jobs"][24:]} & set(jobs))
+
+
+@pytest.mark.parametrize("bad", ["budget", "contradiction", "new_user", "unknown", "missing", "test",
+                                  "primary", "old", "release", "path"])
+def test_study_cannot_bypass_evidence_or_projection(tmp_path, bad):
+    single, multi, reports = _study_params(tmp_path)
+    if bad == "budget":
+        multi["max_card_hours"] = 0
+    elif bad == "contradiction":
+        multi["include_vq"] = False
+    elif bad == "old":
+        multi["catalog"] = single["catalog"]
+    elif bad == "new_user":
+        reports["trials"][0]["population_sha256"] = "c"*64
+    elif bad == "unknown":
+        reports["trials"][1]["arm"] = "another"
+    elif bad == "missing":
+        reports["trials"].pop()
+    elif bad == "test":
+        reports["split"] = "test"
+    elif bad == "primary":
+        multi["catalog"]["views"][0]["tasks"] = ["hidden"]
+    elif bad == "release":
+        multi["round_id"] = "different"
+    else:
+        multi["catalog"]["views"][-1]["anchor"] = "A04"
+    with pytest.raises(schema.Blocked):
+        study.build(**multi, reports=reports)
+
+
+def test_study_cli_binds_same_authorization_and_rebuilds(tmp_path):
+    root = tmp_path.resolve()
+    single, multi, reports = _study_params(root)
+    args = ["--round-id", multi["round_id"], "--max-card-hours", "5", "--include-vq", "--views", str(multi["views"])]
+    for name, doc in (("catalog", multi["catalog"]), ("evidence", multi["evidence"]), ("trials", reports)):
+        schema.save(root / name, doc)
+        args.extend(("--"+name, str(root / name)))
+    path = root / "study.json"
+    argv = args + ["--out", str(path)]
+    assert study.main(argv) == study.main(argv + ["--verify"]) == 0
+    value = schema.read(path)
+    assert value == study.build(**multi, reports=reports)
+    value["jobs"][-1]["model"] = value["jobs"][0]["fingerprint"]
+    value["graph_sha256"] = schema.digest({k: v for k, v in value.items() if k != "graph_sha256"})
+    schema.save(path, value, replace=True)
+    assert study.main(argv + ["--verify"]) == study.main(argv) == 2
+    assert schema.read(path) == value
+    for other in (root / "catalog", multi["views"] / "draft", root / "trials"):
+        assert study.main(args + ["--out", str(other)]) == 2
+    os.link(path, root / "second")
+    assert study.main(argv + ["--verify"]) == 2
