@@ -1,6 +1,7 @@
 """M9§5.3：旧开发回执的共用字段核对，历史记录不参与正式判定。"""
 
 import re
+from statistics import fmean
 
 from rsi import schema
 from rsi.artifact_check import premise
@@ -15,6 +16,15 @@ def bounded(value, *, signed=False):
     schema.number(value, minimum=-1 if signed else 0)
     premise(value <= 1, "历史数值不在有效范围")
     return value
+
+
+def training_choice(rows, *, candidates, seeds):
+    """04§4：仅复核历史训练侧的已报标量，按登记顺序破同分，不接收预测或标签。"""
+    premise(candidates and seeds and len(set(candidates)) == len(candidates) and len(set(seeds)) == len(seeds)
+            and set(rows) == set(candidates), "历史训练候选缺失或登记重复")
+    for row in rows.values():
+        premise(set(row) == set(seeds), "历史训练种子不齐")
+    return max(candidates, key=lambda name: fmean(bounded(rows[name][s]) for s in seeds))
 
 
 def check_evaluation(payload, seed, panel, task):

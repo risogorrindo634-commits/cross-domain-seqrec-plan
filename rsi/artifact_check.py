@@ -37,6 +37,60 @@ def check_usage(report: dict) -> None:
     walk(report.get("data_usage"))
 
 
+def check_schedule(report, train, task, seed, *, normalization=True):
+    """01§8、§9：按冻结的逐窗计划核对直接训练，不能只看最大的标签截止期。"""
+    panels = [v["panel"] for v in train]
+    premise(panels and len(set(panels)) == len(panels) and report.get("panels") == panels
+            and report.get("pretrain_panels", []) == [] and not report.get("init")
+            and not report.get("unsafe_read") and not report.get("ledger", {}).get("unsafe_read")
+            and report.get("task") == task and type(report.get("seed")) is int and report["seed"] == seed,
+            "01 §9：种子、任务或登记面板不符")
+    expected = []
+    for view in train:
+        if normalization:
+            expected.append((view["panel"], "features", "norm_stats", view["feature_end"], None))
+        for name, end in [(task, view["available_at"]), *view.get("auxiliary", {}).items()]:
+            expected.append((view["panel"], "labels:" + name, "finetune", end, "train"))
+    uses = report.get("data_usage")
+    premise(isinstance(uses, list) and len(uses) == len(expected) and all(
+        isinstance(u, dict) and type(u.get("cutoff")) is int and "data_usage" not in u for u in uses),
+        "01 §8、§9：逐窗读取记录缺失或重复")
+    actual = [(u.get("panel"), u.get("reads"), u.get("use"), u.get("cutoff"), u.get("split")) for u in uses]
+    premise(all(actual.count(row) == 1 for row in expected), "01 §8、§9：逐窗用途、切分或截止期不符")
+
+
+def same_training_population(left, right, *, fingerprint, views):
+    """02§7：同输入对照须逐窗对齐人群与视图。特征摘要由独立冻结的视图提供。"""
+    for r in (left, right):
+        premise(r.get("model", {}).get("meta_fingerprint") == fingerprint and fingerprint,
+                "01 §3、§9：特征定义或拟合摘要不符")
+    premise(left.get("adapter_fitted", []) == right.get("adapter_fitted", []),
+            "01 §9：上游拟合产物不同")
+    a, b = left["anchors"], right["anchors"]
+    premise(a and len(a) == len(b) == len(views), "01 §8：登记窗口数不同")
+    for x, y, view in zip(a, b, views, strict=True):
+        premise(x["panel"] == view["panel"] and x["cutoff"] == view["available_at"]
+                and x["n_train"] > 0 and len(x["sha256"]) == 64
+                and all(x[key] == y.get(key) for key in ("panel", "cutoff", "n_train", "sha256")),
+                "01 §8：同窗人群、监督或样本数不同")
+        premise(x.get("view_sha256") == y.get("view_sha256") == view["view_sha256"]
+                and len(view["view_sha256"]) == 64, "01 §8：训练视图不同")
+    premise(left["train_users"] == right["train_users"]
+            and left["metrics"]["n_train"] == right["metrics"]["n_train"] == sum(x["n_train"] for x in a)
+            and left["metrics"]["n_val"] == right["metrics"]["n_val"],
+            "01 §8：训练或验证人数不同")
+
+
+def check_forecast(report, train, task, view):
+    """02§2、§6：推理绑定同一训练来源、同一清单和同一推理视图。"""
+    premise(report.get("view_sha256") == view["view_sha256"], "01 §8：推理视图不同")
+    premise(report["task"] == task and report["panel"] == view["panel"]
+            and report["model_dataset"] == train[-1]["panel"]
+            and report["model_latest_cutoff"] == max(t["available_at"] for t in train) <= view["feature_end"]
+            and report["eval_users"]["sha256"] == view["eval_users"] and report["n_users"] > 0,
+            "模型来源、推理清单或模型截止期不符")
+
+
 def _record(folder: Path, role: str, task: str, question: str, required: set[str]) -> dict:
     plain(folder)
     files = list(folder.iterdir())
@@ -69,6 +123,7 @@ def training(folder: Path, policy: dict, plan: dict, recipe: dict, seed: int) ->
     report = read(folder / "train_report.json")
     config = read(folder / "config.json")
     check_usage(report)
+    check_schedule(report, plan["train"], task, seed)
     panels = {v["panel"]: v["contract_version"] for v in plan["train"]}
     premise(config["contract_target"] == report["contract_target"] == "1.1"
             and config["panel_contract_versions"] == report["panel_contract_versions"] == panels
@@ -108,20 +163,16 @@ def prediction(folder: Path, policy: dict, plan: dict, model_dir: Path, parent: 
     task = policy["task"]
     record = _record(folder, "predict", task, plan["question_id"], {"predict_report.json", "result_0.csv"})
     report = read(folder / "predict_report.json")
-    premise(report["view_sha256"] == view["view_sha256"]
-            and report["panel_contract_version"] == view["contract_version"]
-            and report["model_latest_cutoff"] == max(t["available_at"] for t in plan["train"])
-            <= view["feature_end"], "预测视图或模型截止期不同")
+    check_forecast(report, plan["train"], task, view)
+    premise(report["panel_contract_version"] == view["contract_version"], "推理面板版本不符")
     premise(record["mounts"] == _mounts([view], task, "inference"), "推理挂载不符或出现监督标签")
     premise(len(record["parents"]) == 1 and record["parents"][0]["run_id"] == parent["run_id"]
             and record["parents"][0]["record_sha256"] == digest(parent)
             and record["parents"][0]["artifacts"] == parent["artifacts"], "预测与发布权重的继承链不符")
     for k in ("env_id", "integrity", "code_sha256"):
         premise(record[k] == parent[k], "训练和推理版本不同")
-    premise(report["task"] == task and report["panel"] == view["panel"]
-            and report["eval_users"]["sha256"] == view["eval_users"] and Path(report["model"]) == model_dir
-            and report["device"].split(":")[0] == policy["backend"] and report["n_users"] > 0,
-            "模型、设备、用户清单或预测锚点不符")
+    premise(Path(report["model"]) == model_dir and report["device"].split(":")[0] == policy["backend"],
+            "模型或设备不符")
     number(report["users_per_second"])
     return record
 
