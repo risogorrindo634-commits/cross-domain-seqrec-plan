@@ -79,6 +79,27 @@ def test_npu_without_cann_is_refused(repo: Path, tmp_path: Path, monkeypatch: py
         publish.external(repo, "HEAD", "1", tmp_path / "trusted")
 
 
+@pytest.mark.parametrize("component", ["torch-npu", "cann"])
+def test_uncertain_device_does_not_issue_a_cpu_release(repo, tmp_path, monkeypatch, component):
+    env = _env(cann="8.0" if component == "cann" else None)
+    if component == "torch-npu":
+        env.packages[component] = "2.0"
+    monkeypatch.setattr(integrity, "actual_environment", lambda: env)
+    with pytest.raises(ValueError, match="无法确认 NPU"):
+        publish.external(repo, "HEAD", "1", tmp_path / "trusted")
+    assert not (tmp_path / "trusted").exists()
+
+
+def test_closure_distinguishes_required_and_optional_dependencies(monkeypatch):
+    from types import SimpleNamespace
+    root = SimpleNamespace(version="1", requires=['extra_dep; extra == "demo"', 'conditional; os_name == "nt"'])
+    monkeypatch.setattr(publish, "_installed", lambda: {"top": root})
+    assert publish.closure(("top",)) == {"top": "1"}
+    root.requires.append("missing_dist >= 2")
+    with pytest.raises(ValueError, match="missing-dist"):
+        publish.closure(("top",))
+
+
 def test_missing_whitelist_dependency_is_refused(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(publish, "closure", lambda roots: {k: v for k, v in PINS.items() if k != "lightgbm"})
     with pytest.raises(ValueError, match="lightgbm"):
@@ -102,3 +123,87 @@ def test_devlock_is_accepted_only_as_development(tmp_path: Path) -> None:
     assert fields["profile"] == "development" and pins
     with pytest.raises(ValueError):
         offline.read_lock(raw, "release")
+
+
+def test_release_to_bundle_preserves_external_profile(repo, tmp_path):
+    """00§5.1：不能在打包时把发布档位混为无来源的 release 字样。"""
+    from argparse import Namespace
+    from tools import bundle
+
+    for name in ("train.py", "predict.py"):
+        (repo / name).write_text("")
+    subprocess.run(["git", "add", "train.py", "predict.py"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@invalid",
+                    "commit", "-qm", "entry"], cwd=repo, check=True)
+    trust = tmp_path / "trusted"
+    result = publish.external(repo, "HEAD", "7", trust)
+    target = tmp_path / "code.zip"
+    built = bundle.build(Namespace(kind="code", serial=1, repo=repo, rev="HEAD", release=trust, out=target))
+    info = offline.verify(target, built["sha256"])
+    assert info["release_profile"] == result["profile"] == "external"
+    assert info["env_id"] == result["env_id"] and info["profile"] == "release"
+
+
+def test_publish_cannot_write_into_source_or_alias(repo, tmp_path):
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo, target_is_directory=True)
+    for root in (repo, alias):
+        with pytest.raises(ValueError, match="仓库外"):
+            publish.external(repo, "HEAD", "1", root / "forbidden")
+        assert not (repo / "forbidden").exists()
+
+
+def test_failed_verification_does_not_leave_a_release(repo, tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise ValueError("00§5.1：核验失败")
+    monkeypatch.setattr(integrity, "check", fail)
+    target = tmp_path / "refused"
+    with pytest.raises(ValueError, match="核验失败"):
+        publish.external(repo, "HEAD", "1", target)
+    assert not target.exists()
+
+
+def test_devlock_refuses_an_existing_link(repo, tmp_path, monkeypatch):
+    target = tmp_path / "missing"
+    link = tmp_path / "dev.lock"
+    link.symlink_to(target)
+    assert publish.main(["devlock", "--out", str(link)]) == 2
+    assert not target.exists()
+    monkeypatch.setattr(publish, "repo_root", lambda: repo)
+    assert publish.main(["devlock", "--out", str(repo / "local.lock")]) == 2
+    assert not (repo / "local.lock").exists()
+
+
+def test_wrong_integrity_version_cannot_verify_publication(repo, tmp_path):
+    (repo / "panel_io/integrity.py").write_text("# 另一版核验器")
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@invalid",
+                    "commit", "-qam", "changed"], cwd=repo, check=True)
+    with pytest.raises(ValueError, match="核验器"):
+        publish.external(repo, "HEAD", "2", tmp_path / "wrong")
+
+
+def test_optional_code_bundle_pins_the_reviewed_commit(repo, tmp_path, monkeypatch, capsys):
+    import json
+
+    for name in ("train.py", "predict.py"):
+        (repo / name).write_text("")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    commit = ["git", "-c", "user.name=test", "-c", "user.email=test@invalid", "commit"]
+    subprocess.run(commit + ["-qm", "entry"], cwd=repo, check=True)
+    prepare = publish.external
+
+    def advance(*args):
+        result = prepare(*args)
+        (repo / "train.py").write_text("# 尚未复核的新提交")
+        subprocess.run(commit + ["-qam", "next"], cwd=repo, check=True)
+        return result
+
+    monkeypatch.setattr(publish, "external", advance)
+    target, trust = tmp_path / "code.zip", tmp_path / "trusted"
+    argv = ["external", "--repo", str(repo), "--protected-version", "8", "--out", str(trust), "--code-out"]
+    assert publish.main([*argv, str(trust / "nested.zip")]) == 2
+    assert not trust.exists()
+    assert publish.main([*argv, str(target)]) == 0
+    info = json.loads(capsys.readouterr().out)
+    assert info["commit"] == info["code"]["commit"] != publish._git(repo, "rev-parse", "HEAD").decode().strip()
+    assert offline.verify(target, info["code"]["sha256"])["env_id"] == info["env_id"]

@@ -62,10 +62,21 @@ def read_lock(raw: bytes, profile: str) -> tuple[dict, dict]:
         if name in pins:
             raise ValueError(f"07§1.3：锁定项重复 {name}")
         pins[name] = found[2]
-    if (not pins or not {"os", "arch", "python"} <= fields.keys()
-            or profile not in {"development", "release"}
-            or fields.get("profile", "release") != profile):
-        raise ValueError("03§2：开发锁必须显式声明开发用途，且锁中需有平台、解释器与依赖")
+    # 归档类型 release 沿用已安装目录的协议。00§5.1 的发布档位由锁声明，两者不可混用。
+    if not pins or not {"os", "arch", "python"} <= fields.keys():
+        raise ValueError("03§2：锁中需有平台、解释器与依赖")
+    if profile == "development":
+        if fields.get("profile") != "development":
+            raise ValueError("03§2：开发锁必须显式声明开发用途")
+    elif profile == "release":
+        if fields.get("profile") not in {"external", "intranet"} or not _LOCK_FIELDS <= fields.keys():
+            raise ValueError("00§5.1、03§2：正式锁须显式声明 external 或 intranet 档位及完整平台信息")
+        absent = fields["npu"] == "none"
+        if (absent != (fields["cann"] == "none") or (absent and fields["profile"] != "external")
+                or any(fields[k] == "none" for k in ("os", "arch", "python", "glibc"))):
+            raise ValueError("03§2：仅无卡外网档允许 npu 与 cann 同时为 none")
+    else:
+        raise ValueError("03§2：未知的离线包类型")
     return fields, pins
 
 
@@ -94,7 +105,9 @@ def _verify(archive: zipfile.ZipFile) -> dict:
         if mode not in (0o755, 0o644) or expected != {"size": info.file_size, "sha256": digest, "mode": mode}:
             raise ValueError(f"07§1.5：文件与清单不符 {name}")
     lock = archive.read(safe_name(record["lock"]))
-    read_lock(lock, record["profile"])
+    fields, _ = read_lock(lock, record["profile"])
+    if record["profile"] == "release" and record.get("release_profile") != fields["profile"]:
+        raise ValueError("00§5.1：离线包标注的发布档位与锁不符")
     if hashlib.sha256(lock).hexdigest() != record["env_id"]:
         raise ValueError("03§2：环境编号与锁的原始字节不匹配")
     return record
@@ -196,7 +209,11 @@ def _pair(root: Path, version: str) -> tuple[Path, Path, dict]:
     if not marker.is_file():
         raise ValueError(f"07§1.2：请先安装环境包 {env_id}")
     other = json.loads(marker.read_bytes())
+    fields, _ = read_lock(_plain(folder, record["lock"]).read_bytes(), record["profile"])
+    if record["profile"] == "release" and record.get("release_profile") != fields["profile"]:
+        raise ValueError("00§5.1：已安装代码包的发布档位与锁不符")
     if (other["kind"] != "env" or other["env_id"] != env_id or other["profile"] != record["profile"]
+            or other.get("release_profile") != record.get("release_profile")
             or file_hash(_plain(env, other["lock"])) != env_id
             or file_hash(_plain(folder, record["lock"])) != env_id):
         raise ValueError("03§2：代码与环境安装记录不一致")
@@ -244,7 +261,8 @@ def run(root: Path, command: str, args: list[str]) -> int:
     if record["profile"] == "release" and command in ("train", "predict"):
         args.insert(1, "--formal")
     # 版本头写到 stderr，避免污染 doctor --json / selftest --json 的标准输出。
-    print(canonical({k: record[k] for k in ("version", "profile", "env_id")}).decode(), file=sys.stderr, flush=True)
+    header = {k: record[k] for k in ("version", "profile", "env_id", "release_profile") if k in record}
+    print(canonical(header).decode(), file=sys.stderr, flush=True)
     proc = subprocess.run(
         ["env", "-u", "PYTHONPATH", "-u", "PYTHONHOME", py, "-EsB", "-m", modules[command], *args],
         cwd=folder,

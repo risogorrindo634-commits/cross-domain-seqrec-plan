@@ -20,6 +20,7 @@ QUICK_TESTS: tuple[str, ...] = (
     "tests/test_usage_ledger.py", "tests/test_integrity.py", "tests/test_premise.py",
     "tests/test_access_log.py", "tests/test_verdict_samples.py", "tests/test_doctor.py",
     "tests/test_publish.py", "tests/test_m9_ledger.py",
+    "tests/test_drill.py", "tests/test_m9_bundle.py", "tests/test_m9_publication.py", "tests/test_m9_windows.py",
 )
 
 

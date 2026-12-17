@@ -14,7 +14,8 @@
 在干净的仓库根目录运行。使用安装了模型依赖的纯 CPU 环境，确保 Git 可用。一条命令跑完：
 
 ```bash
-python3 -m rsi.cli drill --base "$(mktemp -d)"
+base="$(mktemp -d)"
+python3 -m rsi.cli drill --base "$(cd "$base" && pwd -P)"
 ```
 
 `--base` 须在代码目录之外，不存在或为空。命令在其下建 `work/` 与 `records/`，依次做演练、草稿核对和状态汇总，输出里给出看板路径。默认用 `rsi/policy.example.json`、两步。它与下面的分步命令走同一套核对，只开放合成、受监督、CPU 的组合。
@@ -50,8 +51,23 @@ python3 -m rsi.cli views --policy "$POLICY" --work-root "$WORK" --ledger-root "$
 * `$RECORDS/events.jsonl` 在排他锁内追加。问题、依赖、每次预留、启动、结算、评测查询和回执都带摘要。独立的 `head.json` 检测截断。宿主账本用于发现损坏与重复调度，无法替代独立签名的正式登记。
 * `$RECORDS/views/human_dashboard.md` 给人阅读。`agent_summary.json` 仅保留聚合反馈和预算状态。`notes/` 的六节草稿用 `stamp` 核对原始判定字节和字段引用。核对通过后仍为草稿。
 * 单卡预留同时覆盖对照和候选。未完成结算、缺回执、签名或前提失败、同种子漂移、基础设施错误率超限、连续跨期分歧都会阻止盲目续跑。先查看 `status`，再由宿主核对原始启动器记录和日志。已领取的卡使用原 `run_id` 查账。不得删除账本或反复提交以获取新判定。
-* 03§4.2@1.1 的常设预算：评审人在策略的 `budget` 里加 `budget_id` 和 `expires_on`（`YYYY-MM-DD`），引用同一编号的各轮合并计数，预算内容在轮次之间不能改，用完或到期就停，不必每轮重批。不带这两项时仍只管本轮。
 * 同一轮不允许变更策略。跨轮沿用同一账本和工作目录才能保留父链与查询历史。候选指纹含实际交付源码、计算后端、输入、初始权重、配方、对照和种子，不使用卡片名称去重。
+
+## 一次批准多轮额度
+
+按 03§4.2@1.1，评审人在同一份策略的 `budget` 内写明 `budget_id`、`max_card_hours`、`max_trials` 和 `expires_on`（`YYYY-MM-DD`，按 UTC 当日结束）。保留原有的 `soft_fraction`。单轮授权不带编号和到期日，不允许用命令行更改轮次。
+
+将获批的常设策略放在代码目录外的一个专用持久目录。每次只换轮次编号，无需复制策略、另建账本或重新批准额度。以下示例只运行内置合成任务。
+
+```bash
+python3 -m rsi.cli round  --policy "$POLICY" --round-id first
+python3 -m rsi.cli round  --policy "$POLICY" --round-id second
+python3 -m rsi.cli status --policy "$POLICY" --round-id second
+```
+
+工作目录默认在策略旁的 `work/`，账本固定在同级 `records/`。看板中的 `allowance` 合并同一预算编号下所有轮次的已启动、预留与剩余额度。上限和到期日不能逐轮修改。额度不足以容纳整张实验卡、已到收尾线或已过期时停止新试验，已启动任务仍可结算。一次性 `drill` 拒绝常设预算。外部卡仍须核对计划摘要。
+
+开发账本只能在同一目录内合并计数。禁止复制策略到其他目录、删除账本或跨机器各建一份来重置额度。正式多机执行须由独立登记服务统一预留与结算。常设预算只覆盖获批范围，不授予锁定评测、晋级或回网权限。
 
 ## 独立安装与正式预检
 

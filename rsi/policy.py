@@ -38,7 +38,8 @@ def check(policy: dict) -> None:
     if standing:
         identifier(budget["budget_id"])
         try:
-            date.fromisoformat(budget["expires_on"])
+            expiry = date.fromisoformat(budget["expires_on"])
+            require(expiry.isoformat() == budget["expires_on"], "03§4.2@1.1：到期日须写成 YYYY-MM-DD")
         except (TypeError, ValueError):
             require(False, "03§4.2@1.1：常设预算的到期日须写成 YYYY-MM-DD")
     fields(limits, "memory_bytes timeout_seconds max_parallel")

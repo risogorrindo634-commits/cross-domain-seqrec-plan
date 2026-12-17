@@ -29,6 +29,7 @@ class Runtime:
 
     def identity(self) -> dict:
         return {"version": self.version, "env_id": self.environment, "integrity": self.integrity["status"],
+                "release_profile": self.integrity.get("env", {}).get("profile"),
                 "protected_version": self.integrity["protected"]["version"],
                 "delivered_source_sha256": self.source_sha256}
 
@@ -148,6 +149,9 @@ def installed(root: Path) -> tuple[str, str | None, str]:
             == file_hash(env_root / env["lock"])
             == file_hash(root / record["lock"]), "07§1.2：解释器与代码包环境编号不匹配", "POLICY_BLOCKED")
     if record["profile"] == "release":
+        require(record.get("release_profile") in ("external", "intranet")
+                and env.get("release_profile") == record["release_profile"],
+                "00§5.1：代码包、环境包的发布档位缺失或不一致", "POLICY_BLOCKED")
         require(file_hash(root / _attachments()[1]) == record["env_id"],
                 "03§2：发布附件与实际安装环境锁不匹配", "POLICY_BLOCKED")
     return record["version"], record["env_id"], record["profile"]
@@ -163,6 +167,8 @@ def preflight(code: Path, *, formal: bool = False, trust: Path | None = None) ->
     report = _integrity(code, formal=release, trust=trust)
     if release:
         require(report["env"]["env_id"] == env_id, "03§2：实际环境锁与代码包不匹配", "POLICY_BLOCKED")
+        require(report["env"].get("profile") == read(code / ".installed.json")["release_profile"],
+                "00§5.1：实际核验档位与安装记录不一致", "POLICY_BLOCKED")
     return report, version, env_id
 
 

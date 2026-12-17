@@ -168,7 +168,9 @@ def build(args: argparse.Namespace) -> dict:
     else:
         raw = args.dev_lock.read_bytes()
         meta.update(profile="development", lock="development.lock")
-    _, pins = read_lock(raw, meta["profile"])
+    fields, pins = read_lock(raw, meta["profile"])
+    if args.release:
+        meta["release_profile"] = fields["profile"]
     meta.update(env_id=hashlib.sha256(raw).hexdigest())
     if args.kind == "env":
         files.update(environment(args.python_root, args.wheels, pins))

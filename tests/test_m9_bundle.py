@@ -134,6 +134,7 @@ def test_read_only_code_and_probes_are_independent(tmp_path, capsys):
 
 def test_offline_lock_ignores_non_platform_comments_and_allows_spaced_npu():
     raw = (
+        b"# profile: external\n# glibc: 2.34\n# cann: 8.1\n"
         b"# note: first\n"
         b"# note: second\n"
         b"# os: Linux\n"
@@ -220,3 +221,26 @@ def test_indented_lock_fields_cannot_change_profile():
     assert offline.read_lock(indented, "development") == offline.read_lock(LOCK, "development")
     with pytest.raises(ValueError, match="03§2"):
         offline.read_lock(indented.replace(b"development", b"unknown"), "release")
+
+
+@pytest.mark.parametrize("profile,npu,cann", [
+    ("external", "none", "none"), ("external", "Ascend 910B4", "8.5"),
+    ("intranet", "Ascend 910B4", "8.5"),
+])
+def test_archive_kind_and_release_profile_are_separate(profile, npu, cann):
+    raw = LOCK.replace(b"development", profile.encode()) + (
+        f"# glibc: 2.34\n# npu: {npu}\n# cann: {cann}\n").encode()
+    assert offline.read_lock(raw, "release")[0]["profile"] == profile
+    with pytest.raises(ValueError):
+        offline.read_lock(raw, "development")
+
+
+@pytest.mark.parametrize("profile,npu,cann", [
+    ("intranet", "none", "none"), ("external", "none", "8.5"), ("external", "Ascend", "none"),
+    ("development", "none", "none"), ("release", "none", "none"), ("", "none", "none"),
+])
+def test_missing_or_invalid_release_profile(profile, npu, cann):
+    raw = LOCK.replace(b"development", profile.encode()) + (
+        f"# glibc: 2.34\n# npu: {npu}\n# cann: {cann}\n").encode()
+    with pytest.raises(ValueError):
+        offline.read_lock(raw, "release")

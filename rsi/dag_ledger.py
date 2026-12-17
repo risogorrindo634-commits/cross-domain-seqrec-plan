@@ -110,6 +110,7 @@ def _check(row, state: dict) -> None:
 
 def validate(rows: list[dict]) -> None:
     previous = None
+    budgets, rounds = {}, {}
     state = {key: set() for key in ("nodes", "questions", "prints", "queue", "done", "runs", "queries",
                                     "compared", "failed")}
     state.update(trials={}, plans={}, allocation={})
@@ -117,6 +118,12 @@ def validate(rows: list[dict]) -> None:
         _sound(row["seq"] == i and row["prev_sha256"] == previous)
         previous = digest({k: v for k, v in row.items() if k != "sha256"})
         _sound(row["sha256"] == previous)
+        # 03§4.2：预留和结算必须归到同一份额度，任意事件不能换预算或变更上限。
+        binding = (row.get("budget_id"), row.get("budget_sha256"))
+        _sound(("budget_id" in row) == ("budget_sha256" in row))
+        _sound(rounds.setdefault(row["round_id"], binding) == binding)
+        if "budget_id" in row:
+            _sound(budgets.setdefault(binding[0], binding[1]) == binding[1])
         _check(row, state)
 
 
@@ -165,6 +172,19 @@ def spent(rows, policy):
     return totals(rows, **budget_scope(policy))
 
 
+def remaining(rows, policy):
+    """03§4.2：显示整个预算的余额，包括已预留但尚未结算的部分。"""
+    cap = policy["budget"]
+    used = spent(rows, policy)
+    expiry = cap.get("expires_on")
+    return {**budget_scope(policy), "expires_on": expiry,
+            "expired": bool(expiry and datetime.now(timezone.utc).date() > date.fromisoformat(expiry)),
+            "used": used,
+            "remaining_trials": max(0, cap["max_trials"] - used["launched_trials"] - used["reserved_trials"]),
+            "remaining_card_hours": max(0, round(cap["max_card_hours"] - used["card_hours"]
+                                                  - used["reserved_hours"], 9))}
+
+
 def outstanding(rows: list[dict]) -> set[str]:
     """最后一次训练已经结算、比较尚未入账时也属于在途，重启不得盲目再查一次。"""
     return ({r["card_id"] for r in rows if r["event"] == "reserved"}
@@ -211,7 +231,18 @@ class Journal:
         with plain(self.root / ".ledger.lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             rows = self._read()
+            # 在任何写入之前检查，包括失败和金丝雀事件。错误申请不得污染仍有效的原预算。
+            self._check_budget(rows)
             yield rows
+
+    def _check_budget(self, rows):
+        cap = self.policy["budget"]
+        if "budget_id" in cap:
+            require(self.header.get("budget_id") == cap["budget_id"]
+                    and self.header.get("budget_sha256") == digest(cap)
+                    and all(r.get("budget_sha256") == self.header["budget_sha256"]
+                            for r in rows if r.get("budget_id") == cap["budget_id"]),
+                    "03§4.2@1.1：常设预算的内容在轮次之间被改动", "POLICY_BLOCKED")
 
     def _read(self):
         if not plain(self.events).exists():
@@ -257,17 +288,20 @@ class Journal:
         if code:
             raise Blocked("00§2#7：该轮已停机，请评审人核对", code)
 
+    def check_expiry(self):
+        """到期后不得从已预留的队列再发起训练，已启动的任务仍可结算（03§4.2）。"""
+        cap = self.policy["budget"]
+        if "budget_id" in cap:
+            require(datetime.now(timezone.utc).date() <= date.fromisoformat(cap["expires_on"]),
+                    "03§4.2@1.1：常设预算已到期，需评审人重新批准", "BUDGET_EXCEEDED")
+
     def capacity(self, rows) -> float:
         """提议前先查一次，预留时在写锁内重查，防止并发超额。"""
         cap = self.policy["budget"]
         size = 2 * len(self.policy["seeds"])
         hours = self.policy["limits"]["timeout_seconds"] / 3600 if self.policy["backend"] == "npu" else 0
-        if "budget_id" in cap:
-            require(all(r.get("budget_sha256") == self.header["budget_sha256"]
-                        for r in rows if r.get("budget_id") == cap["budget_id"]),
-                    "03§4.2@1.1：常设预算的内容在轮次之间被改动", "POLICY_BLOCKED")
-            require(datetime.now(timezone.utc).date() <= date.fromisoformat(cap["expires_on"]),
-                    "03§4.2@1.1：常设预算已到期，需评审人重新批准", "BUDGET_EXCEEDED")
+        self._check_budget(rows)
+        self.check_expiry()
         used = spent(rows, self.policy)
         n = used["launched_trials"] + used["reserved_trials"]
         h = used["card_hours"] + used["reserved_hours"]

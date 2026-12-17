@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from rsi import artifact_check, guard, plan, policy, runner, schema, views
-from rsi.dag_ledger import Journal, ancestors, halt_reason, plan_hash, totals, validate
+from rsi.dag_ledger import Journal, ancestors, halt_reason, plan_hash, remaining, totals, validate
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -321,10 +321,16 @@ def test_standing_budget_cannot_be_raised_between_rounds(tmp_path):
     _green(j)
     _complete(j, _plan(j, "r1"))
     k = _journal(base, name="r2", trials=18, standing=STANDING)
-    _green(k)
+    original = j.events.read_bytes()
     with pytest.raises(schema.Blocked) as caught:
-        k.reserve(_plan(k, "r2"), JOBS)
+        _green(k)
     assert caught.value.code == "POLICY_BLOCKED"
+    with pytest.raises(schema.Blocked):
+        k.log("rejected", code="POLICY_BLOCKED", launched=False)
+    assert j.events.read_bytes() == original
+    valid = _journal(base, name="r2", standing=STANDING)
+    _green(valid)
+    assert len(valid.reserve(_plan(valid, "r2"), JOBS)["trials"]) == 6
 
 
 def test_expired_standing_budget_stops(tmp_path):
@@ -340,3 +346,67 @@ def test_expired_standing_budget_stops(tmp_path):
 def test_standing_budget_needs_id_and_valid_expiry(tmp_path, extra):
     with pytest.raises(schema.Blocked):
         _journal(tmp_path.resolve(), standing=extra)
+
+
+@pytest.mark.parametrize("date", ["29991231", "2999-W01-2", "2999-02-29", "2999-9-1"])
+def test_standing_requires_a_calendar_day_in_canonical_form(tmp_path, date):
+    with pytest.raises(schema.Blocked):
+        _journal(tmp_path.resolve(), standing={**STANDING, "expires_on": date})
+
+
+def test_balance_includes_prior_round_and_pending_reservations(tmp_path):
+    base = tmp_path.resolve()
+    j = _journal(base, name="r1", standing=STANDING)
+    _green(j)
+    _complete(j, _plan(j, "r1"))
+    k = _journal(base, name="r2", standing=STANDING)
+    _green(k)
+    frozen = _plan(k, "r2")
+    assert remaining(k.snapshot(), k.policy)["remaining_trials"] == 6
+    jobs = k.reserve(frozen, JOBS)["trials"]
+    _settle(k, "r2", jobs[0], code="INFRA_ERROR")
+    bal = remaining(k.snapshot(), k.policy)
+    assert bal["remaining_trials"] == 0 and bal["budget_id"] == "B1"
+    assert bal["used"]["launched_trials"] == 7 and bal["used"]["reserved_trials"] == 5
+    assert bal["used"]["queries"] == 2 and not bal["expired"]
+
+
+def test_expired_budget_can_still_be_audited(tmp_path):
+    j = _journal(tmp_path.resolve(), standing={**STANDING, "expires_on": "2000-12-31"})
+    _green(j)
+    result = views.summary(j.snapshot(), j.policy)
+    assert result["budget"] == "expired" and result["allowance"]["expired"]
+
+
+def test_transactions_cannot_be_assigned_to_another_budget(tmp_path):
+    j = _journal(tmp_path.resolve(), standing=STANDING)
+    _green(j)
+    frozen = _plan(j)
+    j.reserve(frozen, JOBS)
+    rows = j.snapshot()
+    rows[-1]["budget_id"] = "B2"
+    rows[-1]["sha256"] = schema.digest({k: v for k, v in rows[-1].items() if k != "sha256"})
+    with pytest.raises(schema.Blocked):
+        validate(rows)
+
+
+def test_expiry_between_reservation_and_dispatch_does_not_charge(tmp_path, monkeypatch):
+    """跨过有效期后尚未启动的预留须释放，已启动的确认仍可被结算。"""
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    from rsi import dag_ledger
+
+    j = _journal(tmp_path.resolve(), standing=STANDING)
+    _green(j)
+    frozen = _plan(j)
+    trial, *pending = j.reserve(frozen, JOBS)["trials"]
+    identity = {k: trial[k] for k in ("trial_id", "arm", "seed")}
+    j.log("started", card_id=frozen["card_id"], **identity, slot=None)
+    monkeypatch.setattr(dag_ledger, "datetime", SimpleNamespace(now=lambda tz: datetime(3000, 1, 1, tzinfo=timezone.utc)))
+    with pytest.raises(schema.Blocked, match="到期"):
+        j.check_expiry()
+    j.log("settled", card_id=frozen["card_id"], **identity, code="DONE", launched=True, card_hours=0.)
+    for t in pending:
+        _settle(j, frozen["card_id"], t, launched=False, code="BUDGET_EXCEEDED")
+    bal = remaining(j.snapshot(), j.policy)
+    assert bal["expired"] and bal["used"]["launched_trials"] == 1 and bal["used"]["reserved_trials"] == 0

@@ -3,7 +3,7 @@
 from collections import Counter
 from pathlib import Path
 
-from rsi.dag_ledger import halt_reason, outstanding, spent, totals
+from rsi.dag_ledger import halt_reason, outstanding, remaining, spent, totals
 from rsi.schema import canonical, digest, file_hash, plain, read, require, save
 
 
@@ -15,11 +15,13 @@ def summary(rows, policy):
              or cap["max_card_hours"] and
              costs["card_hours"] + costs["reserved_hours"] >= cap["max_card_hours"] * cap["soft_fraction"])
     blocked = halt_reason(rows, policy)
+    budget = remaining(rows, policy)
     return {
         "scope": "development", "registrable": False, "promoted": False, "screening": False,
         "snapshot": rows[-1]["sha256"] if rows else None,
         "state": "halted" if blocked else "reconcile" if outstanding(rows) else "idle",
-        "halt_reason": blocked, "budget": "tight" if tight else "normal",
+        "halt_reason": blocked, "budget": "expired" if budget["expired"] else "tight" if tight else "normal",
+        "allowance": budget,
         "failures": dict(Counter(r["code"] for r in rows if r["event"] == "settled" and r["code"] != "DONE")),
         "completed": [{"card_id": r["card_id"], "factor": r["factor"], "feedback": r["feedback"]}
                       for r in rows if r["event"] == "receipt" and r["code"] == "DONE"],
@@ -86,11 +88,18 @@ def render(journal) -> dict:
         root = journal.root
         data = summary(rows, journal.policy)
         costs = totals(rows, round_id=journal.policy["round_id"])
+        balance = data["allowance"]
+        quota = []
+        if "budget_id" in balance:
+            quota = [f"常设预算 `{balance['budget_id']}` 到期日为 {balance['expires_on']}（UTC，当日有效）。"
+                     f"扣除各轮已启动与未结算预留后，余额为 {balance['remaining_trials']} 次、"
+                     f"{balance['remaining_card_hours']:.6f} 卡时。"
+                     + ("已到期，不再启动训练。" if balance["expired"] else ""), ""]
         lines = ["# 开发演练记录", "", "本页仅记录合成数据流程。未作正式登记、锁定查询或晋级。", "",
                  f"快照 `{data['snapshot']}`", "",
                  f"本轮已启动 {costs['launched_trials']} 次训练，未结算 {costs['reserved_trials']} 次，"
                  f"NPU 用量 {costs['card_hours']:.6f} 卡时，评测查询 {costs['queries']} 次。", "",
-                 "| 实验卡 | 改动因子 | 状态 | 谱系试验 | 显存 |", "| --- | --- | --- | --- | --- |"]
+                 *quota, "| 实验卡 | 改动因子 | 状态 | 谱系试验 | 显存 |", "| --- | --- | --- | --- | --- |"]
         for receipt in rows:
             if receipt["event"] != "receipt":
                 continue

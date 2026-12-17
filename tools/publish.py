@@ -2,7 +2,7 @@
 
 两个子命令：
 
-    python3 -m tools.publish external --repo . --rev <提交> --protected-version <版本> --out <可信目录>
+    python3 -m tools.publish external --repo . --rev <提交> --protected-version <版本> --out <可信目录> [--code-out <代码包>]
     python3 -m tools.publish devlock --out <开发锁文件>
 
 `external` 给外网发布人（00§4@1.1）用：从一个已复核的 Git 提交取出契约集六个文件和受保护包，
@@ -17,8 +17,8 @@
 带 `# profile: development`，不能代替任何一档的 `ENV_LOCK`。
 
 两个子命令共用同一个依赖闭包：从 03§2 白名单出发，沿已安装发行包的 `Requires-Dist` 往下走，
-跳过只在某个 extra 下才需要的依赖，只收本机实际装了的包。环境标记（如 `python_version`）不求值，
-装了就收：锁里多出的包只会让核对更严，不会放过不一致。
+缺少无条件依赖会报错。环境标记（如 `python_version`）只收本机实际装了的包，
+条件依赖的完整性和版本约束仍由隔离安装后的 pip check 复核（07§1.3）。
 """
 
 from __future__ import annotations
@@ -63,11 +63,15 @@ def closure(roots: tuple[str, ...]) -> dict[str, str]:
         pins[name] = dist.version
         for req in dist.requires or []:
             _, _, marker = req.partition(";")
-            if "extra" in marker:
+            if re.search(r"\bextra\s*==", marker) and not re.search(r"\bor\b", marker):
                 continue
             m = _REQ_NAME.match(req)
-            if m:
-                stack.append(_norm(m.group(1)))
+            if not m:
+                raise ValueError(f"07§1.3：无法识别 {name} 的依赖名称")
+            child = _norm(m.group(1))
+            if not marker.strip() and child not in installed:
+                raise ValueError(f"07§1.3：{name} 缺少必需的间接依赖 {child}")
+            stack.append(child)
     return dict(sorted(pins.items()))
 
 
@@ -84,9 +88,11 @@ def external_lock(integrity) -> bytes:
     if missing:
         raise ValueError("03§2@1.1：本机探测不到 " + "、".join(missing) + "，不能生成外网档")
     if f["npu"] is not None and f["cann"] is None:
-        # 有卡时 CANN 必须写实际版本；探测还没实现（见 panel_io.integrity._detect_cann），不替人填。
+        # 有卡时 CANN 必须写实际版本，探测失败时不使用环境变量或手填值。
         raise ValueError("03§2@1.1：本机有 NPU 但探测不到 CANN 版本，外网档暂不能在 NPU 机器上生成")
     if f["npu"] is None:
+        if f["cann"] is not None or "torch-npu" in env.packages:
+            raise ValueError("03§2@1.1：环境存在昇腾运行组件但无法确认 NPU，请核对设备可见性或用纯 CPU 环境")
         f["npu"] = f["cann"] = integrity.NONE
     roots = tuple(d for d in integrity.WHITELIST_DISTS if not (d == "torch-npu" and f["npu"] == integrity.NONE))
     pins = closure(roots)
@@ -145,7 +151,18 @@ def _freeze(root: Path) -> None:
         os.chmod(dirpath, stat.S_IRUSR | stat.S_IXUSR | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
 
 
+def _outside(out: Path, repo: Path | None = None) -> None:
+    """先解析父目录，不能通过链接将发布副本或锁写入源仓库（00§5.1、§7）。"""
+    target = out.resolve()
+    roots = [repo_root().resolve()]
+    if repo is not None:
+        roots.append(Path(_git(repo, "rev-parse", "--show-toplevel").decode().strip()).resolve())
+    if out.is_symlink() or any(target.is_relative_to(root) for root in roots):
+        raise ValueError("00§5.1、§7：输出须在仓库外且不能是链接")
+
+
 def external(repo: Path, rev: str, protected_version: str, out: Path) -> dict:
+    _outside(out, repo)
     integrity = _load_integrity(repo_root())
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", protected_version):
         raise ValueError("00§5.2#2：受保护包版本号格式不对")
@@ -162,9 +179,12 @@ def external(repo: Path, rev: str, protected_version: str, out: Path) -> dict:
     if m is None:
         raise ValueError("00§7#2：读不到契约集版本")
     protected = {n: b for n, b in files.items() if not n.startswith(cdir + "/")}
+    # 校验器也在受保护包里。不能用与待发布提交不同的实现给它出具自核结果。
+    if protected.get("panel_io/integrity.py") != Path(integrity.__file__).read_bytes():
+        raise ValueError("00§5.1：请用与已复核提交一致的核验器生成发布目录")
     lock = external_lock(integrity)
     contract[f"{cdir}/{integrity.ENV_LOCK}"] = lock
-    out.mkdir(parents=True)
+    out.mkdir(mode=0o700, parents=True)
     try:
         for name, body in {**contract, **protected}.items():
             dest = out / name
@@ -173,9 +193,13 @@ def external(repo: Path, rev: str, protected_version: str, out: Path) -> dict:
         (out / cdir / integrity.CONTRACT_SUMS).write_bytes(
             _sums(f"contract-set {m.group(1)}", cdir + "/", contract))
         (out / integrity.PROTECTED_SUMS).write_bytes(_sums(f"protected-package {protected_version}", "", protected))
-        report = integrity.check(out, formal=True)  # 自己生成的也要按正式口径核一遍
+        report = integrity.check(out, formal=True)
+        if report.env.profile != "external":
+            raise ValueError("00§5.1：外网发布工具只接受外网档")
     except BaseException:
-        _freeze(out)
+        # 本次独占新建的目录不留半套附件。已存在的发布目录从未进入本分支。
+        import shutil
+        shutil.rmtree(out)
         raise
     _freeze(out)
     return {"commit": commit, "out": str(out), "contract_set": report.contract.version,
@@ -193,17 +217,33 @@ def main(argv: list[str] | None = None) -> int:
     ext.add_argument("--rev", default="HEAD")
     ext.add_argument("--protected-version", required=True, help="复核通过后的受保护包版本号（00§5.2#2）")
     ext.add_argument("--out", type=Path, required=True, help="新的可信目录，必须不存在")
+    ext.add_argument("--code-out", type=Path, help="可选，用本次核验的同一提交和可信副本同时打代码包")
+    ext.add_argument("--serial", type=int, default=1, help="该提交的代码发布序号，默认 1")
     dev = sub.add_parser("devlock", help="生成本地演练用的开发锁")
     dev.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.cmd == "external":
+            if args.code_out is not None:
+                _outside(args.code_out, args.repo)
+                target, trust = args.code_out.resolve(), args.out.resolve()
+                if (args.serial < 1 or target.exists() or target.is_relative_to(trust)
+                        or trust.is_relative_to(target)):
+                    raise ValueError("07§1.6：序号须为正，代码包须是独立于可信目录的新文件")
             result = external(args.repo, args.rev, args.protected_version, args.out)
+            if args.code_out is not None:
+                from tools import bundle
+                # 不能再解析一次 HEAD。审核后到打包之间主干可能已经前进。
+                result["code"] = bundle.build(argparse.Namespace(
+                    kind="code", repo=args.repo, rev=result["commit"], release=args.out,
+                    serial=args.serial, out=args.code_out))
         else:
+            _outside(args.out)
             if args.out.exists():
                 raise ValueError("07§1：开发锁文件已存在，不覆盖")
             raw = dev_lock()
-            args.out.write_bytes(raw)
+            with args.out.open("xb") as stream:
+                stream.write(raw)
             result = {"out": str(args.out), "n_locked": raw.count(b"==")}
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         print(f"tools.publish：{exc}", file=sys.stderr)
