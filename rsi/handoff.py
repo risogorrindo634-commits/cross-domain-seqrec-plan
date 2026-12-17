@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from rsi import first_round, followup, followup_inputs, followup_study, frozen_control, guard, notes, study
+from rsi import challenge, first_round, followup, followup_inputs, followup_study, frozen_control, guard, notes, study
 from rsi.dag_ledger import CODES
 from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, file_hash, identifier, number, plain, require, save
@@ -98,8 +98,12 @@ def _response(inbox, work, stage, request):
         _policy(not received.exists(), "已接收的响应从只读投递中消失")
         return None
     doc = _input(inbox, answer.name)
-    fields(doc, "schema_version request_sha256 code payload_sha256 payload")
-    _policy(doc["schema_version"] == "m9-response-v1" and doc["request_sha256"] == request["request_sha256"]
+    # 04§1：挑战报告和逐期判定同次原子投递。调参阶段不得提前获取判定，失败也不能夹带反馈。
+    extended = isinstance(doc, dict) and doc.get("schema_version") == "m9-response-v2"
+    fields(doc, "schema_version request_sha256 code payload_sha256 payload"
+                + (" challenge_sha256 challenge" if extended else ""))
+    _policy(not extended or stage == "study" and doc["code"] == "DONE", "只有整轮成功响应可以附挑战报告")
+    _policy((extended or doc["schema_version"] == "m9-response-v1") and doc["request_sha256"] == request["request_sha256"]
             and doc["code"] in CODES
             and doc["payload_sha256"] == hashlib.sha256(canonical(doc["payload"]) + b"\n").hexdigest(),
             "响应缺少对应请求或负载摘要错误")
@@ -184,11 +188,19 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
     packet = reported["payload"]
     _policy(all(packet[k] == permit[k] for k in ("scope", "env_id", "protected_sha256")),
             "反馈来自其他环境、版本或研究范围")
-    notes.verify(graph, packet)
+    rows = notes.verify(graph, packet)
     _bind_records(tune, trained["payload"], packet)
     if prior is not None:
         frozen_control.check_retraining(previous, packet)
+    path = plain(work / "challenge.json")
+    if "challenge" in reported:
+        summary["challenge"] = challenge.check(reported["challenge"], reported["challenge_sha256"], packet, rows)
+    else:
+        _policy(not path.exists(), "旧版响应不得遗留其他版本的挑战报告")
+        summary["challenge"] = dict(status="not_reported")
     _publish(work / "study-response.json", reported)
+    if "challenge" in reported:
+        _publish(path, reported["challenge"])
     _publish(work / "graph.json", graph)
     _publish(work / "packet.json", packet)
     # 只认独立核验端在响应中给出的文件摘要，包含落盘换行。
