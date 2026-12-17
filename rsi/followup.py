@@ -17,7 +17,7 @@ from rsi.schema import Blocked, canonical, digest, identifier, plain, recipe, re
 
 def _experiments(matrix, route):
     """保留单标签对照。每条边固定另一因素，不把多个单项差异相加。"""
-    arms, edges = {}, []
+    arms = {}
     full = matrix["arms"]["tasks11-" + route]["recipe"]
     single = matrix["arms"]["tasks1-" + route]["recipe"]
 
@@ -35,9 +35,6 @@ def _experiments(matrix, route):
         arms[name] = dict(recipe=config, recipe_sha256=digest(config), columns=346 if items else 311,
                           n_tasks=len(config["model"]["tasks"]), moe=config["model"]["moe"])
 
-    def edge(candidate, reference, factor, question):
-        edges.append(dict(candidate=candidate, reference=reference, factor=factor, hypothesis=question))
-
     arm("main", single)
     arm("full", full)
     arm("no-items-main", single, items=False)
@@ -47,18 +44,7 @@ def _experiments(matrix, route):
     for mode in ("auxiliary", "marginal", "conditional"):
         arm("week-" + mode, full, week=mode)
 
-    for rich, simple in (("full", "main"), ("no-items", "no-items-main")):
-        edge(rich, simple, "supervision", "固定可见历史，增加辅助监督与区间损失能否改善四周减半预测？")
-    for rich, simple in (("full", "no-items"), ("main", "no-items-main"), ("no-ema", "no-items-no-ema")):
-        edge(rich, simple, "item_quality", "保持权重平均和监督不变，加入曲目方向及覆盖率是否有益？")
-    for ema, base in (("full", "no-ema"), ("no-items", "no-items-no-ema")):
-        edge(ema, base, "ema", "固定输入和训练步数，参数平均能否带来稳定增益？")
-    edge("week-auxiliary", "full", "seven_day", "原有主头加首周十档监督是否有益？")
-    edge("week-marginal", "week-auxiliary", "seven_day", "对预测档位边际化能否改善主分数？")
-    edge("week-conditional", "week-marginal", "seven_day", "显式训练各档内的条件风险是否有额外收益？")
-    # 实验目标也是检查整个分支。多个组成项共同改变，不能用这一对解释单项机制。
-    edge("week-conditional", "full", "seven_day", "完整首周分支作为一组改动，相对原版是否改善？")
-    return arms, edges
+    return arms, space.followup_questions()
 
 
 def _parents(graph, matrix, expanded, code):
@@ -84,6 +70,7 @@ def propose(code, graph, packet, packet_sha256, ledger):
     code = plain(code)
     summary = notes.stamp(graph, packet, packet_sha256, ledger, check_only=True)
     study, receipt = notes._document(graph), notes._document(packet, packet_sha256)
+    require(study["schema_version"] == "m9-study-v1", "04§4：当前选择规则只接受首轮反馈")
     rows = notes.verify(study, receipt)
     require(summary["graph_sha256"] == study["graph_sha256"] and
             summary["checked"] == digest([study["graph_sha256"], packet_sha256, rows]),

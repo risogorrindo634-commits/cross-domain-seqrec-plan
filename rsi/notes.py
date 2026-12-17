@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import sys
 
-from rsi import guard
+from rsi import followup_study, guard
 from rsi.artifact_check import premise
 from rsi.first_round import DEVELOPMENT, FAMILIES, NETWORKS
 from rsi.policy import SEEDS
@@ -40,6 +40,8 @@ def _jobs(graph, packet):
     expanded = graph["matrix_sha256"] is not None
     expected = {"cpu_train": 24, "cpu_predict": 6, "npu_train": 24 if expanded else 6,
                 "npu_predict": 48 if expanded else 12}
+    if graph["schema_version"] == followup_study.SCHEMA:
+        expected = followup_study.COUNTS
     premise(graph["counts"] == expected and isinstance(receipts, list)
             and len(receipts) == len(jobs) == sum(expected.values()), "训练或推理回执数不符")
     ids = {}
@@ -123,7 +125,8 @@ def verify(graph, packet):
             "仅接收外网开发汇总，禁止传入锁定、入网和未声明的资料")
     for key in ("env_id", "protected_sha256", "registration_sha256"):
         valid_hash(packet[key])
-    premise(graph["schema_version"] == "m9-study-v1" and graph["state"] == "draft"
+    follow = graph["schema_version"] == followup_study.SCHEMA
+    premise((follow or graph["schema_version"] == "m9-study-v1") and graph["state"] == "draft"
             and number(graph["max_card_hours"]) > 0
             and graph["training_authorized"] is graph["registrable"] is graph["promoted"] is False
             and graph["graph_sha256"] == packet["graph_sha256"] == digest(
@@ -132,8 +135,11 @@ def verify(graph, packet):
             "实验清单与范围摘要不一致或尚未完成选参")
     premise(graph["study_sha256"] == digest([valid_hash(graph["proposal_sha256"]), graph["matrix_sha256"],
                                             graph["projection_sha256"]]), "研究范围摘要不符")
-    _panels(graph)
     jobs, ids = _jobs(graph, packet)
+    if follow:
+        followup_study.verify(graph, packet)
+    else:
+        _panels(graph)
     received = packet["comparisons"]
     premise(isinstance(received, list) and len(received) == len(graph["comparisons"]),
             "逐期反馈不全")
@@ -174,18 +180,22 @@ def verify(graph, packet):
 def _writeup(study, receipt, rows, evidence):
     name = "study-" + evidence[:24]
     synthetic = receipt["scope"] == "synthetic"
-    header = dict(id=name, lines=["first-round"], status="draft", written=receipt["written"], revised=None,
-                  questions=sorted({"first-round/" + r["comparison_id"] for r in rows}),
+    follow = study["schema_version"] == followup_study.SCHEMA
+    topic = "followup" if follow else "first-round"
+    header = dict(id=name, lines=[topic], status="draft", written=receipt["written"], revised=None,
+                  questions=sorted({topic + "/" + r["comparison_id"] for r in rows}),
                   records=[receipt["registration_sha256"], study["study_sha256"]],
                   checked=digest([study["graph_sha256"], evidence, rows]))
     lines = ["```json", canonical(header).decode(), "```", "", "## 问题", "",
+             "增加首周监督、曲目特征和参数平均各有什么影响？两种宽度的单网各自跟两项树对照相比如何？" if follow else
              "同一批冻结权重在两个开发窗相对两项树对照分别表现如何，专家路由是否有跨期支持？",
              "", "## 结论", "",
              "合成案例的回执与预登记设计一致，只能用于工程核验。" if synthetic else
              "开发数据的逐期反馈已核对，保留两项强树问题和最小消融，独立确认仍需另行处理。",
              "", "## 现象", "", "| 时期 | 因子 | 单网 | 对照 | ΔAUC | ΔAP | 评测器结论 |",
              "| --- | --- | --- | --- | ---: | ---: | --- |"]
-    factors = {"frozen": "冻结强树", "same_input": "同输入强树", "moe": "专家路由", "supervision": "监督组合"}
+    factors = {"frozen": "冻结强树", "same_input": "同输入强树", "moe": "专家路由", "supervision": "监督组合",
+               "item_quality": "曲目与覆盖率", "ema": "参数平均", "seven_day": "首周分支"}
     files = {}
     for row in rows:
         values = row["judgement"]
@@ -197,6 +207,8 @@ def _writeup(study, receipt, rows, evidence):
         line.append(values["verdict"])
         lines.append("| " + " | ".join(line) + " |")
     lines.extend(["", "## 假设与验证", "",
+                  "两套输入各自按训练侧留出选树，冻结对照固定使用完整输入。首周条件风险与原版的比较同时改变多项机制。"
+                  if follow else
                   "按相同的三个种子分别对照两项强树。专家路由的作用用同一监督下的共享网络验证。"
                   "逐期保留原判定，不挑单个种子。"])
     if any(r["factor"] == "supervision" for r in rows):
@@ -212,6 +224,12 @@ def _writeup(study, receipt, rows, evidence):
     view = dict(id=name, status="draft", scope=receipt["scope"], training_authorized=False,
                 registrable=False, promoted=False, graph_sha256=study["graph_sha256"], evidence_sha256=evidence,
                 comparisons=len(rows), usage=receipt["usage"], checked=header["checked"])
+    if follow:
+        # 03§4.2：这里只能看到直接相接的两轮。不能用这两份汇总替代跨分支、人工查询或谱系的总账。
+        plan = study["proposal"]
+        view["parent"] = {k: plan[k] for k in ("prior_packet_sha256", "prior_round", "prior_usage")}
+        view["observed_queries"] = plan["prior_usage"]["queries"] + receipt["usage"]["queries"]
+        view["history_check"] = "review_required" if view["observed_queries"] > 50 else "check_all_branches"
     files["views/" + name + ".json"] = canonical(view) + b"\n"
     return files, view
 
