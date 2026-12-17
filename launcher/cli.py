@@ -3,12 +3,12 @@
     python -m launcher train   --key <密钥文件> --registry <登记目录> [--question-id <id>] [--formal]
                                --panel <训练视图> [...] --task <name> --out <dir> --seed <int>
                                [--pretrain-panel <推理视图> ...] [--init <model_dir>]
-                               [--devices <n>] [--recipe <file>] [-- <原样转发给入口的参数>]
+                               [--devices <n>] [--recipe <file>] [-- <允许的运行选项>]
     python -m launcher predict --key <密钥文件> --registry <登记目录> [--question-id <id>] [--formal]
                                --model <dir> --panel <推理视图> --task <name> --out <dir>
-                               [-- <原样转发给入口的参数>]
+                               [-- <允许的运行选项>]
 
-`--` 之后的参数原样转发给 `train.py` / `predict.py`，例如 `--quiet`。转发的参数也写进读取记录。
+`--` 后只允许 `--quiet`、`--require-npu` 及各自的缓存或批量选项。规范化后写入读取记录。
 退出码与子进程一致；启动前的检查不过返回 2。
 """
 

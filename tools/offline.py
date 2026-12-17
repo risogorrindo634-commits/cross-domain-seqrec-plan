@@ -38,14 +38,18 @@ def safe_name(name: str) -> str:
     return name
 
 
+_LOCK_FIELDS = frozenset({"os", "arch", "glibc", "python", "npu", "cann", "profile"})
+
+
 def read_lock(raw: bytes, profile: str) -> tuple[dict, dict]:
     fields, pins = {}, {}
     for line in raw.decode().splitlines():
-        if not line.strip():
+        line = line.strip()
+        if not line:
             continue
         if line.startswith("#"):
-            field = re.fullmatch(r"#\s*([a-z]+):\s*(\S+)\s*", line)
-            if field:
+            field = re.fullmatch(r"#\s*([a-z]+):\s*(\S+(?:\s+\S+)*)\s*", line)
+            if field and field.group(1) in _LOCK_FIELDS:
                 key, value = field.groups()
                 if key in fields:
                     raise ValueError("03§2：平台信息重复")
@@ -60,7 +64,7 @@ def read_lock(raw: bytes, profile: str) -> tuple[dict, dict]:
         pins[name] = found[2]
     if (not pins or not {"os", "arch", "python"} <= fields.keys()
             or profile not in {"development", "release"}
-            or (profile == "development") != (fields.get("profile") == "development")):
+            or fields.get("profile", "release") != profile):
         raise ValueError("03§2：开发锁必须显式声明开发用途，且锁中需有平台、解释器与依赖")
     return fields, pins
 
@@ -234,12 +238,19 @@ def run(root: Path, command: str, args: list[str]) -> int:
                "train": "launcher", "predict": "launcher"}
     if command in ("train", "predict", "samples"):
         args = [command, *args]
-    if command == "doctor" and "--work-root" not in args and "--integrity-only" not in args:
+    has_work_root = any(a == "--work-root" or a.startswith("--work-root=") for a in args)
+    if command == "doctor" and not has_work_root and "--integrity-only" not in args:
         raise ValueError("07§1.7：请显式提供 --work-root，禁止在安装目录探测写入")
     if record["profile"] == "release" and command in ("train", "predict"):
         args.insert(1, "--formal")
-    print(canonical({k: record[k] for k in ("version", "profile", "env_id")}).decode(), flush=True)
-    return _child([py, "-EsB", "-m", modules[command], *args], cwd=folder).returncode
+    # 版本头写到 stderr，避免污染 doctor --json / selftest --json 的标准输出。
+    print(canonical({k: record[k] for k in ("version", "profile", "env_id")}).decode(), file=sys.stderr, flush=True)
+    proc = subprocess.run(
+        ["env", "-u", "PYTHONPATH", "-u", "PYTHONHOME", py, "-EsB", "-m", modules[command], *args],
+        cwd=folder,
+        check=False,
+    )
+    return proc.returncode
 
 
 def main(argv=None) -> int:

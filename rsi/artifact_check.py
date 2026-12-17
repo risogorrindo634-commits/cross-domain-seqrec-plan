@@ -132,9 +132,9 @@ def comparison(payload: dict, policy: dict, plan: dict, view: dict, runs: dict) 
             and payload["view"] == "oot" and payload["panel"] == view["panel"]
             and payload["task"] == policy["task"] and payload["coverage"]["ok"]
             and not payload["premise_failures"], "覆盖、口径或截止期前提未过")
-    premise(payload["registrable"] is True and len(payload["access"]) == 2
+    premise(payload["registrable"] is False and len(payload["access"]) == 2
             and {r["side"] for r in payload["access"]} == {"candidate", "reference"},
-            "两侧读取记录不全")
+            "开发态产物不得标为可登记或两侧读取记录不全")
     for access in payload["access"]:
         side = access["side"]
         expected = runs[side]

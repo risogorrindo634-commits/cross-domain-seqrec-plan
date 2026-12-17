@@ -83,12 +83,31 @@ def _run_dir(root: Path, name: str) -> RunDir:
     )
 
 
+def _parse_source_cutoffs(items: list[str] | None) -> dict[str, int]:
+    """解析受保护命令行传入的跨域源域上限 `<dataset>=<period>`（01§9）。"""
+    out: dict[str, int] = {}
+    for raw in items or []:
+        name, sep, val = raw.partition("=")
+        name = name.strip()
+        if not sep or not name:
+            raise SystemExit(f"01§9：--source-cutoff 格式应为 <dataset>=<int>，收到 {raw!r}")
+        try:
+            period = int(val)
+        except ValueError as exc:
+            raise SystemExit(f"01§9：--source-cutoff 周期号必须是整数，收到 {raw!r}") from exc
+        if name in out:
+            raise SystemExit(f"01§9：--source-cutoff 重复声明源域 {name!r}")
+        out[name] = period
+    return out
+
+
 def _cmd_compare(args: argparse.Namespace) -> int:
     meta, source = open_panel(args.panel)
     cand = _run_dir(args.candidate, "candidate")
     ref = _run_dir(args.reference, "reference")
     expect = Expect(args.expect, delta=args.delta)
-    # 02§6 前提 2：清单齐全（不是开发档）或显式 --formal，缺记录就拒判；否则降为参考。
+    source_cutoffs = _parse_source_cutoffs(args.source_cutoff)
+    # 02§6 前提 2：清单齐全（不是开发档）或显式 --formal，缺记录或含开发态产物就拒判；否则降为参考。
     strict = args.formal or args.integrity.status != "development"
     access = [
         check_access_logs(
@@ -99,6 +118,10 @@ def _cmd_compare(args: argparse.Namespace) -> int:
             key_path=args.key,
             registry=args.registry,
             strict=strict,
+            task=args.task,
+            require_verified_integrity=strict,
+            expected_env_id=args.integrity.env.env_id if strict else None,
+            source_cutoffs=source_cutoffs,
         )
         for run, side in ((cand, "candidate"), (ref, "reference"))
     ]
@@ -114,6 +137,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         seed=args.seed,
         diagnostic=args.diagnostic,
         access=access,
+        integrity_status=args.integrity.status,
     )
     payload = comp.to_json()
     payload["integrity"] = args.integrity.to_json()
@@ -162,6 +186,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_cmp.add_argument(
         "--registry", type=Path, default=None, help="启动器的登记目录，里面有读取记录副本"
+    )
+    p_cmp.add_argument(
+        "--source-cutoff",
+        action="append",
+        default=[],
+        metavar="DATASET=PERIOD",
+        help="01§9：预登记的跨域源域开发锚点截止期（只从受保护参数来，不采信自报）",
     )
     p_cmp.add_argument(
         "--formal", action="store_true", help="正式运行：缺少 00§5.1 的任一哈希清单即拒绝"

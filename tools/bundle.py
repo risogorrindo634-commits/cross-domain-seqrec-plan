@@ -81,6 +81,8 @@ def release(root: Path, files: dict[str, bytes] | None) -> bytes:
             if (root / name).is_symlink() or files.get(name) != (root / name).read_bytes():
                 raise ValueError(f"00§5.1：Git 提交与可信发布副本不同 {name}")
         for name in (trusted.PROTECTED_SUMS, f"{base}/{trusted.CONTRACT_SUMS}", f"{base}/{trusted.ENV_LOCK}"):
+            if (root / name).is_symlink():
+                raise ValueError(f"00§5.1：发布附件不能是符号链接 {name}")
             files[name] = (root / name).read_bytes()
     return lock.read_bytes()
 

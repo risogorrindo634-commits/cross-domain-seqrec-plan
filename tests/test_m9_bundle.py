@@ -130,3 +130,93 @@ def test_read_only_code_and_probes_are_independent(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["status"] == "development"
     assert doctor.main(["--integrity-only", "--strict"]) != 0
     assert "00§5.1" in capsys.readouterr().err
+
+
+def test_offline_lock_ignores_non_platform_comments_and_allows_spaced_npu():
+    raw = (
+        b"# note: first\n"
+        b"# note: second\n"
+        b"# os: Linux\n"
+        b"# arch: aarch64\n"
+        b"# python: 3.12.1\n"
+        b"# npu: Ascend 910B4\n"
+        b"numpy==1.0\n"
+    )
+    fields, pins = offline.read_lock(raw, "release")
+    assert fields["npu"] == "Ascend 910B4"
+    assert "note" not in fields
+    assert pins == {"numpy": "1.0"}
+
+
+def test_offline_run_writes_banner_to_stderr_and_preserves_exit_code(repo, tmp_path, capfd):
+    archive = code(repo, "code_run")
+    digest = offline.file_hash(archive)
+    root = tmp_path / "install"
+    folder = offline.install(archive, digest, root)
+    env_id = offline.verify(archive, digest)["env_id"]
+    env_dir = root / "envs" / env_id
+    (env_dir / "venv/bin").mkdir(parents=True)
+    fake_py = env_dir / "venv/bin/python3"
+    fake_py.write_text("#!/bin/sh\necho '{\"ok\": true}'\nexit 1\n")
+    fake_py.chmod(0o755)
+    (env_dir / "development.lock").write_bytes(LOCK)
+    (env_dir / ".installed.json").write_bytes(
+        offline.canonical({"kind": "env", "env_id": env_id, "profile": "development", "lock": "development.lock"})
+    )
+    (root / "current").symlink_to(folder)
+    capfd.readouterr()  # 清掉上面 bundle.main 打印的构建输出
+    try:
+        rc = offline.run(root, "doctor", ["--json", f"--work-root={tmp_path / 'w'}"])
+        captured = capfd.readouterr()
+        assert rc == 1
+        assert json.loads(captured.err)["env_id"] == env_id
+        assert json.loads(captured.out) == {"ok": True}
+    finally:
+        for p in [folder, *folder.rglob("*")]:
+            if p.is_dir():
+                p.chmod(0o755)
+
+
+def test_panel_spec_allows_zero_static_columns(tmp_path):
+    """01§4、01§7：没有静态列时不应提供 static.parquet，panel_spec 须正常放行并拒绝多余 static.parquet。"""
+    from rsi import guard, schema
+
+    view = tmp_path.resolve() / "A00"
+    (view / "features").mkdir(parents=True)
+    meta = {
+        "contract_version": "1.0",
+        "dataset": "synth",
+        "anchor": "A00",
+        "feature_end": 11,
+        "columns": [{"name": "c_000", "kind": "numeric", "transform": "none"}],
+        "static": [],
+        "tasks": [{"name": "churn", "label_start": 12, "label_end": 15, "available_at": 15,
+                   "eval_users": {"sha256": "a" * 64}}],
+    }
+    (view / "meta.json").write_bytes(schema.canonical(meta))
+    (view / "features/part-00000.parquet").write_bytes(b"feat")
+    (view / "labels.parquet").write_bytes(b"lbl")
+    files = {
+        "meta.json": schema.file_hash(view / "meta.json"),
+        "features/part-00000.parquet": schema.file_hash(view / "features/part-00000.parquet"),
+        "labels.parquet": schema.file_hash(view / "labels.parquet"),
+    }
+    receipt = {"validated": "synth/A00", "role": "train", "files": files}
+    (view / "receipt.json").write_bytes(schema.canonical(receipt))
+
+    spec = guard.panel_spec(tmp_path.resolve(), "synth/A00", "train", "churn")
+    assert spec["panel"] == "synth/A00"
+
+    # 反例：meta["static"] 为空却夹带 static.parquet 必须拒绝
+    (view / "static.parquet").write_bytes(b"extra")
+    files["static.parquet"] = schema.file_hash(view / "static.parquet")
+    (view / "receipt.json").write_bytes(schema.canonical(receipt))
+    with pytest.raises(schema.Blocked):
+        guard.panel_spec(tmp_path.resolve(), "synth/A00", "train", "churn")
+
+
+def test_indented_lock_fields_cannot_change_profile():
+    indented = b"\n".join(b"  " + line + b"  " for line in LOCK.splitlines())
+    assert offline.read_lock(indented, "development") == offline.read_lock(LOCK, "development")
+    with pytest.raises(ValueError, match="03§2"):
+        offline.read_lock(indented.replace(b"development", b"unknown"), "release")

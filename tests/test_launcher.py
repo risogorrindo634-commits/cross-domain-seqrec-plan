@@ -303,3 +303,157 @@ def test_cli_formal_refuses_without_lists(world: dict, tmp_path: Path) -> None:
         cli.main(["predict", *common, "--out", str(tmp_path / "o"), "--model", str(world["model"]),
                   "--panel", str(world["inf_view"])])
     assert exc.value.code == 2
+
+
+# ------------------------------------------------------------------ 转发参数白名单与计账兜底
+
+
+@pytest.mark.parametrize(
+    "role, bad_extra",
+    [
+        ("train", ["--panel", "/tmp/evil"]),
+        ("train", ["--pretrain-panel", "/tmp/evil"]),
+        ("train", ["--init", "/tmp/evil"]),
+        ("train", ["--recipe", "/tmp/evil.json"]),
+        ("train", ["--seed", "999"]),
+        ("train", ["--task", "other"]),
+        ("train", ["--devices", "8"]),
+        ("train", ["--out", "/tmp/elsewhere"]),
+        ("train", ["--unsafe-read"]),
+        ("train", ["--batch-size", "64"]),
+        ("train", ["--device-cache-mib", "-1"]),
+        ("predict", ["--model", "/tmp/evil"]),
+        ("predict", ["--panel", "/tmp/evil"]),
+        ("predict", ["--task", "other"]),
+        ("predict", ["--out", "/tmp/elsewhere"]),
+        ("predict", ["--batch-size", "0"]),
+        ("predict", ["--unknown-flag"]),
+    ],
+)
+def test_forbidden_extra_args_are_refused(world: dict, tmp_path: Path, role: str, bad_extra: list[str]) -> None:
+    """03§1.1：禁止通过 `--` 转发覆盖输入、父模型、配方、种子、卡数、输出路径或账本开关。"""
+    req = _train(world, tmp_path / "o", extra_args=bad_extra) if role == "train" else _predict(
+        world, tmp_path / "o", extra_args=bad_extra
+    )
+    with pytest.raises(LaunchError, match="转发参数"):
+        launch(req)
+
+
+def test_allowed_extra_args_are_recorded_and_signed(world: dict, tmp_path: Path) -> None:
+    """白名单内的转发参数必须规范化写入 access_log 并纳入签名（03§1.1）。"""
+    log = launch(_predict(world, tmp_path / "p_extra", extra_args=["--quiet", "--batch-size=128"]))
+    assert log["exit_code"] == 0
+    assert log["extra_args"] == ["--quiet", "--batch-size", "128"]
+    # 篡改 extra_args 必须破坏签名
+    tampered = dict(log, extra_args=["--quiet"])
+    assert tampered["signature"] != sign(tampered, world["key"].read_bytes())
+
+
+def test_missing_or_symlink_recipe_refused_before_launch(world: dict, tmp_path: Path) -> None:
+    """--recipe 必须在启动子进程前验证存在且非符号链接，不能在训练结束后崩掉丢计账。"""
+    with pytest.raises(LaunchError, match="--recipe"):
+        launch(_train(world, tmp_path / "o1", recipe=tmp_path / "missing.json"))
+    link = tmp_path / "link.json"
+    link.symlink_to(SMOKE_RECIPE)
+    with pytest.raises(LaunchError, match="--recipe"):
+        launch(_train(world, tmp_path / "o2", recipe=link))
+
+
+def test_compare_self_report_handles_none_and_mixed_types() -> None:
+    """自报字段含 None 或字符串 cutoff 时不能在排序时抛 TypeError 导致丢计账。"""
+    mounts = [{"panel": "d/A1", "reads": "features", "cutoff": 9}]
+    usage = [
+        {"panel": None, "use": "norm_stats", "reads": "features", "cutoff": None},
+        {"panel": "d/A1", "use": "norm_stats", "reads": "features", "cutoff": "9"},
+    ]
+    got = compare_self_report(mounts, usage)
+    assert got["undeclared"] == [["d/A1", "features", 9]]
+    assert len(got["not_mounted"]) == 2
+
+
+def test_code_digest_covers_evaluator() -> None:
+    """predict.py 依赖 evaluator.predictions，代码摘要必须覆盖 evaluator。"""
+    from launcher.core import CODE_DIRS
+
+    assert "evaluator" in CODE_DIRS
+
+
+def test_trial_still_recorded_when_child_writes_symlink(world: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """03§4.2：即使子进程写出非法符号链接导致后续封存/摘要失败，试验次数和卡时也必须入账。"""
+    import subprocess
+    from launcher import core
+
+    reg = tmp_path / "reg"
+    out = tmp_path / "bad_out"
+
+    def fake_run(cmd, cwd, check=False):
+        (Path(cwd) / "evil_link").symlink_to(SMOKE_RECIPE)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(core.subprocess, "run", fake_run)
+    with pytest.raises(LaunchError, match="符号链接"):
+        launch(_train(world, out, registry=reg))
+    rows = [json.loads(x) for x in (reg / TRIALS_FILE).read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1 and rows[0]["card_hours"] >= 0
+
+
+def test_hash_binds_tree_and_rejects_directory_links(tmp_path):
+    from launcher.core import CODE_DIRS, ENTRY_FILES, code_digest
+
+    assert "gbdt" in CODE_DIRS
+    for folder in CODE_DIRS:
+        (tmp_path / folder).mkdir()
+    for name in ENTRY_FILES:
+        (tmp_path / name).write_text("")
+    tree = tmp_path / "gbdt" / "control.py"
+    tree.write_text("x = 1")
+    before = code_digest(tmp_path)
+    tree.write_text("x = 2")
+    assert code_digest(tmp_path) != before
+    (tree.parent / "alias").symlink_to(tmp_path / "model", target_is_directory=True)
+    with pytest.raises(LaunchError, match="符号链接"):
+        code_digest(tmp_path)
+
+
+@pytest.mark.parametrize("extra", [
+    ["--quiet", "--quiet"], ["--device-cache-mib=8", "--device-cache-mib", "12"],
+])
+def test_repeated_options_refused_before_launch(world, tmp_path, extra):
+    with pytest.raises(LaunchError, match="只能指定一次"):
+        launch(_train(world, tmp_path / "out", extra_args=extra))
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("kind", ["hardlink", "reserved", "fifo"])
+def test_invalid_child_output_is_charged_and_not_sealed(world, tmp_path, monkeypatch, kind):
+    import subprocess
+    from launcher import core
+
+    sentinel = tmp_path / "file"
+    sentinel.write_bytes(b"keep")
+    original = sentinel.stat().st_mode
+
+    def fake_run(cmd, cwd, check=False):
+        if kind == "hardlink":
+            os.link(sentinel, cwd / "bad")
+        elif kind == "fifo":
+            os.mkfifo(cwd / "bad")
+        else:
+            (cwd / ACCESS_LOG).write_text("{}")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(core.subprocess, "run", fake_run)
+    registry = tmp_path / "reg"
+    with pytest.raises(LaunchError, match="03§1.1"):
+        launch(_train(world, tmp_path / "out", registry=registry))
+    assert sentinel.stat().st_mode == original and sentinel.read_bytes() == b"keep"
+    assert len((registry / TRIALS_FILE).read_text().splitlines()) == 1
+    assert not list((registry / RUNS_DIR).iterdir())
+
+
+@pytest.mark.parametrize("bad", ["[]", "{", '{"k":1,"k":2}', '{"signature":"损坏"}'])
+def test_malformed_records_are_a_premise_failure(world, tmp_path, bad):
+    run = _copy_run(world["model"], tmp_path / "model")
+    (run / ACCESS_LOG).write_text(bad)
+    with pytest.raises(LaunchError, match="03§1.1"):
+        verify_access_log(run, world["key"].read_bytes(), world["reg"])

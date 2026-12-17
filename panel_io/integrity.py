@@ -99,7 +99,7 @@ WHITELIST_DISTS: tuple[str, ...] = (
     "numpy", "pandas", "pyarrow", "torch", "torch-npu", "scikit-learn", "lightgbm", "safetensors",
 )
 
-_ENV_FIELD = re.compile(r"^#\s*([a-z]+):\s*(\S+)\s*$")
+_ENV_FIELD = re.compile(r"^#\s*([a-z]+):\s*(\S+(?:\s+\S+)*)\s*$")
 _PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;#]+)$")
 
 Status = Literal["verified", "development"]
@@ -223,7 +223,11 @@ def _compare(base: Path, entries: dict[str, str]) -> list[str]:
 def verify_contracts(root: Path) -> ListResult | None:
     """核对 `contracts/SHA256SUMS`。清单不存在返回 None，由调用方决定开发或拒绝。"""
     cdir = root / CONTRACTS_DIR
+    if cdir.is_symlink():
+        raise IntegrityError("00§5.1：contracts 目录不能是符号链接")
     sums = cdir / CONTRACT_SUMS
+    if sums.is_symlink():
+        raise IntegrityError("00§5.1：contracts/SHA256SUMS 不能是符号链接")
     if not sums.exists():
         return None
     version, entries = parse_sums(sums, "contract")
@@ -250,6 +254,8 @@ def protected_files(root: Path) -> set[str]:
     out: set[str] = set()
     for d in PROTECTED_DIRS:
         base = root / d
+        if base.is_symlink():
+            raise IntegrityError(f"00§5.1：受保护包目录 {d} 不能是符号链接")
         if not base.is_dir():
             continue
         for p in base.rglob("*"):
@@ -267,6 +273,8 @@ def protected_files(root: Path) -> set[str]:
 def verify_protected(root: Path) -> ListResult | None:
     """核对受保护包根目录下的 `PROTECTED_SHA256SUMS`。多文件、少文件、改文件都算不一致。"""
     sums = root / PROTECTED_SUMS
+    if sums.is_symlink():
+        raise IntegrityError("00§5.1：PROTECTED_SHA256SUMS 不能是符号链接")
     if not sums.exists():
         return None
     version, entries = parse_sums(sums, "protected")
@@ -370,7 +378,12 @@ def actual_environment() -> Environment:
 
 def verify_env_lock(root: Path, actual: Environment | None = None) -> EnvResult | None:
     """ENV_LOCK 与实际环境逐项核对（03§2）。ENV_LOCK 不存在返回 None。"""
-    path = root / CONTRACTS_DIR / ENV_LOCK
+    cdir = root / CONTRACTS_DIR
+    if cdir.is_symlink():
+        raise IntegrityError("03§2：contracts 目录不能是符号链接")
+    path = cdir / ENV_LOCK
+    if path.is_symlink():
+        raise IntegrityError("03§2：contracts/ENV_LOCK 不能是符号链接")
     if not path.exists():
         return None
     fields, pins = parse_env_lock(path)
