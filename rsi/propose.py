@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 
+from rsi import priors
 from rsi.schema import digest, require
 
 
@@ -39,6 +40,7 @@ def propose(policy: dict, reference: dict, history: list[dict]) -> tuple[dict, d
     remaining = [f for f in directions if f not in used]
     require(remaining, "04§4：预登记搜索空间已用完，停止提议", "BUDGET_EXCEEDED")
     factor = remaining[0]
+    review = priors.profile(factor)
     recipe = candidate(reference, factor)
     token = digest([policy["round_id"], factor, digest(recipe)])[:16]
     model = "candidate-" + token
@@ -58,8 +60,7 @@ def propose(policy: dict, reference: dict, history: list[dict]) -> tuple[dict, d
         },
         "execution": {"seeds": policy["seeds"], "devices": 1, "backend": policy["backend"],
                       "timeout_seconds": policy["limits"]["timeout_seconds"], "device_cache_mib": 0},
-        "priors_check": {"conflicts_with": [], "justification": None,
-                         "cited_analyses": ["06§1#2@1.0", "06§2#3@1.0", "06§4#1@1.0"]},
-        "disclosures": ["纯合成工程验证，两臂都重训，按实际启动次数计费。"],
+        "priors_check": review["priors_check"],
+        "disclosures": ["纯合成工程验证，两臂都重训，按实际启动次数计费。", review["information"]],
     }
     return card, recipe

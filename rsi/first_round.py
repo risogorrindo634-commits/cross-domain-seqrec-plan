@@ -7,12 +7,14 @@ import argparse
 from pathlib import Path
 import sys
 
-from rsi import guard, windows
+from rsi import guard, priors, windows
 from rsi.policy import SEEDS
 from rsi.recorded import training_choice, valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, identifier, number, plain, read, recipe, require, save
 
 
+# 04§1：科研目标从问题登记进入比较，不能由 06 的经验值替换。
+CHALLENGE_DELTA_AUC = 0.200
 FAMILIES = ("history", "statistics", "qualified", "qualified_statistics")
 NETWORKS = ("joint_E", "joint_J")
 # 沿用面板格式实验方案给出的 A01、R13 … J1、J2。准备端也可以按截止周命名。
@@ -116,14 +118,14 @@ def propose(code, round_id, max_card_hours, *, evidence=None, catalog=None, view
     network = _network_pair(recipes)
     grid = _grid(recipes)
     target = dict(objective="challenge", mode="strict", expect="更高", delta=0.002, view="oot",
-                  per_period="mean_d_auc > 0.200", required_references=["frozen", "same_input"],
+                  per_period=f"mean_d_auc > {CHALLENGE_DELTA_AUC:.3f}", required_references=["frozen", "same_input"],
                   bootstrap_seed=0, n_boot=1000, independent_confirmation=True, check_fusion=False)
     proposal = dict(schema_version="m9-first-round-v1", round_id=identifier(round_id), contract_set="1.1",
                     source_sha256=guard.code_digest(code), max_card_hours=max_card_hours, seeds=SEEDS,
                     schedule=layout, coverage_sha256=inspected["evidence_sha256"] if inspected else None,
                     inputs=inputs, objective=target, primary=NETWORKS[0], ablation=NETWORKS[1],
                     hypothesis="相同历史、主标签和训练行下，用户分群专家能否改善跨期区分能力？",
-                    changed_factor="moe", parent_candidates=[], network_recipes=network,
+                    changed_factor="moe", prior=priors.profile("moe"), parent_candidates=[], network_recipes=network,
                     tree_search=dict(grid=grid, trials=len(grid)*len(SEEDS), backend="cpu",
                                      selection="last_train_holdout_mean_val_auc", tie="registration_order",
                                      anchor_end=layout["training_ends"][-1], fraction=0.25, early_stop=False),
@@ -135,6 +137,8 @@ def propose(code, round_id, max_card_hours, *, evidence=None, catalog=None, view
 
 def nominate(proposal, reports):
     """02§7：对保护端已报告的训练侧标量取序。输出交登记端验签，本方法不签发资格。"""
+    require(proposal.get("changed_factor") == "moe" and proposal.get("prior") == priors.profile("moe"),
+            "06§0、07§4.5：提案的改动、先验或历史理由发生变化", "POLICY_BLOCKED")
     require(proposal["inputs"] is not None, "01§8：绑定视图后才能核对选参回执")
     fields(reports, "proposal_sha256 split anchor_end validation_sha256 trials")
     key = digest(proposal)

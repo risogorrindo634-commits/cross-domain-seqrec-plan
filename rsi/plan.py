@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 
+from rsi import priors
 from rsi.dag_ledger import plan_hash
 from rsi.guard import SOURCE, argv, code_digest, panel_spec
 from rsi.policy import SEEDS
@@ -25,14 +26,7 @@ def validate(card: dict, chosen: dict, control: dict, policy: dict) -> None:
         identifier(parent)
     words([card["hypothesis"], card["stop_condition"]])
     words(card["disclosures"])
-    fields(card["priors_check"], "conflicts_with justification cited_analyses")
-    priors = card["priors_check"]
-    citations = words(priors["cited_analyses"])
-    if priors["justification"] is not None:
-        words([priors["justification"]])
-    if words(priors["conflicts_with"]):
-        require(priors["justification"] and citations,
-                "06§0：反向提案须有依据", "POLICY_BLOCKED")
+    priors.validate(card["factor"], card["priors_check"])
     require(card["controls"] == dict(baseline_arm="smoke", without_change_arm="smoke", reuse_best_arm="smoke"),
             "03§5.1：开发演练的固定对照不符", "POLICY_BLOCKED")
     question = card["question"]
