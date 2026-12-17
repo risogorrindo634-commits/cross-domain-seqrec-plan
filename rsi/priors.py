@@ -84,6 +84,13 @@ FOCUS = {
                  "既有组合同时更换监督与路由，无法分离专家的贡献。固定监督后在两期分别复核路由。"),
     "supervision": Focus(("internal", "auxiliary", "population"), False,
                          "对齐同一主任务人群和可见历史，拆分单标签、多标签和阈值区间监督。"),
+    "seven_day": Focus(("internal", "regression", "auxiliary"), False,
+                       "保持主任务和历史输入，分开检验首周档位监督、边际化和条件损失。",
+                       "首周是训练期的分类辅助目标，主头直接预测四周风险。单周期回归的负面证据仍保留。"),
+    "ema": Focus(("internal", "epoch", "same_class"), True,
+                 "固定训练步数与读序，只检验按样本平均的权重是否改善时间外结果。"),
+    "item_quality": Focus(("internal", "population", "wide"), False,
+                          "物理移除整组曲目方向和覆盖率，同时取消对应拟合产物，复核剩余输入的贡献。"),
 }
 
 
@@ -101,7 +108,7 @@ def review(factor: str) -> dict:
     focus, entries = _sources(factor)
     refs = [f"{p.source}@{VERSION}" for p in entries]
     conflicts = [f"{p.source}@{VERSION}" for p in entries if p.discouraged]
-    if factor in HISTORY["isolate"]:
+    if factor in HISTORY["isolate"] or factor in HISTORY["preserve"]:
         refs.append(REVIEW)
     if conflicts:
         require(type(focus.justification) is str and focus.justification.strip() and REVIEW in refs,
