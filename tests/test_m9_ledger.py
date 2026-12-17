@@ -52,6 +52,10 @@ def _settle(journal, card, t, *, code="DONE", launched=True, cost=0.0, uncertain
     identity["card_id"] = card
     if launched:
         journal.log("started", **identity, slot=None)
+    if launched and t["max_hours"] > 0 and not uncertain:
+        run = "run-" + t["trial_id"]
+        identity.update(run_id=run, charges=[dict(stage="train", run_id=run, card_hours=cost,
+                                                 record_sha256=schema.digest(run), exit_code=2)])
     return journal.log("settled", **identity, code=code, launched=launched, card_hours=cost, uncertain=uncertain)
 
 
@@ -78,7 +82,7 @@ def test_canary_and_exact_reservation_required(tmp_path):
     assert not totals(j.snapshot())["reserved_trials"]
 
 
-@pytest.mark.parametrize("kwargs", [{"trials": 5}, {"npu": True, "hours": 0.49}])
+@pytest.mark.parametrize("kwargs", [{"trials": 5}, {"npu": True, "hours": 0.49}, {"npu": True, "hours": 1.49}])
 def test_entire_card_must_fit_before_any_launch(tmp_path, kwargs):
     j = _journal(tmp_path.resolve(), **kwargs)
     _green(j)
@@ -177,11 +181,11 @@ def test_replay_checks_dag_even_if_entry_is_rehashed(tmp_path):
 
 
 def test_failure_costs_credit_only_unused_reservations(tmp_path):
-    j = _journal(tmp_path.resolve(), npu=True)
+    j = _journal(tmp_path.resolve(), npu=True, hours=1.5)
     _green(j)
     frozen = _plan(j)
     jobs = j.reserve(frozen, JOBS)["trials"]
-    assert totals(j.snapshot())["reserved_hours"] == pytest.approx(0.5)
+    assert totals(j.snapshot())["reserved_hours"] == pytest.approx(1.5)
     codes = ["OOM", "TIMEOUT", "DIVERGED", "INFRA_ERROR", "PREMISE_FAILED", "REPRO_DRIFT"]
     for job, code in zip(jobs, codes, strict=True):
         _settle(j, "C0", job, code=code, cost=0.01)
@@ -442,3 +446,48 @@ def test_expiry_between_reservation_and_dispatch_does_not_charge(tmp_path, monke
         _settle(j, frozen["card_id"], t, launched=False, code="BUDGET_EXCEEDED")
     bal = remaining(j.snapshot(), j.policy)
     assert bal["expired"] and bal["used"]["launched_trials"] == 1 and bal["used"]["reserved_trials"] == 0
+
+
+@pytest.mark.parametrize("bad", ["missing", "wrong_total", "duplicate", "role", "missing_prediction", "exit"])
+def test_stage_replay_rejects_rehashed_charge(tmp_path, bad):
+    j = _journal(tmp_path.resolve(), npu=True, hours=2)
+    _green(j)
+    f = _plan(j)
+    jobs = j.reserve(f, JOBS)["trials"]
+    for job in jobs[:2]:
+        _settle(j, "C0", job, code="INFRA_ERROR", cost=0.01)
+    rows = j.snapshot()
+    latest = rows[-1]
+    if bad == "missing":
+        latest.pop("charges")
+    elif bad == "wrong_total":
+        latest["card_hours"] = 0
+    elif bad == "duplicate":
+        latest["charges"] = rows[-3]["charges"]
+        latest["run_id"] = rows[-3]["run_id"]
+    elif bad == "role":
+        latest["charges"][0]["stage"] = "synth/A01"
+    elif bad == "missing_prediction":
+        latest["charges"][0]["exit_code"] = 0
+        latest["code"] = "DONE"
+    else:
+        latest["charges"][0]["exit_code"] = False
+    latest["sha256"] = schema.digest({k: v for k, v in latest.items() if k != "sha256"})
+    with pytest.raises(schema.Blocked):
+        validate(rows)
+
+
+def test_must_reserve_declared_anchors(tmp_path):
+    j = _journal(tmp_path.resolve(), npu=True, hours=2)
+    _green(j)
+    original = _plan(j)
+    different = {k: deepcopy(original[k]) for k in (
+        "question", "control_sha256", "recipe_sha256", "parents", "train", "evaluation", "lineage_id",
+        "manifest", "card_sha256")}
+    different.update(card_id="changed", question_id="other", fingerprint=schema.digest("alternate"))
+    different["question"].update(question_id="other", judge_anchors=["synth/A01"])
+    different["question_sha256"] = schema.digest(different["question"])
+    different["plan_sha256"] = plan_hash(different)
+    frozen = j.freeze(different)
+    with pytest.raises(schema.Blocked, match="推理期"):
+        j.reserve(frozen, JOBS)

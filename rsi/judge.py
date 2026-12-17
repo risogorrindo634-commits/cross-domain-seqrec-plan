@@ -29,6 +29,13 @@ def inputs(runtime, policy, plan, view, settled) -> dict:
             audit.premise(digest(train) == stamp["access_sha256"] and train["run_id"] == stamp["run_id"]
                           and stamp["predictions"][anchor] == {"run_id": pred["run_id"], "record_sha256": digest(pred)}
                           and pred["task"] == task, "运行记录与计划不一致")
+            if "charges" in stamp:
+                charges = [v for v in stamp["charges"] if v["stage"] == view["panel"]]
+                audit.premise(stamp["charges"][0] == audit.charge(train, policy, "train")
+                              and charges == [audit.charge(pred, policy, view["panel"])],
+                              "03§4.2：训练或推理的实际计费与结算不一致")
+            else:
+                audit.premise(policy["backend"] == "cpu", "03§4.2：缺少逐期 NPU 计费记录")
             ids[arm].append(pred["run_id"])
         root = location(runtime, plan, arm, policy["seeds"][0], anchor).parent
         audit.premise({p.name for p in root.iterdir()} == {f"seed_{s}" for s in policy["seeds"]},

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import math
 from pathlib import Path
 import os
 import signal
@@ -12,7 +13,7 @@ import time
 from rsi import artifact_check as audit
 from rsi.guard import argv, plain
 from rsi.plan import verify
-from rsi.schema import Blocked, digest, file_hash, read, require
+from rsi.schema import Blocked, digest, file_hash, identifier, read, require
 
 
 def invoke(cmd, root, log_path, timeout):
@@ -79,6 +80,54 @@ def _check_repeat(runtime, policy, plan, seed, report, rows) -> None:
             return
 
 
+def _settle_usage(runtime, policy, plan, job, attempts, outcome):
+    """只凭启动器双份回执结算。已启动后断联时保留整笔预留并阻断后续任务。"""
+    if not attempts:
+        return
+    charges = []
+    try:
+        expected = ["train", *plan["question"]["judge_anchors"]]
+        audit.premise([name for name, _ in attempts] == expected[:len(attempts)], "计费任务次序不同")
+        for stage, folder in attempts:
+            path = plain(folder / "access_log.json")
+            if not path.exists():
+                # 启动后拿不到回执不能推断免费，更不能覆盖原始故障类别。
+                started = bool(charges) or folder.exists() or outcome["code"] == "TIMEOUT"
+                outcome.update(uncertain=True, launched=started, card_hours=job["max_hours"] if started else 0.0)
+                if outcome["code"] == "DONE":
+                    outcome["code"] = "PREMISE_FAILED"
+                return
+            log = read(path)
+            run = identifier(log["run_id"])
+            copy = read(plain(runtime.work / "inputs/registry/runs" / (run + ".json")))
+            audit.premise(digest(log) == digest(copy) and log["question_id"] == plan["question_id"]
+                          and log["integrity"] == runtime.integrity["status"]
+                          and all(run != c["run_id"] for c in charges), "计费回执与副本、问题或环境不符")
+            if stage == "train":
+                audit.premise(log["seed"] == job["seed"] and not log["parents"], "训练种子或继承链不符")
+                outcome.update(launched=True, run_id=run, exit_code=log["exit_code"], access_sha256=digest(log),
+                               wall_seconds=log["wall_seconds"])
+            else:
+                parents = log["parents"]
+                audit.premise(len(parents) == 1 and parents[0]["run_id"] == outcome["run_id"]
+                              and parents[0]["record_sha256"] == outcome["access_sha256"]
+                              and {r["panel"] for r in log["mounts"]} == {stage},
+                              "推理计费归属或模型父记录不符")
+            charges.append(audit.charge(log, policy, stage))
+        if outcome["code"] == "DONE":
+            audit.premise(len(charges) == len(expected) and all(c["exit_code"] == 0 for c in charges)
+                          and all(outcome["predictions"][c["stage"].split("/")[1]] ==
+                                  dict(run_id=c["run_id"], record_sha256=c["record_sha256"])
+                                  for c in charges[1:]), "成功回执与计费任务不一致")
+        total = round(math.fsum(c["card_hours"] for c in charges), 9)
+        outcome.update(charges=charges, card_hours=total)
+        if total > job["max_hours"] + len(charges) * 6.4e-7:
+            # 保留超支实数，拒绝下一次领取，不能截断到上限。
+            outcome["code"] = "PREMISE_FAILED"
+    except (ValueError, OSError, KeyError, TypeError, IndexError):
+        outcome.update(code="PREMISE_FAILED", uncertain=True, launched=True, card_hours=job["max_hours"])
+
+
 def _trial(runtime, journal, plan, job, slot):
     policy = journal.policy
     seed, arm = job["seed"], job["arm"]
@@ -88,7 +137,7 @@ def _trial(runtime, journal, plan, job, slot):
     recipe = plan["manifest"][arm]
     path = runtime.work / "recipes/auto" / f"{digest(recipe)}.json"
     views = runtime.work / "inputs/views"
-    attempted = False
+    attempts = []
     outcome = {"code": "INFRA_ERROR", "launched": False, "card_hours": 0.0, "uncertain": False}
     started = time.monotonic()
     try:
@@ -101,7 +150,7 @@ def _trial(runtime, journal, plan, job, slot):
         args = ["--seed", seed, "--devices", 1, "--recipe", path]
         for view in plan["train"]:
             args.extend(["--panel", views / view["panel"].split("/")[1]])
-        attempted = True
+        attempts.append(("train", folder))
         _launch(runtime, policy, plan, slot, "train", folder, args, logs / "train.log")
         record, report = audit.training(folder, policy, plan, recipe, seed)
         audit.premise(record["recipe_sha256"] == file_hash(path)
@@ -112,6 +161,10 @@ def _trial(runtime, journal, plan, job, slot):
         for view in plan["evaluation"]:
             anchor = view["panel"].split("/")[1]
             pred = location(runtime, plan, arm, seed, anchor)
+            journal.ready(journal.snapshot())
+            journal.check_expiry()
+            require(not pred.exists(), "03§5.1：预测目录已存在", "PREMISE_FAILED")
+            attempts.append((view["panel"], pred))
             _launch(runtime, policy, plan, slot, "predict", pred,
                     ["--model", folder, "--panel", views / anchor], logs / f"{anchor}.log")
             result = audit.prediction(pred, policy, plan, folder, record, view)
@@ -126,27 +179,36 @@ def _trial(runtime, journal, plan, job, slot):
     except (OSError, subprocess.SubprocessError):
         outcome["code"] = "INFRA_ERROR"
     finally:
-        # 训练失败也要回收启动器记录。启动器未能落盘时保留不确定状态，不把未知成本记成零。
-        try:
-            if attempted and (folder / "access_log.json").exists():
-                log = read(folder / "access_log.json")
-                copy = read(plain(runtime.work / "inputs/registry/runs" / (log["run_id"] + ".json")))
-                audit.premise(log == copy and log["role"] == "train" and log["question_id"] == plan["question_id"]
-                              and log["seed"] == seed, "启动器副本与本次训练不符")
-                outcome.update(launched=True, run_id=log["run_id"], exit_code=log["exit_code"],
-                               access_sha256=digest(log), wall_seconds=log["wall_seconds"],
-                               card_hours=log["card_hours"] if policy["backend"] == "npu" else 0.0)
-            elif attempted:
-                # 无回执就不能断言“根本没启动”。将疑似成本留作待核，阻止自动重试。
-                outcome.update(uncertain=True, launched=folder.exists() or outcome["code"] == "TIMEOUT",
-                               card_hours=job["max_hours"] if folder.exists() or outcome["code"] == "TIMEOUT" else 0)
-        except (ValueError, OSError, KeyError, TypeError):
-            outcome.update(code="PREMISE_FAILED", uncertain=True, launched=True, card_hours=job["max_hours"])
-        if outcome["code"] == "DONE" and (outcome["uncertain"] or not outcome["launched"]):
-            outcome["code"] = "PREMISE_FAILED"
+        _settle_usage(runtime, policy, plan, job, attempts, outcome)
         outcome["elapsed_seconds"] = round(time.monotonic() - started, 3)
         journal.log("settled", **identity, **outcome)
     return outcome["code"]
+
+
+def _parallel(jobs, slots, run):
+    """回执驱动补位。每个槽同时至多一个任务，返回顺序固定为预登记顺序。"""
+    require(slots and (all(s is None for s in slots) or
+            (all(type(s) is int and s >= 0 for s in slots) and len(set(slots)) == len(slots))),
+            "03§4.2：工作槽缺失、重复或混用", "POLICY_BLOCKED")
+    results = [None] * len(jobs)
+    waiting = iter(enumerate(jobs))
+    running = {}
+    with ThreadPoolExecutor(max_workers=len(slots)) as pool:
+        def fill(slot):
+            item = next(waiting, None)
+            if item is not None:
+                i, job = item
+                running[pool.submit(run, job, slot)] = (i, slot)
+
+        for slot in slots:
+            fill(slot)
+        while running:
+            finished, _ = wait(running, return_when=FIRST_COMPLETED)
+            for future in sorted(finished, key=lambda f: running[f][0]):
+                idx, slot = running.pop(future)
+                results[idx] = future.result()
+                fill(slot)
+    return results
 
 
 def execute(runtime, journal, plan, *, approval: str) -> list[str]:
@@ -157,10 +219,4 @@ def execute(runtime, journal, plan, *, approval: str) -> list[str]:
     limit = journal.policy["limits"]["max_parallel"]
     slots = journal.policy["slots"][:limit] or [None] * limit
 
-    def worker(index):
-        return [_trial(runtime, journal, plan, trial, slots[index])
-                for trial in reservation["trials"][index::len(slots)]]
-
-    # 每槽串行领取预先划分的工作，不按设备速度改变顺序、种子或训练参数。
-    with ThreadPoolExecutor(max_workers=len(slots)) as pool:
-        return [code for block in pool.map(worker, range(len(slots))) for code in block]
+    return _parallel(reservation["trials"], slots, lambda job, slot: _trial(runtime, journal, plan, job, slot))
