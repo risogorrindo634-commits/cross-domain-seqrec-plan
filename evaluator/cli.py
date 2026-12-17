@@ -5,6 +5,10 @@
 - `samples`：把 02 §8 的七个判定样例和三个前提样例跑一遍，打印结论对不对。这是评测器
   的自检，不需要任何数据，CI 和 `tools/selftest` 都从这里起。
 - `compare`：正式比较，产出 `comparison.json`。
+
+每次启动先按 00§5.1 核对两份哈希清单（`panel_io.integrity`）。清单存在但不一致就拒绝运行；
+清单缺失时照常运行，`comparison.json` 的 `integrity.status` 记为 `development`，只作开发用途。
+`compare --formal` 缺清单也拒绝。
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from evaluator.compare import compare
 from evaluator.premise import RunDir, parse_data_usage
 from evaluator.samples import load_judgement_samples, load_premise_samples
 from evaluator.verdict import DEFAULT_DELTA, Expect, direction, question_verdict
+from panel_io import integrity
 from panel_io.tables import open_panel
 
 
@@ -91,6 +96,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         diagnostic=args.diagnostic,
     )
     payload = comp.to_json()
+    payload["integrity"] = args.integrity.to_json()
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "comparison.json").write_text(
@@ -100,6 +106,7 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(f"{comp.panel} / {comp.task} / {comp.view}  mode = {comp.mode}")
+        print(f"  · 00§5.1 哈希核对：{args.integrity.status}")
         for note in comp.notes:
             print(f"  · {note}")
         for f in comp.premise_failures:
@@ -128,9 +135,13 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--diagnostic", action="store_true", help="02 §2.3 排障口径，不登记")
     p_cmp.add_argument("--out", type=Path, default=None)
     p_cmp.add_argument("--json", action="store_true")
+    p_cmp.add_argument(
+        "--formal", action="store_true", help="正式运行：缺少 00§5.1 的任一哈希清单即拒绝"
+    )
     p_cmp.set_defaults(fn=_cmd_compare)
 
     args = parser.parse_args(argv)
+    args.integrity = integrity.require("panel-eval", formal=getattr(args, "formal", False))
     return int(args.fn(args))
 
 

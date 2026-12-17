@@ -25,8 +25,8 @@
    重走导出审批，再逐字节复制过来。契约 1.0 取消了本仓原先「不做哈希核对」的例外：00§5.1 要求
    评测器、启动器和 RSI 驱动每次启动都核对 `contracts/SHA256SUMS` 和 `PROTECTED_SHA256SUMS`，
    任何一份不一致就拒绝运行。这两份清单和 `ENV_LOCK` 由发布方随发布包提供，本仓不自己生成。
-   它们到位、核对实现之前，本仓达不到 `contracts/README.md` 的启用条件，产出的数字只作开发用途；
-   这期间这一条靠你自觉，加 `doctor` 的只读检查兜一层。
+   核对由 `panel_io/integrity.py` 实现。清单到位之前，本仓达不到 `contracts/README.md` 的启用条件，
+   产出的数字只作开发用途；这期间这一条靠你自觉，加 `doctor` 的只读检查兜一层。
 2. **训练代码不读 `split == 'test'` 的标签**（01 §8 规则 2）。这是 `UsageLedger` 存在的理由。
    不要为了「看一眼效果」临时绕开它，哪怕只是本地跑一次——`train_report.json` 里那份
    `data_usage` 是之后所有判定的前提。
@@ -51,6 +51,7 @@
 | 三套哈希盐互不相同 | 审视（三） | `panel_io/hashing.py` |
 | 配方是 JSON，没有 yaml | 03 §2 白名单里没有 yaml | `model/config.py` 的 `load_recipe` 直接拒 |
 | 不做早停、不按测试集挑 epoch | 06§3#2，审视（二） | `use` 枚举里没有 `early_stop`，`recipe` 里没有 `patience`，两者都会报错 |
+| 两份哈希清单存在就必须一致，缺了只作开发用途 | 00§5.1 | `panel_io/integrity.py`，评测器和 RSI 驱动启动时调用，`doctor` 报告；`tests/test_integrity.py` 有反例 |
 
 ## 四、起环境
 
@@ -122,7 +123,8 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 
 - `ledger/` 仍兼有代码包和可写白名单项两种身份。两个执行器将运行账本写入显式输出目录的
   `trials.json`。白名单由 `tools/env_policy.py` 定义。
-- 00§5.1 的双清单哈希核对尚未实现，`SHA256SUMS`、`PROTECTED_SHA256SUMS`、`ENV_LOCK` 也未到位。
+- 00§5.1 的双清单核对已在 `panel_io/integrity.py` 实现，但 `SHA256SUMS`、`PROTECTED_SHA256SUMS`、`ENV_LOCK`
+  还未到位，所以每次运行都是 `development`。启动器还不存在，`ENV_LOCK` 与实际环境的逐项核对也还没做。
 - 03 §4.1 的上限仍待填。CPU 的 `memory.peak_bytes` 为 `null`，不能据此通过单卡验收。
 - `UsageLedger` 中的非常规读取需显式打开开关、写明理由并登记。训练禁止读取测试标签的红线不变。
 - 通用 `train.py` 拒绝预训练面板和非零预训练轮数。单独准备的物品特征也不能当成此入口已支持预训练。

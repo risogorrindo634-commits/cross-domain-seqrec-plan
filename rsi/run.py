@@ -15,6 +15,7 @@ import time
 
 from adapters.layout import LAYOUTS, VK, check_clusters
 from model.config import CONFIG_FILE, TRAIN_REPORT_FILE, WEIGHTS_FILE
+from panel_io import integrity
 
 TASK = "drop_50"
 TRAIN_FILES = ("recipe.json", TRAIN_REPORT_FILE, CONFIG_FILE, WEIGHTS_FILE)
@@ -266,6 +267,7 @@ def prepare_event(args, plan, arm, seed):
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.run")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     p = argparse.ArgumentParser()
     for key in ("train", "predict", "out"):
         p.add_argument("--" + key, type=Path, required=True)

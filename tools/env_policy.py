@@ -70,6 +70,11 @@ BUSINESS_PACKAGES: tuple[str, ...] = (
 #: 任何代码都不写这些目录（00§7：RSI 代理对 contracts/ 只读；本仓把它推到全仓）。
 READONLY_DIRS: tuple[str, ...] = ("contracts",)
 
+#: 允许在代码里写出只读目录名的业务文件（相对仓库根）。它们必须只读不写：
+#: `panel_io/integrity.py` 要按 00§5.1 读 `contracts/SHA256SUMS` 核对契约集。
+#: `tests/test_integrity.py` 静态检查这些文件里没有任何写文件的调用，豁免只针对「提到」不针对「写」。
+READONLY_READERS: tuple[str, ...] = ("panel_io/integrity.py",)
+
 #: 可写白名单。除了命令行 `--out` 指定的目录，运行期只写这几处（03 §1）。
 #: 其余路径一律只读。注意：这是"相对仓库根"的名字，部署时由挂载决定实际位置。
 WRITABLE_DIRS: tuple[str, ...] = ("out", "runs", "ledger", "tmp")

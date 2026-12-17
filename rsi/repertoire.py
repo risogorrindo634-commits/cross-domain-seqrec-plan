@@ -23,6 +23,7 @@ from panel_io.tables import canonical_user_digest
 from panel_io.views import verify_view
 from rsi.parallel import SOURCE_ROOT, pending_jobs, source_manifest
 from rsi.run import atomic, file_hash, read
+from panel_io import integrity
 
 
 def fit_tree(train, out, seed, augmented=False):
@@ -202,4 +203,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.repertoire")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     main()

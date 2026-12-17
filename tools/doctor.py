@@ -1,16 +1,17 @@
 """环境自检。M0 的验收就是这个文件。
 
-检查四类事：
+检查五类事：
 
 1. **只读挂载**：`contracts/` 在运行期不可写，而且没有任何代码写它。
-   契约 1.0 的 00§5.1 要求每次启动核对 `contracts/SHA256SUMS` 和 `PROTECTED_SHA256SUMS`，
-   本仓原先不做哈希核对的例外已取消。两份清单和 `ENV_LOCK` 还没随发布包到位，核对也尚未实现，
-   所以这里暂时只查只读；在此之前本仓只作开发用途（见 AGENTS.md 红线 1）。
 2. **可写白名单**：运行期只写 `--out` 和 `tools/env_policy.WRITABLE_DIRS`。
    顺带查两条 03 §1 的硬规定：不写死盘符或目录、不从环境变量读数据路径。
 3. **依赖白名单**：03 §2 那一行，一个不多。装了白名单外的第三方包不算错，
    但本仓的代码 import 了它就算错。
-4. **昇腾**：torch_npu、CANN、算子落回主机的逐项检查。没有 torch_npu 时整段跳过，
+4. **哈希清单**：契约 1.0 的 00§5.1 要求每次启动核对 `contracts/SHA256SUMS` 和
+   `PROTECTED_SHA256SUMS`，本仓原先不做哈希核对的例外已取消。按 `panel_io/integrity.py`
+   核对：清单在而不一致算失败；清单不在只算警告，本仓只作开发用途（见 AGENTS.md 红线 1），
+   `--strict` 下警告也算失败。
+5. **昇腾**：torch_npu、CANN、算子落回主机的逐项检查。没有 torch_npu 时整段跳过，
    这样 CPU 上也能跑 `doctor` 和全部测试。
 
 用法：
@@ -42,6 +43,7 @@ from tools.env_policy import (
     DEPENDENCIES,
     OWN_PACKAGES,
     READONLY_DIRS,
+    READONLY_READERS,
     WRITABLE_DIRS,
 )
 
@@ -189,9 +191,13 @@ def check_no_writes_to_readonly(root: Path) -> Check:
     由人看一眼是读还是写。写一个"真的在写吗"的判定器要跟踪变量，不如让它吵一点。
 
     `tools/` 不在扫描范围内：策略本身就要写出这些目录的名字，扫它只会得到假阳性。
+    `env_policy.READONLY_READERS` 里的文件也跳过：它们按 00§5.1 读 `contracts/`，
+    `tests/test_integrity.py` 另外静态检查它们不写任何文件。
     """
     hits: list[str] = []
     for path in _business_files(root):
+        if path.relative_to(root).as_posix() in READONLY_READERS:
+            continue
         src = path.read_text(encoding="utf-8")
         tree = ast.parse(src, filename=str(path))
         skip = _docstring_nodes(tree)
@@ -323,6 +329,42 @@ def check_npu() -> list[Check]:
     return checks
 
 
+def _load_integrity(root: Path):
+    """按文件路径加载 `panel_io/integrity.py`。
+
+    不走 `import panel_io`：包的 `__init__` 会带进 pandas，而 doctor 要在环境包装好之前也能跑
+    （07§1.9）。integrity 本身只用标准库。
+    """
+    path = root / "panel_io" / "integrity.py"
+    spec = importlib.util.spec_from_file_location("_doctor_integrity", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"找不到 {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # dataclass 需要能按名字找到模块
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_integrity(root: Path) -> Check:
+    """00§5.1 的双清单哈希核对。清单缺失只算警告（开发用途），--strict 下变成失败。"""
+    name = "哈希清单（00§5.1）"
+    try:
+        mod = _load_integrity(root)
+    except Exception as exc:  # noqa: BLE001 — 加载失败本身就是要报的问题
+        return Check(name, "fail", f"加载核对模块失败：{exc}")
+    try:
+        report = mod.check(root)
+    except mod.IntegrityError as exc:
+        return Check(name, "fail", str(exc))
+    items = [
+        f"{r.name}：版本 {r.version}，{r.n_files} 个文件" if r.present else f"{r.name}：缺失"
+        for r in (report.contract, report.protected)
+    ]
+    if report.status == "development":
+        return Check(name, "warn", "；".join(report.notes), items)
+    return Check(name, "pass", "两份清单与磁盘一致", items)
+
+
 def run_checks(root: Path | None = None, *, strict: bool = False) -> list[Check]:
     root = root or repo_root()
     checks = [
@@ -333,6 +375,7 @@ def run_checks(root: Path | None = None, *, strict: bool = False) -> list[Check]
         check_no_writes_to_readonly(root),
         check_writable_allowlist(root),
         check_no_hardcoded_paths(root),
+        check_integrity(root),
         *check_npu(),
     ]
     if strict:
