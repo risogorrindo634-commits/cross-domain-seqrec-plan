@@ -8,7 +8,7 @@ import argparse
 from pathlib import Path
 import sys
 
-from rsi import first_round, followup, followup_study, guard, notes, projections, space, windows
+from rsi import first_round, followup, followup_study, frozen_control, guard, notes, projections, space, windows
 from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, identifier, number, plain, require, save
 
@@ -124,7 +124,9 @@ def prepare(code, graph, packet, packet_sha256, ledger, *, evidence, catalog, ca
     if round_id is None:
         require(max_card_hours is reports is None, "03§4.2：缺后续轮次标识")
         return bound
-    return followup_study.build(plain(code), round_id, max_card_hours, matrix, bound, reports)
+    study = followup_study.build(plain(code), round_id, max_card_hours, matrix, bound, reports)
+    frozen_control.same_reference(original, study)
+    return study
 
 
 def main(argv=None):

@@ -387,6 +387,22 @@ python3 -m rsi.handoff --code-root "$CODE" --trust-root "$TRUST" \
 
 新投递使用 `m9-followup-allocation-v1`，保留首轮额度快照的全部字段，要求 `include_vq=true`，增加 `parent_packet_sha256` 和 `catalog_sha256`。轮次必须不同，原授权不能自行续用。常设预算仍由服务跨轮扣减。每阶段等待只读投递，成功后保留六节草稿，不自动用该草稿再提第三轮。合成流程与开发流程禁止互换。
 
+### 核对跨轮冻结树
+
+后续九组单网的原基准是父轮已冻结的 346 列强树。发出训练侧请求前，编排器比对原网格、主任务视图和种子。收到选参回传时还会比对入选配置、两期推理视图和名单。同输入树可以因 311 列投影单独选参。若完整输入重训的入选配置变了，现有两角色共用原树的方案不再适用，必须停止自动接续。服务应保留原基准，对变化的比较另立问题。
+
+独立服务必须核对实际产物。若按当前重训计划执行，可另外用以下命令比对受保护端在两轮分别提供的摘要。每个输入的摘要均从独立渠道取得。工具没有访问模型、预测文件或标签的入口。
+
+```bash
+python3 -m rsi.frozen_control \
+  --parent-graph "$STUDY" --parent-packet "$FEEDBACK" --parent-packet-sha256 "$APPROVED_DIGEST" \
+  --parent-proof "$OLD_TREE" --parent-proof-sha256 "$OLD_TREE_SHA" \
+  --graph "$NEXT_WORK/graph.json" --packet "$NEXT_WORK/packet.json" --packet-sha256 "$NEXT_DIGEST" \
+  --proof "$REBUILT_TREE" --proof-sha256 "$REBUILT_TREE_SHA" --out "$CONTROL_CHECK"
+```
+
+改用 `--verify "$CONTROL_CHECK"` 可逐字节复验。回执采用 `m9-frozen-replay-v1`，含 `schema_version`、`synthetic`、`registrable=false`、`env_id`、`registration_sha256`、`arm`、`rows`。每个训练或推理任务提供 `job_id`、`record_sha256` 和 `artifact_sha256`，分别绑定原签名启动记录和权重或预测文件。训练另提供 `config_sha256`、`recipe_sha256`、`population_sha256`、`validation_sha256`。两次重训的启动记录不能相同，三个种子的实际权重、配置和两期预测必须分别一致。按 04 §3 直接复用签名结果时，须在独立服务登记复用，不能再次计为重训。摘要一致性复核不签发资格。
+
 ## 训练侧的独立树对照
 
 按 02 §7 和 04 §2–3，树和单网各自经启动器运行。树配方仍然走原有的训练和推理入口，单次只拟合一组超参数。示例 [逐期历史](recipes/tree_history.json) 和 [历史加统计量](recipes/tree_statistics.json) 都接受按时间递增的多个训练窗。单窗须显式设 `joint=false`。示例参数只用于说明配置格式，选定强树需要训练侧的调参记录。
