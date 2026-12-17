@@ -108,7 +108,7 @@ def test_dispatch_and_reentry(args, monkeypatch):
     assert rows[0]["slot"] != rows[2]["slot"]
     assert all(r["state"] == "done" and r["card_hours"] > 0 for r in rows)
     args.slots = [2]
-    monkeypatch.setattr(parallel, "launch", lambda *a: pytest.fail("06 §3：已完成的任务不应重发"))
+    monkeypatch.setattr(parallel, "launch", lambda *a: pytest.fail("07§3：已完成的任务不应重发"))
     assert parallel.run(args) == rows
     (args.out / "A/seed_17/model.safetensors").write_bytes(b"changed")
     with pytest.raises(RuntimeError, match="产物变化"):
@@ -335,7 +335,7 @@ def test_claim_failure_aborts_queue(args, monkeypatch):
         atomic(path, data)
 
     monkeypatch.setattr(parallel, "atomic", fail_on_recipe)
-    monkeypatch.setattr(parallel, "launch", lambda *a: pytest.fail("06 §3：计划写入失败不能再启动"))
+    monkeypatch.setattr(parallel, "launch", lambda *a: pytest.fail("07§3：计划写入失败不能再启动"))
     with pytest.raises(OSError, match="模拟"):
         parallel.run(args)
     assert list(args.out.glob("*/seed_*")) == [args.out / "A/seed_17"]

@@ -111,7 +111,7 @@ def training_parts(path, clusters, extra):
     from adapters.vk import cohort
 
     if len(extra) != 2:
-        raise ValueError("06 §3.2：扩样需要两个额外用户桶")
+        raise ValueError("07§3.2：扩样需要两个额外用户桶")
     blocks = []
     for bucket, (source, frozen) in enumerate([(path, clusters), *extra]):
         if frozen.read_bytes() != clusters.read_bytes():
@@ -119,7 +119,7 @@ def training_parts(path, clusters, extra):
         for frame in users_per_part(source):
             ids = frame.uid.unique()
             if not cohort(ids, bucket).all():
-                raise ValueError("06 §3.2：扩样周表混桶或顺序错误")
+                raise ValueError("07§3.2：扩样周表混桶或顺序错误")
             kept = frame.loc[frame.week <= 15]
             if bucket:
                 train = [i for i in ids if split_of(f"u{int(i):010}", "vk") == "train"]
@@ -176,10 +176,10 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
     if extra is not None and (scale != "vk" or holdout or neural):
         raise ValueError("01 §8：扩样只用于 VK 训练开发")
     if neural and not holdout:
-        raise ValueError("06 §3.2：纯网络独立用户只能生成复核视图")
+        raise ValueError("07§3.2：纯网络独立用户只能生成复核视图")
     layout = LAYOUTS[scale]
     if holdout and layout != VK:
-        raise ValueError("06 §3.2：当前独立用户复核仅登记 VK")
+        raise ValueError("07§3.2：当前独立用户复核仅登记 VK")
     anchors = {"B03": 21} if holdout else layout.anchors
     if joint:
         anchors = repertoire.WINDOWS if profile else JOINT_ANCHORS
@@ -228,7 +228,7 @@ def build(path, root, scale, clusters=None, *, holdout=False, neural=False, extr
         idx, ids = pd.factorize(frame.uid, sort=True)
         bucket = 3 if confirm else (2 if neural else int(holdout))
         if layout == VK and extra is None and not cohort(np.asarray(ids), bucket).all():
-            raise ValueError("06 §3.2：周表混入未登记的用户桶")
+            raise ValueError("07§3.2：周表混入未登记的用户桶")
         users = [f"u{int(i):010}" for i in ids]
         raw = np.zeros((len(ids), weeks, width), dtype=np.float32)
         raw[idx, frame.week.to_numpy()] = frame[list(fields)].to_numpy()

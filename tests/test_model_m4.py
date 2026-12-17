@@ -8,9 +8,9 @@
 - 列轴切法全仓只有一份（`panel_io.reader.chunk_slices`）；
 - 分段点单调、隔得开，常数列上不除以 0；
 - 缺席期（`present = 0`）不走嵌入，走一个学出来的缺席向量（审视（三））；
-- 历史标签「未知」和「0」不是同一个输入（01 §6、04 §5.3）；
+- 历史标签「未知」和「0」不是同一个输入（01 §6、06§5#3）；
 - 三类周期列、静态列、`present` 都真的连到了 logit 上；
-- 捷径是一条不经过混合的通路（04 §2.3），而且能单独消融；
+- 捷径是一条不经过混合的通路（06§2#3），而且能单独消融；
 - 每一个参数都落在某一个 `PARAM_GROUPS` 组里，否则 `--init` 会悄悄不继承它；
 - `model/` 里没有那几个会在昇腾上静默落回主机的算子（方案 昇腾四件实事（二））。
 
@@ -358,7 +358,7 @@ def test_present_itself_reaches_the_logit():
 
 
 def test_unknown_history_is_not_the_same_input_as_zero():
-    """01 §6 要求未知与负例分开表示；04 §5.3 说把未知当负例是一类真实错误。"""
+    """01 §6 要求未知与负例分开表示；06§5#3 说把未知当负例是一类真实错误。"""
     plan = make_plan(n_numeric=2, n_enum=0, n_hist=2)
     data = [make_batch(plan, seed=5)]
     net = build(plan, batches=data)
@@ -399,7 +399,7 @@ def test_every_kind_of_column_reaches_the_logit(field):
 
 
 def test_the_shortcut_is_a_path_that_skips_all_mixing():
-    """04 §2.3：单周单列靠近阈值的信息要有一条不经过任何混合的通路。
+    """06§2#3：单周单列靠近阈值的信息要有一条不经过任何混合的通路。
 
     把捷径的权重清零，logit 的变化量应当正好等于捷径原来那一份。
     """

@@ -17,7 +17,7 @@ from panel_io.views import verify_view
 TASK = "drop_50"
 # 固定单次拟合的线程资源，复现时与联合基线的普通规模一致。
 DEFAULT_THREADS = 8
-# 04 §1.3 提醒检查饱和度。0.92 沿用桥数据实验的暂停线，契约没有指定这个数值。
+# 06§1#3 提醒检查饱和度。0.92 沿用桥数据实验的暂停线，契约没有指定这个数值。
 SATURATION_AUC = 0.92
 
 
@@ -164,7 +164,7 @@ def run(train, inference, out, scale="500m"):
     best = max(trials, key=lambda t: t["auc"])
     (out / "tuning.json").write_text(json.dumps(trials, indent=2))
     if best["auc"] >= SATURATION_AUC:
-        raise RuntimeError("04 §1.3：任务可能饱和，暂停比较")
+        raise RuntimeError("06§1#3：任务可能饱和，暂停比较")
     u, simple, x, y = read_matrix(train / second, second)
     fit_mask = ~val_mask(u)
     ids, zsimple, z, _ = read_matrix(inference, third)

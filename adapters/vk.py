@@ -36,7 +36,7 @@ FIELDS = (
 def cohort(ids, bucket=0):
     """整数混合后固定取八分之一，与训练、验证切分无关。"""
     if bucket not in (0, 1, 2, 3):
-        raise ValueError("06 §3.2：仅登记用户桶 0 至 3")
+        raise ValueError("07§3.2：仅登记用户桶 0 至 3")
     x = ids.astype(np.uint64) + np.uint64(0x9E3779B97F4A7C15)
     x = (x ^ (x >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
     x = (x ^ (x >> 27)) * np.uint64(0x94D049BB133111EB)

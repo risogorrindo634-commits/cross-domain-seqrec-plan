@@ -127,7 +127,7 @@ def _fit(out, x, y, valid, truth, ids, z, panels, unique, *, threads, categories
     best = max(trials, key=lambda t: t["auc"])
     (out / "tuning.json").write_text(json.dumps(trials, indent=2))
     if best["auc"] >= SATURATION_AUC:
-        raise RuntimeError("04 §1.3：任务可能饱和，暂停比较")
+        raise RuntimeError("06§1#3：任务可能饱和，暂停比较")
     for seed in (17, 29, 43):
         dest = out / "gbdt" / f"seed_{seed}"
         dest.mkdir(parents=True)

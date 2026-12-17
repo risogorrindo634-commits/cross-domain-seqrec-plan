@@ -29,7 +29,7 @@ def fit_tree(train, out, seed, augmented=False):
     source = source_manifest()
     report = repertoire.run(train, out, seed, augmented=augmented)
     if source != source_manifest():
-        raise ValueError("06 §3：拟合期间业务源码已变化")
+        raise ValueError("07§3：拟合期间业务源码已变化")
     report.update(source=source, tree_sha256=file_hash(out / TREE_FILE))
     atomic(out / TRAIN_REPORT_FILE, report)
     print(f"种子 {seed} 完成，共 {report['train_rows']} 行，{report['train_users']} 名训练用户")
@@ -81,10 +81,10 @@ def frozen(batch, arm, tree, meta):
         or seed not in SEEDS or [arm, seed] not in plan["jobs"]
         or file_hash(tree / TREE_FILE) != record["tree_sha256"]
     ):
-        raise ValueError("03 §3、06 §3：对照臂、种子或树文件摘要不符")
+        raise ValueError("03 §3、07§3：对照臂、种子或树文件摘要不符")
     # 与重入共用源码、计划、设备、逐文件摘要和实际读取的复核。只评估完整批次。
     if pending_jobs(batch, plan, read(batch / "trials.json")):
-        raise ValueError("06 §3：冻结批次尚未全部完成")
+        raise ValueError("07§3：冻结批次尚未全部完成")
     folder = batch / arm / f"seed_{seed}"
     report = read(folder / TRAIN_REPORT_FILE)
     validate_pair(report, record, meta, plan)
@@ -175,7 +175,7 @@ def compare(panel, tree, batch, arm, out, n_boot=1000):
         result.update(tree_features=record["features"], augmented=record["augmented"],
                       direct=net.cfg.direct, taste=net.cfg.taste)
     if [file_hash(p) for p in inputs] != snapshot or source_manifest() != read(batch / "plan.json")["source"]:
-        raise ValueError("06 §3：评估期间输入摘要或源码发生变化")
+        raise ValueError("07§3：评估期间输入摘要或源码发生变化")
     result.update(arm=arm, panel=meta.panel_id, task=TASK, evaluation_usage=ledger.to_json(),
                   network_usage=supervision, panel_sha256=snapshot[0],
                   plan_sha256=snapshot[1], trials_sha256=snapshot[2],

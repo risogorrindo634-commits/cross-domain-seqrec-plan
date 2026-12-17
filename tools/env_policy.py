@@ -67,14 +67,14 @@ BUSINESS_PACKAGES: tuple[str, ...] = (
 
 # ---------------------------------------------------------------- 路径策略
 
-#: 任何代码都不写这些目录（05 §3：RSI 代理对 contracts/ 只读；本仓把它推到全仓）。
+#: 任何代码都不写这些目录（00§7：RSI 代理对 contracts/ 只读；本仓把它推到全仓）。
 READONLY_DIRS: tuple[str, ...] = ("contracts",)
 
 #: 可写白名单。除了命令行 `--out` 指定的目录，运行期只写这几处（03 §1）。
 #: 其余路径一律只读。注意：这是"相对仓库根"的名字，部署时由挂载决定实际位置。
 WRITABLE_DIRS: tuple[str, ...] = ("out", "runs", "ledger", "tmp")
 
-#: 交付进内网的目录（05 §2）。rsi/ 不随包走。两个入口是顶层文件，见 ENTRY_MODULES。
+#: 交付进内网的目录（00§6）。rsi/ 不随包走。两个入口是顶层文件，见 ENTRY_MODULES。
 DELIVERED_DIRS: tuple[str, ...] = (
     "contracts",
     "panel_io",

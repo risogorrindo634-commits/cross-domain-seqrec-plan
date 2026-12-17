@@ -141,7 +141,7 @@ def test_reader_on_disk_matches_reader_in_memory(written) -> None:
 
 
 def test_reader_from_disk_sees_present_and_unknown_history(written) -> None:
-    """落盘一圈不该把 present 和"未知历史标签"弄丢——两者都是 04 §2.3 的那点残余信息。"""
+    """落盘一圈不该把 present 和"未知历史标签"弄丢——两者都是 06§2#3 的那点残余信息。"""
     panel, anchor = written
     meta = PanelMeta.load(anchor)
     reader = PanelReader(anchor, meta, task=TASK, batch_size=64, pad_last=False)
