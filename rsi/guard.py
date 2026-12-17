@@ -197,13 +197,19 @@ def development(runtime: Runtime, policy: dict) -> None:
             "00§4–5：开发入口只允许受监督的 CPU 合成演练", "POLICY_BLOCKED")
 
 
-def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=None) -> dict:
+def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=None, projected_tasks=None) -> dict:
     """只核对视图与回执，不打开标签表、完整面板或原始未来区间。"""
     parts = name.split("/")
     require(role in ("train", "inference") and len(parts) == 2, "01§5：非法视图角色或标识", "POLICY_BLOCKED")
     identifier(parts[0])
     identifier(task)
-    view = plain(root / identifier(parts[1]))
+    anchor = identifier(parts[1])
+    tasks = [task] if projected_tasks is None else projected_tasks
+    require(isinstance(tasks, list) and tasks and tasks[0] == task and all(identifier(k) for k in tasks)
+            and len(set(tasks)) == len(tasks) and (role == "train" or len(tasks) == 1),
+            "01§5、§8：投影的主辅任务、顺序或角色错误", "POLICY_BLOCKED")
+    # 同一锚点的主任务视图沿用原目录。多任务目录只能由登记的监督数量和锚点推导。
+    view = plain(root / (anchor if len(tasks) == 1 else f"tasks{len(tasks)}-{anchor}"))
     for item in (view / "receipt.json", view / "meta.json"):
         require(not item.is_symlink() and item.is_file() and item.stat().st_nlink == 1,
                 "01§4：视图回执与元数据须独立，禁止链接", "PREMISE_FAILED")
@@ -227,7 +233,8 @@ def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=Non
             require(rel == "features" or (role == "inference" and rel == "eval_users"),
                     "01§4：视图包含额外目录", "PREMISE_FAILED")
             continue
-        require(p.is_file(), "01§4：视图有特殊文件", "PREMISE_FAILED")
+        require(p.is_file() and (projected_tasks is None or p.stat().st_nlink == 1),
+                "01§4：视图有特殊文件或监督投影含硬链接", "PREMISE_FAILED")
         if rel == "receipt.json":
             continue
         require(rel in names or (p.parent == view / "features" and p.suffix == ".parquet"),
@@ -237,7 +244,8 @@ def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=Non
             "01§10：视图文件集已改变", "PREMISE_FAILED")
     for rel in actual - {"labels.parquet"}:
         require(file_hash(view / rel) == receipt["files"][rel], "01§10：视图内容已改变", "PREMISE_FAILED")
-    require(isinstance(meta["tasks"], list) and len(meta["tasks"]) == 1 and meta["tasks"][0]["name"] == task
+    require(isinstance(meta["tasks"], list) and all(isinstance(t, dict) for t in meta["tasks"])
+            and [t.get("name") for t in meta["tasks"]] == tasks
             and not {"n_population", "positive_rate", "test_labels"} & meta["tasks"][0].keys(),
             "01§5：任务或元数据投影越界", "PREMISE_FAILED")
     t = meta["tasks"][0]
@@ -247,7 +255,7 @@ def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=Non
         required = {"contract_version", "schema_version", "dataset", "anchor", "period_unit", "n_periods",
                     "feature_start", "feature_end", "columns", "static", "tasks"}
         require(required <= set(meta) <= required | {"fitted"} and meta["schema_version"] == "panel-2"
-                and set(t) == {"name", "label_start", "label_end", "available_at"},
+                and all(set(spec) == {"name", "label_start", "label_end", "available_at"} for spec in meta["tasks"]),
                 "01§5：1.1 视图仅可见白名单元数据与任务时间边界", "PREMISE_FAILED")
         require(isinstance(meta["columns"], list) and meta["columns"]
                 and all(isinstance(col, dict) and set(col) <= {"name", "kind", "transform", "n_values", "group",
@@ -262,14 +270,17 @@ def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=Non
                 (role == "inference" and isinstance(roster_sha256, str)
                  and re.fullmatch("[0-9a-f]{64}", roster_sha256)), "01§8：应评清单摘要缺失或角色不符",
                 "PREMISE_FAILED")
-        require(all(type(value) is int for value in (meta["n_periods"], meta["feature_start"], meta["feature_end"],
-                                                     t["label_start"], t["label_end"], t["available_at"]))
+        require(all(type(value) is int for value in (meta["n_periods"], meta["feature_start"], meta["feature_end"]))
+                and all(type(spec[k]) is int for spec in meta["tasks"]
+                        for k in ("label_start", "label_end", "available_at"))
                 and 0 < meta["n_periods"] == meta["feature_end"] - meta["feature_start"] + 1,
                 "01§5：周期范围或可用期类型不符", "PREMISE_FAILED")
     else:
-        require(roster_sha256 is None, "01§5：旧版投影不接受外部清单覆盖", "PREMISE_FAILED")
+        require(roster_sha256 is None and projected_tasks is None,
+                "01§5：旧版投影不接受外部清单或新的多任务排布", "PREMISE_FAILED")
         roster_sha256 = t["eval_users"]["sha256"] if role == "inference" else None
-    require(meta["feature_end"] < t["label_start"] <= t["label_end"] <= t["available_at"],
+    require(all(meta["feature_end"] < spec["label_start"] <= spec["label_end"] <= spec["available_at"]
+                <= t["available_at"] for spec in meta["tasks"]),
             "01§9：标签可用期错误", "PREMISE_FAILED")
     # 不同锚点的静态列可用期会沿时间轴移动。逐期核对截止期，结构摘要只比较定义。
     require(all(col["available_at"] <= meta["feature_end"] for col in meta["static"]),
@@ -277,7 +288,14 @@ def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=Non
     require(all(record["max_period"] <= meta["feature_end"] for record in meta.get("fitted", [])),
             "01§9：面板拟合使用了未来区间", "PREMISE_FAILED")
     columns = [meta["columns"], [{k: v for k, v in c.items() if k != "available_at"} for c in meta["static"]]]
-    return {"panel": name, "view_sha256": digest(receipt), "feature_end": meta["feature_end"],
+    info = {"panel": name, "view_sha256": digest(receipt), "feature_end": meta["feature_end"],
             "available_at": t["available_at"], "columns_sha256": digest(columns),
-            "contract_version": meta["contract_version"],
-            "eval_users": roster_sha256}
+            "contract_version": meta["contract_version"], "eval_users": roster_sha256}
+    if projected_tasks is not None:
+        # 01§5：监督投影不同，整份回执摘要必然不同。保留主任务和已核验的实际特征摘要，
+        # 另核对准备端提供的同源声明。编排器永远不从监督文件推导人群或标签。
+        files = {k: v for k, v in receipt["files"].items() if k not in ("meta.json", "labels.parquet")}
+        info.update(input_sha256=digest([dict(meta, tasks=[t]), files]), meta_sha256=digest(meta),
+                    task_order=tasks.copy(),
+                    auxiliary={s["name"]: s["available_at"] for s in meta["tasks"][1:]})
+    return info
