@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from panel_io import integrity
-from tools import offline, publish
+from tools import doctor, offline, publish
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = {**{d: "1.0" for d in integrity.WHITELIST_DISTS if d != "torch-npu"}, "typing-extensions": "4.12.2"}
@@ -56,6 +56,56 @@ def test_external_release_verifies_formally_and_leaves_repo_alone(repo: Path, tm
     # 仓库里不出现任何附件：契约目录仍由人管（00§7），工具只写 --out。
     assert not (repo / "contracts" / "SHA256SUMS").exists() and not (repo / "PROTECTED_SHA256SUMS").exists()
     assert not any(_writable(p) for p in [out, *out.rglob("*")])
+
+
+def test_only_a_verified_external_cpu_release_skips_the_npu_dependency(repo, tmp_path, monkeypatch):
+    out = tmp_path / "trusted"
+    publish.external(repo, "HEAD", "qa", out)
+    monkeypatch.setattr(doctor, "_load_integrity", lambda root: integrity)
+    assert doctor._inspect_integrity(out)[1]
+    assert not doctor._inspect_integrity(repo)[1]
+    monkeypatch.setattr(integrity, "actual_environment", lambda: _env(npu="Ascend", cann="8.0"))
+    check, cpu = doctor._inspect_integrity(out)
+    assert check.status == "fail" and not cpu
+
+
+@pytest.mark.parametrize("profile", ["external", "intranet"])
+def test_npu_release_cannot_skip_the_extension(repo, tmp_path, monkeypatch, profile):
+    env = _env(npu="Ascend", cann="8.0")
+    env.packages["torch-npu"] = "2.0"
+    monkeypatch.setattr(integrity, "actual_environment", lambda: env)
+    monkeypatch.setattr(publish, "closure", lambda roots: {n: env.packages[n] for n in roots})
+    out = tmp_path / "trusted"
+    publish.external(repo, "HEAD", "qa", out)
+    monkeypatch.setattr(doctor, "_load_integrity", lambda root: integrity)
+    if profile == "intranet":
+        # 用相同环境模拟独立输入的回网档，外网工具不会签发它。
+        c = out / "contracts"
+        lock, sums = c / "ENV_LOCK", c / "SHA256SUMS"
+        for p in (lock, sums):
+            p.chmod(0o600)
+        old = integrity.sha256_file(lock)
+        lock.write_bytes(lock.read_bytes().replace(b"external", b"intranet"))
+        sums.write_text(sums.read_text().replace(old, integrity.sha256_file(lock)))
+    check, cpu = doctor._inspect_integrity(out)
+    assert check.status == "pass" and not cpu
+    del env.packages["torch-npu"]
+    check, cpu = doctor._inspect_integrity(out)
+    assert check.status == "fail" and not cpu
+
+
+def test_broken_npu_installation_remains_a_warning_even_in_cpu_mode(monkeypatch):
+    from types import SimpleNamespace
+    def pretend(name):
+        if name == "torch_npu":
+            raise ImportError("扩展不可用")
+        return SimpleNamespace()
+    monkeypatch.setattr(doctor.importlib, "import_module", pretend)
+    monkeypatch.setattr(doctor.importlib.util, "find_spec", lambda name: None)
+    assert doctor.check_dependencies(cpu_release=True).status == "pass"
+    assert doctor.check_dependencies().status == "warn"
+    monkeypatch.setattr(doctor.importlib.util, "find_spec", lambda name: object())
+    assert doctor.check_dependencies(cpu_release=True).status == "warn"
 
 
 def test_release_comes_from_the_commit_not_the_worktree(repo: Path, tmp_path: Path) -> None:

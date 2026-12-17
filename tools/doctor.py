@@ -7,7 +7,7 @@
    顺带查两条 03 §1 的硬规定：不写死盘符或目录、不从环境变量读数据路径。
 3. **依赖白名单**：03 §2 那一行，一个不多。装了白名单外的第三方包不算错，
    但本仓的代码 import 了它就算错。
-4. **哈希清单与环境锁**：契约 1.0 的 00§5.1 要求每次启动核对 `contracts/SHA256SUMS` 和
+4. **哈希清单与环境锁**：契约 1.1 的 00§5.1 要求每次启动核对 `contracts/SHA256SUMS` 和
    `PROTECTED_SHA256SUMS`，本仓原先不做哈希核对的例外已取消。按 `panel_io/integrity.py`
    核对：清单在而不一致算失败；清单不在只算警告，本仓只作开发用途（见 AGENTS.md 红线 1），
    `--strict` 下警告也算失败。`ENV_LOCK` 在时还逐项核对实际环境（03§2），不一致算失败。
@@ -139,11 +139,16 @@ def check_python() -> Check:
     )
 
 
-def check_dependencies() -> Check:
+def check_dependencies(*, cpu_release: bool = False) -> Check:
     missing_required: list[str] = []
     missing_optional: list[str] = []
     items: list[str] = []
     for dep in DEPENDENCIES:
+        # 03§2：仅当已核验的外网档确为无卡、未锁该扩展且本机未安装时才略过。
+        # 扩展存在但导入异常仍应报错；不能用无卡档掩盖损坏的安装。
+        if cpu_release and dep.import_name == "torch_npu" and importlib.util.find_spec("torch_npu") is None:
+            items.append("- torch_npu：无卡外网档不要求安装（03§2）")
+            continue
         try:
             mod = importlib.import_module(dep.import_name)
         except Exception:
@@ -168,7 +173,7 @@ def check_dependencies() -> Check:
             + "），只影响对应里程碑",
             items,
         )
-    return Check("依赖白名单（03 §2）", "pass", "白名单内全部可 import", items)
+    return Check("依赖白名单（03 §2）", "pass", "当前档位所需依赖均可 import", items)
 
 
 def check_imports(root: Path) -> Check:
@@ -347,15 +352,27 @@ def _load_integrity(root: Path):
 
 def check_integrity(root: Path) -> Check:
     """00§5.1 的双清单哈希核对。清单缺失只算警告（开发用途），--strict 下变成失败。"""
+    return _inspect_integrity(root)[0]
+
+
+def _inspect_integrity(root: Path) -> tuple[Check, bool]:
+    """仅核对成功后读取档位。开发目录中的未核验锁不能改变依赖要求。"""
     name = "哈希清单与环境锁（00§5.1、03§2）"
     try:
         mod = _load_integrity(root)
     except Exception as exc:  # noqa: BLE001 — 加载失败本身就是要报的问题
-        return Check(name, "fail", f"加载核对模块失败：{exc}")
+        return Check(name, "fail", f"加载核对模块失败：{exc}"), False
     try:
         report = mod.check(root)
-    except mod.IntegrityError as exc:
-        return Check(name, "fail", str(exc))
+        cpu = False
+        if report.status == "verified" and report.env.profile == "external":
+            path = root / mod.CONTRACTS_DIR / mod.ENV_LOCK
+            fields, pins = mod.parse_env_lock(path)
+            if mod.sha256_file(path) != report.env.env_id:
+                return Check(name, "fail", "核验期间环境锁发生变化（03§2）"), False
+            cpu = fields["npu"] == fields["cann"] == mod.NONE and "torch-npu" not in pins
+    except (OSError, mod.IntegrityError) as exc:
+        return Check(name, "fail", str(exc)), False
     items = [
         f"{r.name}：版本 {r.version}，{r.n_files} 个文件" if r.present else f"{r.name}：缺失"
         for r in (report.contract, report.protected)
@@ -367,21 +384,22 @@ def check_integrity(root: Path) -> Check:
         else "ENV_LOCK：缺失，未核对实际环境（03§2）"
     )
     if report.status == "development":
-        return Check(name, "warn", "；".join(report.notes), items)
-    return Check(name, "pass", "两份清单与磁盘一致，实际环境与 ENV_LOCK 一致", items)
+        return Check(name, "warn", "；".join(report.notes), items), False
+    return Check(name, "pass", "两份清单与磁盘一致，实际环境与 ENV_LOCK 一致", items), cpu
 
 
 def run_checks(root: Path | None = None, *, strict: bool = False, work_root: Path | None = None) -> list[Check]:
     root = root or repo_root()
+    integrity, cpu = _inspect_integrity(root)
     checks = [
         check_python(),
-        check_dependencies(),
+        check_dependencies(cpu_release=cpu),
         check_imports(root),
         check_readonly_mount(root),
         check_no_writes_to_readonly(root),
         check_writable_allowlist(work_root or root),
         check_no_hardcoded_paths(root),
-        check_integrity(root),
+        integrity,
         *check_npu(),
     ]
     if strict:
