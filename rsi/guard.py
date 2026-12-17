@@ -201,7 +201,17 @@ def development(runtime: Runtime, policy: dict) -> None:
             "00§4–5：开发入口只允许受监督的 CPU 合成演练", "POLICY_BLOCKED")
 
 
-def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=None, projected_tasks=None) -> dict:
+def view_folder(anchor: str, count: int, *, stripped=False) -> str:
+    """01§5：路径只从登记标识、任务数量和两种已知输入形态推导。"""
+    identifier(anchor)
+    require(type(count) is int and count > 0 and type(stripped) is bool,
+            "01§5：视图投影数量或输入形态不符", "POLICY_BLOCKED")
+    prefix = "slim-" if stripped else ""
+    return prefix + (anchor if count == 1 else f"tasks{count}-{anchor}")
+
+
+def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=None, projected_tasks=None,
+               stripped=False) -> dict:
     """只核对视图与回执，不打开标签表、完整面板或原始未来区间。"""
     parts = name.split("/")
     require(role in ("train", "inference") and len(parts) == 2, "01§5：非法视图角色或标识", "POLICY_BLOCKED")
@@ -213,7 +223,9 @@ def panel_spec(root: Path, name: str, role: str, task: str, *, roster_sha256=Non
             and len(set(tasks)) == len(tasks) and (role == "train" or len(tasks) == 1),
             "01§5、§8：投影的主辅任务、顺序或角色错误", "POLICY_BLOCKED")
     # 同一锚点的主任务视图沿用原目录。多任务目录只能由登记的监督数量和锚点推导。
-    view = plain(root / (anchor if len(tasks) == 1 else f"tasks{len(tasks)}-{anchor}"))
+    require(not stripped or projected_tasks is not None,
+            "01§5：剥离曲目只允许已核准的显式任务投影", "POLICY_BLOCKED")
+    view = plain(root / view_folder(anchor, len(tasks), stripped=stripped))
     for item in (view / "receipt.json", view / "meta.json"):
         require(not item.is_symlink() and item.is_file() and item.stat().st_nlink == 1,
                 "01§4：视图回执与元数据须独立，禁止链接", "PREMISE_FAILED")

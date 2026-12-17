@@ -335,6 +335,30 @@ python3 -m rsi.followup --graph "$STUDY" --packet "$FEEDBACK" \
 
 代码改变时要匹配重训。311 列视图须实际移除曲目方向、覆盖率和对应的拟合记录，独立核对相同可见列、主任务训练行和应评人群。复听信息仍在，不能宣称通用迁移。对 346 和 311 列分别核对同输入强树。矩阵的训练与推理次数只估计单网全量重训，不含独立树搜索、复现和失败重试。服务核查已有额度与累计账本、明确覆盖范围并登记后才能真正发令。
 
+### 核对后续九个单网的可见输入
+
+```bash
+python3 -m rsi.followup_inputs --code-root "$CODE" \
+  --graph "$STUDY" --packet "$FEEDBACK" --packet-sha256 "$APPROVED_DIGEST" \
+  --ledger-root "$RECORDS" --evidence "$EVIDENCE" --views "$VIEWS" \
+  --catalog "$NEXT_CATALOG" --catalog-sha256 "$NEXT_CATALOG_DIGEST" --out "$BOUND"
+```
+
+将最后一项换成 `--verify "$BOUND"` 可只读复核。宿主从完整的五窗消融反馈重新生成九臂计划，检查两份独立提供的 SHA-256，分别绑定原回传和新清单的文件字节。宿主不读标签。原任务中选定路由的 1 项和 11 项监督视图、预测视图与应评人群均须原样保留。换批次、换期或重做输入需重新立题。
+
+新清单格式为 `m9-followup-catalog-v1`。准备端要先核对 311 列共同历史的物理值、原始顺序、训练和留出划分及主辅任务内容，再按下表出具清单。清单文件的独立摘要由可信渠道提供，宿主不为其签名。
+
+| 字段 | 要求 |
+| --- | --- |
+| schema_version、scope、matrix_sha256 | 格式标识、与原反馈一致的范围及后续九臂矩阵的规范 JSON 摘要 |
+| evidence_sha256、item_sha256 | 开发覆盖摘要及 346 列视图对应的首窗曲目拟合摘要 |
+| windows | 按时间排列的 5 个训练窗、2 个推理窗。每个元素提供 anchor、views 及下列核验项 |
+| rows_identical、common_columns、same_primary | 共同历史逐行相等，列数 311。主任务及人群一致，两项布尔值均为 true |
+| same_auxiliary、eval_users_sha256 | 训练窗为 true 和 null，推理窗为 null 和已核验名单摘要 |
+| views | 目录名到视图回执规范摘要的映射，只含本窗所需项 |
+
+每个训练窗有五份视图。以 A01 为例，完整输入为 `A01`、`tasks11-A01` 和 `tasks19-A01`，剥离曲目的输入为 `slim-A01` 和 `slim-tasks11-A01`。每个推理窗仅需两份无标签主任务视图，如 `J1` 和 `slim-J1`。共 29 份，前轮的四项监督视图不参与。新增 8 个七天阈值与七天静默均在第 1 周可用，其余监督仍为 4 周。每份配方只绑定自己的视图。绑定记录只供交接，不能发起训练、重置预算或替代保护端的逐行核验。
+
 ## 训练侧的独立树对照
 
 按 02 §7 和 04 §2–3，树和单网各自经启动器运行。树配方仍然走原有的训练和推理入口，单次只拟合一组超参数。示例 [逐期历史](recipes/tree_history.json) 和 [历史加统计量](recipes/tree_statistics.json) 都接受按时间递增的多个训练窗。单窗须显式设 `joint=false`。示例参数只用于说明配置格式，选定强树需要训练侧的调参记录。

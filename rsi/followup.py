@@ -11,10 +11,8 @@ import sys
 
 from rsi import decide, first_round, guard, notes, priors, space
 from rsi.recorded import valid_hash
+from rsi.space import WEEK_TARGETS
 from rsi.schema import Blocked, canonical, digest, identifier, plain, recipe, require, save
-
-
-WEEK_TARGETS = tuple(f"partial_07_{k:02}" for k in range(1, 9))
 
 
 def _experiments(matrix, route):
