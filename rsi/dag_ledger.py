@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import fcntl
 import os
 from pathlib import Path
@@ -132,7 +132,7 @@ def ancestors(rows: list[dict], card_id: str) -> set[str]:
     return visited
 
 
-def totals(rows, *, cards=None, round_id=None):
+def totals(rows, *, cards=None, round_id=None, budget_id=None):
     """以启动为单位。CPU 用时记录在每条事件中，不折成 NPU 卡时。"""
     pending = {}
     trials, hours, queries = 0, 0.0, 0
@@ -140,6 +140,8 @@ def totals(rows, *, cards=None, round_id=None):
         if cards is not None and row.get("card_id") not in cards:
             continue
         if round_id is not None and row["round_id"] != round_id:
+            continue
+        if budget_id is not None and row.get("budget_id") != budget_id:
             continue
         if row["event"] == "reserved":
             pending.update({t["trial_id"]: t["max_hours"] for t in row["trials"]})
@@ -151,6 +153,16 @@ def totals(rows, *, cards=None, round_id=None):
             queries += 1
     return {"launched_trials": trials, "card_hours": round(hours, 9), "queries": queries,
             "reserved_trials": len(pending), "reserved_hours": sum(pending.values())}
+
+
+def budget_scope(policy) -> dict:
+    """03§4.2@1.1：常设预算按预算编号跨轮合并计数，否则按本轮计数。"""
+    budget = policy["budget"]
+    return {"budget_id": budget["budget_id"]} if "budget_id" in budget else {"round_id": policy["round_id"]}
+
+
+def spent(rows, policy):
+    return totals(rows, **budget_scope(policy))
 
 
 def outstanding(rows: list[dict]) -> set[str]:
@@ -186,7 +198,10 @@ class Journal:
         self.root = plain(runtime.ledger)
         self.policy = policy
         self.header = {**runtime.identity(), "round_id": policy["round_id"], "policy_sha256": digest(policy),
-                       "scope": "development", "protocol": "00–05@1.0"}
+                       "scope": "development", "protocol": "00–05@1.1"}
+        if "budget_id" in policy["budget"]:
+            # 每条事件都带预算编号和预算内容摘要，跨轮合并时据此核对预算没被改过（03§4.2@1.1）。
+            self.header.update(budget_id=policy["budget"]["budget_id"], budget_sha256=digest(policy["budget"]))
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.events = self.root / "events.jsonl"
         self.head = self.root / "head.json"
@@ -247,7 +262,13 @@ class Journal:
         cap = self.policy["budget"]
         size = 2 * len(self.policy["seeds"])
         hours = self.policy["limits"]["timeout_seconds"] / 3600 if self.policy["backend"] == "npu" else 0
-        used = totals(rows, round_id=self.policy["round_id"])
+        if "budget_id" in cap:
+            require(all(r.get("budget_sha256") == self.header["budget_sha256"]
+                        for r in rows if r.get("budget_id") == cap["budget_id"]),
+                    "03§4.2@1.1：常设预算的内容在轮次之间被改动", "POLICY_BLOCKED")
+            require(datetime.now(timezone.utc).date() <= date.fromisoformat(cap["expires_on"]),
+                    "03§4.2@1.1：常设预算已到期，需评审人重新批准", "BUDGET_EXCEEDED")
+        used = spent(rows, self.policy)
         n = used["launched_trials"] + used["reserved_trials"]
         h = used["card_hours"] + used["reserved_hours"]
         require(n + size <= cap["max_trials"] and h + hours * size <= cap["max_card_hours"]

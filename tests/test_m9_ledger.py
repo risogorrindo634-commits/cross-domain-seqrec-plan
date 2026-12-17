@@ -14,10 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 JOBS = [(a, seed) for a in ("reference", "candidate") for seed in policy.SEEDS]
 
 
-def _journal(tmp_path, *, version="v1", name="demo", trials=12, npu=False, hours=1):
+def _journal(tmp_path, *, version="v1", name="demo", trials=12, npu=False, hours=1, standing=None):
     settings = schema.read(ROOT / "rsi/policy.example.json")
     settings["round_id"] = name
     settings["budget"]["max_trials"] = trials
+    if standing is not None:
+        settings["budget"].update(standing)
     if npu:
         settings.update(backend="npu", slots=[0, 1])
         settings["budget"]["max_card_hours"] = hours
@@ -287,3 +289,54 @@ def test_cutoff_does_not_excuse_a_test_split_or_an_unsafe_path():
         with pytest.raises(schema.Blocked) as caught:
             artifact_check.check_usage({**valid, **change})
         assert caught.value.code == "PREMISE_FAILED"
+
+
+# ---- 03§4.2@1.1：跨轮常设预算 ----
+
+STANDING = {"budget_id": "B1", "expires_on": "2999-12-31"}
+
+
+def test_standing_budget_is_shared_across_rounds(tmp_path):
+    """按轮计数时第三轮还有额度；同一常设预算合并计数后第三轮被拦下。"""
+    base = tmp_path.resolve()
+    for name in ("r1", "r2"):
+        j = _journal(base, name=name, standing=STANDING)
+        _green(j)
+        _complete(j, _plan(j, name))
+    j = _journal(base, name="r3", standing=STANDING)
+    _green(j)
+    with pytest.raises(schema.Blocked) as caught:
+        j.reserve(_plan(j, "r3"), JOBS)
+    assert caught.value.code == "BUDGET_EXCEEDED"
+    assert totals(j.snapshot(), budget_id="B1")["launched_trials"] == 12
+    # 对照：不带常设预算的新一轮仍按本轮计数
+    k = _journal(base, name="r4")
+    _green(k)
+    k.reserve(_plan(k, "r4"), JOBS)
+
+
+def test_standing_budget_cannot_be_raised_between_rounds(tmp_path):
+    base = tmp_path.resolve()
+    j = _journal(base, name="r1", standing=STANDING)
+    _green(j)
+    _complete(j, _plan(j, "r1"))
+    k = _journal(base, name="r2", trials=18, standing=STANDING)
+    _green(k)
+    with pytest.raises(schema.Blocked) as caught:
+        k.reserve(_plan(k, "r2"), JOBS)
+    assert caught.value.code == "POLICY_BLOCKED"
+
+
+def test_expired_standing_budget_stops(tmp_path):
+    j = _journal(tmp_path.resolve(), standing={"budget_id": "B0", "expires_on": "2000-01-01"})
+    _green(j)
+    with pytest.raises(schema.Blocked) as caught:
+        j.reserve(_plan(j), JOBS)
+    assert caught.value.code == "BUDGET_EXCEEDED"
+
+
+@pytest.mark.parametrize("extra", [{"expires_on": "2999-12-31"}, {"budget_id": "B1", "expires_on": "明年"},
+                                   {"budget_id": "B1"}])
+def test_standing_budget_needs_id_and_valid_expiry(tmp_path, extra):
+    with pytest.raises(schema.Blocked):
+        _journal(tmp_path.resolve(), standing=extra)

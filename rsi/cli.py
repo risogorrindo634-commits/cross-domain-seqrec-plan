@@ -33,7 +33,28 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--recipe", type=Path)
         if key == "run":
             cmd.add_argument("--approve", required=True, help="监督模式下已确认的完整计划摘要")
+    drill = commands.add_parser("drill", help="一条命令跑完开发机合成演练：建目录、演练、复核草稿、汇总状态")
+    drill.add_argument("--base", type=Path, required=True, help="不存在或为空的目录，放工作区与账本，须在代码目录之外")
+    drill.add_argument("--steps", type=int, choices=(1, 2), default=2)
+    drill.add_argument("--policy", type=Path, default=guard.SOURCE / "rsi" / "policy.example.json")
+    drill.add_argument("--code-root", type=Path, default=guard.SOURCE)
     return root
+
+
+def _drill(args):
+    """M9-START 的首次演练原样串起来，路径由 --base 推出。只开放合成、受监督、CPU 的组合，
+    与分步命令走同一套核对（guard.development），不另开口子。"""
+    base = args.base
+    require(not base.is_symlink() and (not base.exists() or (base.is_dir() and not any(base.iterdir()))),
+            "03§1：演练目录须不存在或为空，不复用旧账本", "POLICY_BLOCKED")
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    base = base.resolve(strict=True)
+    common = dict(code_root=args.code_root, formal=False, trust_root=None, policy=args.policy,
+                  work_root=base / "work", ledger_root=base / "records")
+    result = _startup(argparse.Namespace(command="round", steps=args.steps, dry_run=False, **common))
+    status = _startup(argparse.Namespace(command="status", **common))
+    return {"base": str(base), "round": result, "status": status,
+            "dashboard": str(base / "records" / "views" / "human_dashboard.md")}
 
 
 def _frozen(item):
@@ -130,7 +151,7 @@ def _dispatch(args, runtime, journal):
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
-        result = _startup(args)
+        result = _drill(args) if args.command == "drill" else _startup(args)
     except (OSError, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         # 只返回类别与固定原因。命令的内部输出不能传给提议器。
         code = exc.code if isinstance(exc, Blocked) else "INFRA_ERROR"

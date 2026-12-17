@@ -3,13 +3,13 @@
 from collections import Counter
 from pathlib import Path
 
-from rsi.dag_ledger import halt_reason, outstanding, totals
+from rsi.dag_ledger import halt_reason, outstanding, spent, totals
 from rsi.schema import canonical, digest, file_hash, plain, read, require, save
 
 
 def summary(rows, policy):
     """向提议端只返回固定字段。避免透传路径、命令行、诊断文本和评测人群明细。"""
-    costs = totals(rows, round_id=policy["round_id"])
+    costs = spent(rows, policy)
     cap = policy["budget"]
     tight = (costs["launched_trials"] + costs["reserved_trials"] >= cap["max_trials"] * cap["soft_fraction"]
              or cap["max_card_hours"] and

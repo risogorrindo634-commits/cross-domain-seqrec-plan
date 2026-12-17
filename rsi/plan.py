@@ -103,7 +103,7 @@ def prepare(runtime, policy, journal, *, card=None, chosen=None) -> dict:
             "recipe_sha256": digest(chosen), "control_sha256": digest(control),
             "fingerprint": fingerprint(runtime, policy, train, evaluation, chosen, control),
             "manifest": {"reference": control, "candidate": chosen, "factor": card["factor"],
-                         "seeds": policy["seeds"], "budget": policy["budget"], "protocol": "02§6@1.0",
+                         "seeds": policy["seeds"], "budget": policy["budget"], "protocol": "02§6@1.1",
                          "capability": "synthetic", "source": runtime.identity(),
                          "policy_sha256": digest(policy), "feedback_sha256": [r["sha256"] for r in previous]}}
     data["plan_sha256"] = plan_hash(data)

@@ -1,5 +1,7 @@
 """03§4.2、04§4：先冻结策略。CPU 演练的试验次数上限不产生 NPU 授权。"""
 
+from datetime import date
+
 from rsi.schema import fields, identifier, number, require, words
 
 
@@ -30,7 +32,15 @@ def check(policy: dict) -> None:
     number(policy["bootstrap_seed"], integer=True)
     require(number(policy["delta"]) < 1, "02§6.3：退化幅度无效")
     budget, limits, gates = policy["budget"], policy["limits"], policy["gates"]
-    fields(budget, "max_card_hours max_trials soft_fraction")
+    # 03§4.2@1.1：评审人可批准跨轮常设预算，带编号和到期日；不带就是只管本轮的预算。
+    standing = "budget_id" in budget
+    fields(budget, "max_card_hours max_trials soft_fraction" + (" budget_id expires_on" if standing else ""))
+    if standing:
+        identifier(budget["budget_id"])
+        try:
+            date.fromisoformat(budget["expires_on"])
+        except (TypeError, ValueError):
+            require(False, "03§4.2@1.1：常设预算的到期日须写成 YYYY-MM-DD")
     fields(limits, "memory_bytes timeout_seconds max_parallel")
     fields(gates, "infra_window infra_fraction divergence_streak repro_tolerance")
     number(budget["max_trials"], integer=True, minimum=1)
