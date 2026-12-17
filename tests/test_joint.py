@@ -270,7 +270,7 @@ def test_comparison_guard_rejects_misalignment_and_crossing():
     from copy import deepcopy
     from functools import partial
     from panel_io.meta import meta_fingerprint
-    from rsi.joint import guard as audit
+    from m8_replay.joint import guard as audit
 
     guard = partial(audit, inference_view="a" * 64)
 

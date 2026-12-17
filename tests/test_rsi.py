@@ -2,8 +2,8 @@
 
 from copy import deepcopy
 import pytest
-from rsi.check import decide, guard
-from rsi.run import freeze, reserve
+from m8_replay.check import decide, guard
+from m8_replay.run import freeze, reserve
 
 
 def test_canaries():
@@ -52,8 +52,8 @@ def test_budget_and_replay(tmp_path):
 
 
 def test_feedback_never_dispatches():
-    from rsi.check import feedback
-    from rsi.run import recipes
+    from m8_replay.check import feedback
+    from m8_replay.run import recipes
 
     plan = dict(recipes=recipes("500m"), budget_seconds=10, question="YAM-DROP-001")
     trials = [dict(arm="linear", seconds=3), dict(arm="ple", seconds=5)]
@@ -77,7 +77,7 @@ def test_feedback_never_dispatches():
 
 
 def test_partial_receipt_cannot_skip_training(tmp_path):
-    from rsi.run import verify_trial, digest
+    from m8_replay.run import verify_trial, digest
 
     plan = dict(seeds=[17])
     event = dict(
@@ -94,7 +94,7 @@ def test_partial_receipt_cannot_skip_training(tmp_path):
 
 def test_failed_launch_is_billed_and_not_retried(tmp_path, monkeypatch):
     from argparse import Namespace
-    from rsi.run import train_pair, atomic, read
+    from m8_replay.run import train_pair, atomic, read
     import subprocess
 
     for name, role in [("A02", "train"), ("A03", "inference")]:
@@ -125,8 +125,8 @@ def test_failed_launch_is_billed_and_not_retried(tmp_path, monkeypatch):
 
 
 def test_cost_rollup_counts_failures_and_locked_review(tmp_path):
-    from rsi.audit import summarize
-    from rsi.run import atomic, digest
+    from m8_replay.audit import summarize
+    from m8_replay.run import atomic, digest
 
     plan = dict(question="YAM-DROP-001", lineage={"linear": None, "ple": "linear"}, scale="500m")
     atomic(tmp_path / "plan.json", plan)
@@ -160,7 +160,7 @@ def test_parallel_failure_settles_wave_without_retry(tmp_path, monkeypatch):
     import threading
     import subprocess
     from argparse import Namespace
-    from rsi.run import train_pair, atomic, read
+    from m8_replay.run import train_pair, atomic, read
 
     for name, role in [("A02", "train"), ("A03", "inference")]:
         d = tmp_path / name

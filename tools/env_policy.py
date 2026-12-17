@@ -45,7 +45,7 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(d.import_name for d in DEPENDENCIES)
 
 #: 本仓自己的顶层包。03 §5：不 import 包外代码。
 OWN_PACKAGES: frozenset[str] = frozenset(
-    {"panel_io", "evaluator", "tools", "adapters", "model", "gbdt", "ledger", "rsi", "launcher"}
+    {"panel_io", "evaluator", "tools", "adapters", "model", "gbdt", "ledger", "rsi", "launcher", "m8_replay"}
     #: 两个入口是顶层模块，不是包。`tools/selftest.py` import 它们，白名单检查要认。
     | {m.removesuffix(".py") for m in ("train.py", "predict.py")}
 )
@@ -64,6 +64,7 @@ BUSINESS_PACKAGES: tuple[str, ...] = (
     "gbdt",
     "ledger",
     "rsi",
+    "m8_replay",
 )
 
 # ---------------------------------------------------------------- 路径策略

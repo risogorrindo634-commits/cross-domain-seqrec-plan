@@ -32,7 +32,6 @@ import pandas as pd
 
 from evaluator.predictions import load_eval_users
 from ledger.usage import UsageLedger, latest_cutoff_in
-from panel_io.bridge import YAMBDA_EVENTS
 from panel_io.views import verify_view, view_digest
 from model.config import (
     PREDICT_REPORT_FILE,
@@ -95,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ledger = UsageLedger()
     meta = ledger.register(args.panel, role="--panel")
-    verify_view(Path(args.panel), meta.panel_id, "inference")
+    prepared = verify_view(Path(args.panel), meta.panel_id, "inference")
     if args.task not in meta.tasks:
         raise PredictError(
             f"面板 {meta.panel_id} 没有任务 {args.task!r}；有的是 {sorted(meta.tasks)}"
@@ -174,7 +173,8 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "task": args.task,
         "panel": meta.panel_id,
-        **({"view_sha256": view_digest(Path(args.panel))} if meta.dataset in YAMBDA_EVENTS else {}),
+        "panel_contract_version": meta.contract_version,
+        **({"view_sha256": view_digest(Path(args.panel))} if prepared else {}),
         "model": str(model_dir),
         "n_users": len(eval_users),
         "n_scored": len(by_user),

@@ -56,15 +56,16 @@ from model.ordinal import check_windows, POSITIONS
 from model.listens import check_listens
 from panel_io.session import check_session
 from model.net import PanelNet, load_init, save_model
-from panel_io.bridge import YAMBDA_EVENTS, training_order
+from panel_io.bridge import training_order
 from panel_io.hashing import SALTS
 from panel_io.meta import PanelMeta
 from panel_io.reader import UserFilter, training_population
 from panel_io.validate import validate_source
 from panel_io.views import verify_view, view_digest
 
-#: 03 §1 登记的契约版本，进报告，方便日后对账。
-CONTRACT_VERSIONS = {"01": "0.4", "02": "0.4", "03": "0.3"}
+# 00§5、03§1：代码面向的接口与输入面板版本分别记录。签发状态只认启动器，
+# 不能把旧数据的元数据标为 1.0，也不能从本报告推断已通过正式核验。
+TARGET_CONTRACT_SET = "1.0"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -118,7 +119,8 @@ def _validate_panels(metas: Sequence[tuple[PanelMeta, Path]], ledger: UsageLedge
             raise TrainError(
                 f"面板 {meta.panel_id}（{path}）有 {len(violations)} 条违规，不训练：\n{lines}"
             )
-        report.append({"panel": meta.panel_id, "path": str(path), "violations": 0})
+        report.append({"panel": meta.panel_id, "path": str(path), "violations": 0,
+                       "panel_contract_version": meta.contract_version, "prepared_view": prepared})
     return report
 
 
@@ -233,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
                               cutoff=meta.tasks[args.task].available_at,
                               sha256=canonical_user_digest(reader.selected_users),
                               auxiliary=list(reader.auxiliary)))
-        if meta.dataset in YAMBDA_EVENTS:
+        if validated[i]["prepared_view"]:
             summaries[-1]["view_sha256"] = view_digest(panels[i][1])
     if any(not any(name in r.auxiliary for r in readers) for name in auxiliary):
         raise TrainError("01 §9：辅助任务在所有锚点均缺失或未到可用期")
@@ -309,8 +311,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # 6. 落产物：权重（safetensors，不用 pickle）、config.json、train_report.json。
     save_model(model, out)
+    provenance = {
+        "contract_target": TARGET_CONTRACT_SET,
+        "panel_contract_versions": {m.panel_id: m.contract_version for m, _ in panels + pretrain},
+    }
     config_payload = {
-        "contract": CONTRACT_VERSIONS,
+        **provenance,
         "task": args.task,
         "model": recipe.model.to_json(),
         "meta_fingerprint": model.meta_fingerprint,
@@ -327,7 +333,7 @@ def main(argv: list[str] | None = None) -> int:
 
     last = history[-1]
     report: dict[str, Any] = {
-        "contract": CONTRACT_VERSIONS,
+        **provenance,
         "task": args.task,
         "seed": args.seed,
         "devices": args.devices,

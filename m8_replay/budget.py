@@ -11,7 +11,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from rsi.run import atomic, digest, file_hash, read
+from m8_replay.run import atomic, digest, file_hash, read
 
 
 def name_ok(value):

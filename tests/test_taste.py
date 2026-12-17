@@ -212,7 +212,7 @@ def test_comparison(example, tmp_path, monkeypatch):
     import importlib.util
     if importlib.util.find_spec("lightgbm") is None:
         pytest.skip("03 §2：缺少独立树依赖")
-    from rsi import repertoire as audit
+    from m8_replay import repertoire as audit
     from test_repertoire_comparison import fit_pair
 
     root, tree, batch, net = fit_pair(example / "views", tmp_path, "BQ", augmented=True)

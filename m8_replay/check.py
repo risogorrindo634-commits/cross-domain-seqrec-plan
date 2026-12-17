@@ -7,7 +7,7 @@ import sys
 from adapters.layout import LAYOUTS
 from model.config import load_recipe
 from panel_io.meta import PanelMeta
-from rsi.run import TASK, SEEDS, read, atomic, digest, file_hash, recipes, verify_trial, exclusive
+from m8_replay.run import TASK, SEEDS, read, atomic, digest, file_hash, recipes, verify_trial, exclusive
 from panel_io import integrity
 
 
@@ -177,7 +177,7 @@ def check(root, panel, out):
 
 
 if __name__ == "__main__":
-    integrity.require("rsi.check")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
+    integrity.require("m8_replay.check")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     p = argparse.ArgumentParser()
     for key in ("root", "panel", "out"):
         p.add_argument("--" + key, type=Path, required=True)

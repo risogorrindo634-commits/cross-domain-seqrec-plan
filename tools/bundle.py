@@ -63,7 +63,10 @@ def source(repo: Path, ref: str) -> tuple[str, dict[str, bytes], dict[str, str]]
 
 def release(root: Path, files: dict[str, bytes] | None) -> bytes:
     """只验证独立发布目录，不在仓库生成信任根。实际环境由安装节点另验。"""
-    from panel_io import integrity as trusted
+    # 发布构建机未必装有 pandas。沿用 doctor 的只读加载方式，避开包初始化带来的业务依赖。
+    from tools.doctor import _load_integrity, repo_root
+
+    trusted = _load_integrity(repo_root())
 
     if not trusted.verify_contracts(root) or not trusted.verify_protected(root):
         raise ValueError("00§5.1：正式包缺少发布方的双清单或环境锁")
