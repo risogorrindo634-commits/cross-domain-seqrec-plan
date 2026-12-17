@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from rsi import first_round, followup, followup_inputs, followup_study, guard, notes, study
+from rsi import first_round, followup, followup_inputs, followup_study, frozen_control, guard, notes, study
 from rsi.dag_ledger import CODES
 from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, file_hash, identifier, number, plain, require, save
@@ -164,6 +164,12 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
              else followup_study.complete(tune, trained["payload"]))
     _policy(graph["jobs"][:len(tune["jobs"])] == tune["jobs"] and graph["nomination"] is not None,
             "第二阶段没有原样引用训练侧选树清单")
+    if prior is not None:
+        # 04§3：原树为冻结角色。训练留出重跑若改选其他配置，不得沿用原挑战问题。
+        parent = notes._document(prior["graph"])
+        _policy(parent["graph_sha256"] == notes._document(prior["packet"], prior["packet_sha256"])["graph_sha256"],
+                "父轮清单在交接中变化")
+        frozen_control.same_reference(parent, graph)
     _publish(work / "tune-response.json", trained)
     request = _request("study", permit, graph, digest(trained))
     reported = _response(inbox, work, "study", request)
