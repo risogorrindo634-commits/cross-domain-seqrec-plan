@@ -84,10 +84,28 @@ def test_uncertain_device_does_not_issue_a_cpu_release(repo, tmp_path, monkeypat
     env = _env(cann="8.0" if component == "cann" else None)
     if component == "torch-npu":
         env.packages[component] = "2.0"
+        def broken(name):
+            raise ImportError(name)
+        monkeypatch.setattr(publish.importlib, "import_module", broken)
     monkeypatch.setattr(integrity, "actual_environment", lambda: env)
     with pytest.raises(ValueError, match="无法确认 NPU"):
         publish.external(repo, "HEAD", "1", tmp_path / "trusted")
     assert not (tmp_path / "trusted").exists()
+
+
+def test_installed_extension_with_verified_zero_devices_is_pinned(monkeypatch):
+    from types import SimpleNamespace
+    env = _env()
+    env.packages["torch-npu"] = "2.0"
+    monkeypatch.setattr(integrity, "actual_environment", lambda: env)
+    monkeypatch.setattr(publish, "closure", lambda roots: {k: env.packages[k] for k in roots})
+    torch = SimpleNamespace(npu=SimpleNamespace(device_count=lambda: 0))
+    monkeypatch.setattr(publish.importlib, "import_module", lambda name: torch)
+    lock = publish.external_lock(integrity)
+    assert b"torch-npu==2.0" in lock and b"# npu: none" in lock
+    torch.npu.device_count = lambda: 1
+    with pytest.raises(ValueError, match="无法确认 NPU"):
+        publish.external_lock(integrity)
 
 
 def test_closure_distinguishes_required_and_optional_dependencies(monkeypatch):

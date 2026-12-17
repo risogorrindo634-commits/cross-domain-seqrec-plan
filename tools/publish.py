@@ -80,6 +80,20 @@ def _lock(head: dict[str, str], pins: dict[str, str]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _check_no_npu(env) -> None:
+    """03§2：区分确实没有可见卡和扩展导入失败，不能把探测异常签成无卡。"""
+    if env.fields["cann"] is not None:
+        raise ValueError("03§2@1.1：已探测到 CANN 但无法确认 NPU，不能写无卡外网档")
+    if "torch-npu" in env.packages:
+        try:
+            importlib.import_module("torch_npu")
+            count = importlib.import_module("torch").npu.device_count()
+        except Exception as exc:  # noqa: BLE001 — 探测错误必须与零卡区分，不能假定机器没有卡。
+            raise ValueError("03§2@1.1：扩展探测失败，无法确认 NPU 数量") from exc
+        if count != 0:
+            raise ValueError("03§2@1.1：无法确认 NPU 型号，不能写无卡外网档")
+
+
 def external_lock(integrity) -> bytes:
     """按本机实际环境写外网档 ENV_LOCK（03§2@1.1）。探测不到的字段不编。"""
     env = integrity.actual_environment()
@@ -91,10 +105,10 @@ def external_lock(integrity) -> bytes:
         # 有卡时 CANN 必须写实际版本，探测失败时不使用环境变量或手填值。
         raise ValueError("03§2@1.1：本机有 NPU 但探测不到 CANN 版本，外网档暂不能在 NPU 机器上生成")
     if f["npu"] is None:
-        if f["cann"] is not None or "torch-npu" in env.packages:
-            raise ValueError("03§2@1.1：环境存在昇腾运行组件但无法确认 NPU，请核对设备可见性或用纯 CPU 环境")
+        _check_no_npu(env)
         f["npu"] = f["cann"] = integrity.NONE
-    roots = tuple(d for d in integrity.WHITELIST_DISTS if not (d == "torch-npu" and f["npu"] == integrity.NONE))
+    roots = tuple(d for d in integrity.WHITELIST_DISTS
+                  if d != "torch-npu" or f["npu"] != integrity.NONE or d in env.packages)
     pins = closure(roots)
     absent = [d for d in roots if d not in pins]
     if absent:

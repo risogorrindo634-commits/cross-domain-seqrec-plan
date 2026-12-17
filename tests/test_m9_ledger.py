@@ -315,6 +315,38 @@ def test_standing_budget_is_shared_across_rounds(tmp_path):
     k.reserve(_plan(k, "r4"), JOBS)
 
 
+def test_cli_limit_keeps_history_and_appends_only_a_rejection(tmp_path, monkeypatch, capsys):
+    """03§4.2：额度用尽后只登记拒绝，不跑金丝雀、不提议、不另启账本。"""
+    import json
+    from rsi import cli
+
+    base = tmp_path.resolve()
+    for name in ("r1", "r2"):
+        journal = _journal(base, name=name, standing=STANDING)
+        _green(journal)
+        _complete(journal, _plan(journal, name))
+    path = base / "approved.json"
+    schema.save(path, journal.policy)
+    original = journal.events.read_bytes()
+    runtime = guard.Runtime(ROOT, base / "work", base / "records",
+                            {"status": "development", "protected": {"version": None}},
+                            schema.digest("v1"), "v1", None)
+    monkeypatch.setattr(guard, "start", lambda *args, **kwargs: runtime)
+    monkeypatch.setattr(cli.canary, "run", lambda *args: pytest.fail("额度用尽仍执行金丝雀"))
+    args = ["round", "--policy", str(path), "--round-id", "r3"]
+    assert cli.main(args) == 2
+    assert json.loads(capsys.readouterr().out)["code"] == "BUDGET_EXCEEDED"
+    current = journal.events.read_bytes()
+    assert current.startswith(original) and len(current[len(original):].splitlines()) == 1
+    rows = journal.snapshot()
+    last = rows[-1]
+    assert last["event"] == "rejected" and not last["launched"] and last["round_id"] == "r3"
+    assert totals(rows, budget_id="B1")["launched_trials"] == 12
+    assert cli.main(args + ["--ledger-root", str(base / "reset")]) == 2
+    assert json.loads(capsys.readouterr().out)["code"] == "POLICY_BLOCKED"
+    assert not (base / "reset").exists() and journal.events.read_bytes() == current
+
+
 def test_standing_budget_cannot_be_raised_between_rounds(tmp_path):
     base = tmp_path.resolve()
     j = _journal(base, name="r1", standing=STANDING)
