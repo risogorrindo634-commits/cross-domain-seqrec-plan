@@ -3,35 +3,8 @@
 import torch
 from torch import nn
 
+from model.columns import check_activity
 from model.errors import ModelError
-
-
-def check_activity(meta, task, mode, daily_encoder=False):
-    """两个桥数据适配器的有效次数都位于第三列，其他面板不能套用这一假设。"""
-    if daily_encoder and (
-        mode != "qualified" or meta.dataset != "yambda_500m"
-        or len(meta.columns) != 85
-        or any(
-            (c.name, c.kind, c.transform, c.group)
-            != (f"c_{i:03}", "numeric", "log1p", "周内日序列" if i < 77 else "会话")
-            for i, c in enumerate(meta.columns[56:], start=56)
-        )
-    ):
-        raise ModelError("01 §3：日序列编码器要求 Yambda 500m 周内日序列及会话列")
-    if mode == "off":
-        return
-    if (
-        mode not in ("qualified", "multi")
-        or task != "drop_50"
-        or meta.dataset not in ("vk_ur01_eighth", "yambda_500m", "yambda_50m", "yambda_5b")
-        or meta.n_periods != 12
-        or meta.period_unit != "week"
-        or [(c.name, c.kind, c.transform) for c in meta.columns[:3]]
-        != [(f"c_{i:03}", "numeric", "log1p") for i in range(3)]
-    ):
-        raise ModelError(
-            "01 §3、§8：活动分支要求桥数据的十二周对数计数列和 drop_50 任务"
-        )
 
 
 class Activity(nn.Module):
