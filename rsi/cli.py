@@ -8,8 +8,8 @@ import subprocess
 import sys
 
 from rsi import canary, decide, guard, judge, plan, policy, runner, views
-from rsi.dag_ledger import Journal, outstanding, totals
-from rsi.schema import Blocked, canonical, plain, read, require
+from rsi.dag_ledger import Journal, outstanding, remaining, totals
+from rsi.schema import Blocked, canonical, identifier, plain, read, require
 
 
 def parser() -> argparse.ArgumentParser:
@@ -23,8 +23,9 @@ def parser() -> argparse.ArgumentParser:
         if key == "preflight":
             continue
         cmd.add_argument("--policy", type=Path, required=True)
-        cmd.add_argument("--work-root", type=Path, required=True)
-        cmd.add_argument("--ledger-root", type=Path, required=True)
+        cmd.add_argument("--round-id", help="仅常设预算可指定新轮次，沿用原策略及共享账本")
+        cmd.add_argument("--work-root", type=Path, help="单轮必填，常设预算默认用策略目录下的 work")
+        cmd.add_argument("--ledger-root", type=Path, help="单轮必填，常设预算固定用策略目录下的 records")
         if key == "round":
             cmd.add_argument("--steps", type=int, choices=(1, 2), default=1, help="受监督的合成演练步数")
             cmd.add_argument("--dry-run", action="store_true", help="只验证金丝雀和冻结计划，不训练实验臂")
@@ -33,7 +34,37 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--recipe", type=Path)
         if key == "run":
             cmd.add_argument("--approve", required=True, help="监督模式下已确认的完整计划摘要")
+    drill = commands.add_parser("drill", help="一条命令跑完开发机合成演练：建目录、演练、复核草稿、汇总状态")
+    drill.add_argument("--base", type=Path, required=True, help="不存在或为空的目录，放工作区与账本，须在代码目录之外")
+    drill.add_argument("--steps", type=int, choices=(1, 2), default=2)
+    drill.add_argument("--policy", type=Path, default=guard.SOURCE / "rsi" / "policy.example.json")
+    drill.add_argument("--code-root", type=Path, default=guard.SOURCE)
     return root
+
+
+def _drill(args):
+    """M9-START 的首次演练原样串起来，路径由 --base 推出。只开放合成、受监督、CPU 的组合，
+    与分步命令走同一套核对（guard.development），不另开口子。"""
+    base = plain(args.base)
+    policy_path = plain(args.policy)
+    guard.disjoint(plain(args.code_root), base)
+    guard.disjoint(guard.SOURCE, base)
+    guard.disjoint(policy_path, base)
+    require(not base.exists() or (base.is_dir() and not any(base.iterdir())),
+            "03§1：演练目录须不存在或为空，不复用旧账本", "POLICY_BLOCKED")
+    # 每次新建演练目录会使常设预算从零开始。跨轮必须使用同一个持久账本。
+    settings = read(policy_path)
+    policy.check(settings)
+    require("budget_id" not in settings["budget"],
+            "03§4.2：一次性演练不接收常设预算，请用 round 复用共享账本", "POLICY_BLOCKED")
+    require(settings["backend"] == "cpu" and settings["scope"] == "synthetic" and settings["mode"] == "supervised",
+            "00§4–5：演练只允许受监督的 CPU 合成任务", "POLICY_BLOCKED")
+    common = dict(code_root=args.code_root, formal=False, trust_root=None, policy=args.policy,
+                  work_root=base / "work", ledger_root=base / "records")
+    result = _startup(argparse.Namespace(command="round", steps=args.steps, dry_run=False, **common))
+    status = _startup(argparse.Namespace(command="status", **common))
+    return {"base": str(base), "round": result, "status": status,
+            "dashboard": str(base / "records" / "views" / "human_dashboard.md")}
 
 
 def _frozen(item):
@@ -56,17 +87,34 @@ def _step(runtime, journal, frozen, approval):
     return receipt
 
 
+def _roots(args, policy_path, settings):
+    """03§4.2：同一份常设策略只对应一个持久账本。更换轮次无需编辑或复制策略文件。"""
+    number = getattr(args, "round_id", None)
+    if "budget_id" not in settings["budget"]:
+        require(number is None, "03§4.2：单轮授权不能覆盖轮次编号", "POLICY_BLOCKED")
+        require(args.work_root is not None and args.ledger_root is not None,
+                "03§1：单轮模式请提供 --work-root 和 --ledger-root", "POLICY_BLOCKED")
+        return args.work_root, args.ledger_root
+    if number is not None:
+        settings["round_id"] = identifier(number)
+    ledger = plain(policy_path.parent / "records")
+    require(args.ledger_root is None or plain(args.ledger_root) == ledger,
+            "03§4.2：不得替换获批常设策略的共享账本", "POLICY_BLOCKED")
+    return args.work_root or policy_path.parent / "work", ledger
+
+
 def _startup(args):
     code = plain(args.code_root)
     if args.command == "preflight":
         report, version, env_id = guard.preflight(code, formal=args.formal, trust=args.trust_root)
         return {"preflight": "passed", "integrity": report, "version": version, "env_id": env_id,
                 "training_authorized": False}
-    runtime = guard.start(code, args.work_root, args.ledger_root, formal=args.formal, trust=args.trust_root)
     policy_path = plain(args.policy)
-    guard.disjoint(policy_path, runtime.work, runtime.ledger)
     settings = read(policy_path)
     policy.check(settings)
+    work, ledger = _roots(args, policy_path, settings)
+    runtime = guard.start(code, work, ledger, formal=args.formal, trust=args.trust_root)
+    guard.disjoint(policy_path, runtime.work, runtime.ledger)
     guard.development(runtime, settings)
     if args.command in {"status", "views", "stamp", "run"}:
         require((runtime.ledger / "events.jsonl").is_file(), "07§2.4：未找到已有事件，拒绝创建空轮次")
@@ -123,14 +171,15 @@ def _dispatch(args, runtime, journal):
             _step(runtime, journal, item, item["plan_sha256"])
     rows = journal.snapshot()
     return {"identity": runtime.identity(), "status": "done", "registrable": False,
-            "counts": totals(rows, round_id=settings["round_id"]), "drafts_checked": views.stamp(runtime.ledger, rows),
+            "counts": totals(rows, round_id=settings["round_id"]), "allowance": remaining(rows, settings),
+            "drafts_checked": views.stamp(runtime.ledger, rows),
             "snapshot": rows[-1]["sha256"]}
 
 
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
-        result = _startup(args)
+        result = _drill(args) if args.command == "drill" else _startup(args)
     except (OSError, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         # 只返回类别与固定原因。命令的内部输出不能传给提议器。
         code = exc.code if isinstance(exc, Blocked) else "INFRA_ERROR"

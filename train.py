@@ -48,8 +48,8 @@ from panel_io.validate import validate_source
 from panel_io.views import verify_view, view_digest
 
 # 00§5、03§1：代码面向的接口与输入面板版本分别记录。签发状态只认启动器，
-# 不能把旧数据的元数据标为 1.0，也不能从本报告推断已通过正式核验。
-TARGET_CONTRACT_SET = "1.0"
+# 旧数据的元数据保留构建时的契约版本，不能从本报告推断已通过正式核验。
+TARGET_CONTRACT_SET = "1.1"
 
 
 def build_parser() -> argparse.ArgumentParser:

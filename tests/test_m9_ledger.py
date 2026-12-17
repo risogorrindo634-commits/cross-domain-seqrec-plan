@@ -7,17 +7,19 @@ from pathlib import Path
 import pytest
 
 from rsi import artifact_check, guard, plan, policy, runner, schema, views
-from rsi.dag_ledger import Journal, ancestors, halt_reason, plan_hash, totals, validate
+from rsi.dag_ledger import Journal, ancestors, halt_reason, plan_hash, remaining, totals, validate
 
 
 ROOT = Path(__file__).resolve().parents[1]
 JOBS = [(a, seed) for a in ("reference", "candidate") for seed in policy.SEEDS]
 
 
-def _journal(tmp_path, *, version="v1", name="demo", trials=12, npu=False, hours=1):
+def _journal(tmp_path, *, version="v1", name="demo", trials=12, npu=False, hours=1, standing=None):
     settings = schema.read(ROOT / "rsi/policy.example.json")
     settings["round_id"] = name
     settings["budget"]["max_trials"] = trials
+    if standing is not None:
+        settings["budget"].update(standing)
     if npu:
         settings.update(backend="npu", slots=[0, 1])
         settings["budget"]["max_card_hours"] = hours
@@ -287,3 +289,156 @@ def test_cutoff_does_not_excuse_a_test_split_or_an_unsafe_path():
         with pytest.raises(schema.Blocked) as caught:
             artifact_check.check_usage({**valid, **change})
         assert caught.value.code == "PREMISE_FAILED"
+
+
+# ---- 03§4.2@1.1：跨轮常设预算 ----
+
+STANDING = {"budget_id": "B1", "expires_on": "2999-12-31"}
+
+
+def test_standing_budget_is_shared_across_rounds(tmp_path):
+    """按轮计数时第三轮还有额度；同一常设预算合并计数后第三轮被拦下。"""
+    base = tmp_path.resolve()
+    for name in ("r1", "r2"):
+        j = _journal(base, name=name, standing=STANDING)
+        _green(j)
+        _complete(j, _plan(j, name))
+    j = _journal(base, name="r3", standing=STANDING)
+    _green(j)
+    with pytest.raises(schema.Blocked) as caught:
+        j.reserve(_plan(j, "r3"), JOBS)
+    assert caught.value.code == "BUDGET_EXCEEDED"
+    assert totals(j.snapshot(), budget_id="B1")["launched_trials"] == 12
+    # 对照：不带常设预算的新一轮仍按本轮计数
+    k = _journal(base, name="r4")
+    _green(k)
+    k.reserve(_plan(k, "r4"), JOBS)
+
+
+def test_cli_limit_keeps_history_and_appends_only_a_rejection(tmp_path, monkeypatch, capsys):
+    """03§4.2：额度用尽后只登记拒绝，不跑金丝雀、不提议、不另启账本。"""
+    import json
+    from rsi import cli
+
+    base = tmp_path.resolve()
+    for name in ("r1", "r2"):
+        journal = _journal(base, name=name, standing=STANDING)
+        _green(journal)
+        _complete(journal, _plan(journal, name))
+    path = base / "approved.json"
+    schema.save(path, journal.policy)
+    original = journal.events.read_bytes()
+    runtime = guard.Runtime(ROOT, base / "work", base / "records",
+                            {"status": "development", "protected": {"version": None}},
+                            schema.digest("v1"), "v1", None)
+    monkeypatch.setattr(guard, "start", lambda *args, **kwargs: runtime)
+    monkeypatch.setattr(cli.canary, "run", lambda *args: pytest.fail("额度用尽仍执行金丝雀"))
+    args = ["round", "--policy", str(path), "--round-id", "r3"]
+    assert cli.main(args) == 2
+    assert json.loads(capsys.readouterr().out)["code"] == "BUDGET_EXCEEDED"
+    current = journal.events.read_bytes()
+    assert current.startswith(original) and len(current[len(original):].splitlines()) == 1
+    rows = journal.snapshot()
+    last = rows[-1]
+    assert last["event"] == "rejected" and not last["launched"] and last["round_id"] == "r3"
+    assert totals(rows, budget_id="B1")["launched_trials"] == 12
+    assert cli.main(args + ["--ledger-root", str(base / "reset")]) == 2
+    assert json.loads(capsys.readouterr().out)["code"] == "POLICY_BLOCKED"
+    assert not (base / "reset").exists() and journal.events.read_bytes() == current
+
+
+def test_standing_budget_cannot_be_raised_between_rounds(tmp_path):
+    base = tmp_path.resolve()
+    j = _journal(base, name="r1", standing=STANDING)
+    _green(j)
+    _complete(j, _plan(j, "r1"))
+    k = _journal(base, name="r2", trials=18, standing=STANDING)
+    original = j.events.read_bytes()
+    with pytest.raises(schema.Blocked) as caught:
+        _green(k)
+    assert caught.value.code == "POLICY_BLOCKED"
+    with pytest.raises(schema.Blocked):
+        k.log("rejected", code="POLICY_BLOCKED", launched=False)
+    assert j.events.read_bytes() == original
+    valid = _journal(base, name="r2", standing=STANDING)
+    _green(valid)
+    assert len(valid.reserve(_plan(valid, "r2"), JOBS)["trials"]) == 6
+
+
+def test_expired_standing_budget_stops(tmp_path):
+    j = _journal(tmp_path.resolve(), standing={"budget_id": "B0", "expires_on": "2000-01-01"})
+    _green(j)
+    with pytest.raises(schema.Blocked) as caught:
+        j.reserve(_plan(j), JOBS)
+    assert caught.value.code == "BUDGET_EXCEEDED"
+
+
+@pytest.mark.parametrize("extra", [{"expires_on": "2999-12-31"}, {"budget_id": "B1", "expires_on": "明年"},
+                                   {"budget_id": "B1"}])
+def test_standing_budget_needs_id_and_valid_expiry(tmp_path, extra):
+    with pytest.raises(schema.Blocked):
+        _journal(tmp_path.resolve(), standing=extra)
+
+
+@pytest.mark.parametrize("date", ["29991231", "2999-W01-2", "2999-02-29", "2999-9-1"])
+def test_standing_requires_a_calendar_day_in_canonical_form(tmp_path, date):
+    with pytest.raises(schema.Blocked):
+        _journal(tmp_path.resolve(), standing={**STANDING, "expires_on": date})
+
+
+def test_balance_includes_prior_round_and_pending_reservations(tmp_path):
+    base = tmp_path.resolve()
+    j = _journal(base, name="r1", standing=STANDING)
+    _green(j)
+    _complete(j, _plan(j, "r1"))
+    k = _journal(base, name="r2", standing=STANDING)
+    _green(k)
+    frozen = _plan(k, "r2")
+    assert remaining(k.snapshot(), k.policy)["remaining_trials"] == 6
+    jobs = k.reserve(frozen, JOBS)["trials"]
+    _settle(k, "r2", jobs[0], code="INFRA_ERROR")
+    bal = remaining(k.snapshot(), k.policy)
+    assert bal["remaining_trials"] == 0 and bal["budget_id"] == "B1"
+    assert bal["used"]["launched_trials"] == 7 and bal["used"]["reserved_trials"] == 5
+    assert bal["used"]["queries"] == 2 and not bal["expired"]
+
+
+def test_expired_budget_can_still_be_audited(tmp_path):
+    j = _journal(tmp_path.resolve(), standing={**STANDING, "expires_on": "2000-12-31"})
+    _green(j)
+    result = views.summary(j.snapshot(), j.policy)
+    assert result["budget"] == "expired" and result["allowance"]["expired"]
+
+
+def test_transactions_cannot_be_assigned_to_another_budget(tmp_path):
+    j = _journal(tmp_path.resolve(), standing=STANDING)
+    _green(j)
+    frozen = _plan(j)
+    j.reserve(frozen, JOBS)
+    rows = j.snapshot()
+    rows[-1]["budget_id"] = "B2"
+    rows[-1]["sha256"] = schema.digest({k: v for k, v in rows[-1].items() if k != "sha256"})
+    with pytest.raises(schema.Blocked):
+        validate(rows)
+
+
+def test_expiry_between_reservation_and_dispatch_does_not_charge(tmp_path, monkeypatch):
+    """跨过有效期后尚未启动的预留须释放，已启动的确认仍可被结算。"""
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+    from rsi import dag_ledger
+
+    j = _journal(tmp_path.resolve(), standing=STANDING)
+    _green(j)
+    frozen = _plan(j)
+    trial, *pending = j.reserve(frozen, JOBS)["trials"]
+    identity = {k: trial[k] for k in ("trial_id", "arm", "seed")}
+    j.log("started", card_id=frozen["card_id"], **identity, slot=None)
+    monkeypatch.setattr(dag_ledger, "datetime", SimpleNamespace(now=lambda tz: datetime(3000, 1, 1, tzinfo=timezone.utc)))
+    with pytest.raises(schema.Blocked, match="到期"):
+        j.check_expiry()
+    j.log("settled", card_id=frozen["card_id"], **identity, code="DONE", launched=True, card_hours=0.)
+    for t in pending:
+        _settle(j, frozen["card_id"], t, launched=False, code="BUDGET_EXCEEDED")
+    bal = remaining(j.snapshot(), j.policy)
+    assert bal["expired"] and bal["used"]["launched_trials"] == 1 and bal["used"]["reserved_trials"] == 0

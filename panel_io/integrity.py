@@ -1,7 +1,8 @@
 """00§5.1 的双清单哈希核对。
 
-**受保护组件。** 本模块属于受保护包（00§5.1、03§5）。按 00§5.2#1，它只能由受保护组件
-维护者修改；本版由 Agent 起草，须经维护者和另一名评审人复核后再采用，不得原样提交。
+**受保护组件。** 本模块属于受保护包（00§5.1、03§5）。按 00§5.2#1@1.1，只有受保护组件维护者
+能采纳修改；本版的外网档支持由开发会话起草，须经一名非起草者的评审人复核、通过验收样例后由
+维护者采纳。运行中的 RSI 代理不能起草。
 
 两份清单分开管理，评测器和 RSI 驱动每次启动都核对两份（00§5.1 保护方式 1）：
 
@@ -29,8 +30,9 @@
   （`contracts/README.md` 的启用条件）；正式模式（`formal=True`）下直接拒绝。
 
 `ENV_LOCK` 另做一项：与实际环境逐项核对（03§2：启动器每次启动核对，不一致就拒绝运行）。
-格式也是本模块的决定，与 `pip install --no-deps -r` 兼容（07§1.3），平台信息写成注释：
+格式也是本模块的决定，与 `pip install --no-deps -r` 兼容（07§1.3），档位和平台信息写成注释：
 
+    # profile: intranet
     # os: Linux
     # arch: aarch64
     # glibc: 2.34
@@ -40,6 +42,9 @@
     numpy==1.26.4
     ...
 
+档位 `profile` 必须写，取 `external`（外网档）或 `intranet`（回网档），见 00§5.1@1.1。没有 NPU 的
+外网档把 `npu`、`cann` 写成 `none`，核对时实际也必须探测不到 NPU；写了具体型号或版本而实际
+探测不到，仍报「无法确认」并拒绝运行。
 六个平台字段都必须写；依赖只能写 `名字==版本`，白名单九项中除标准库外的八项必须在列。
 逐项核对：平台字段与实际值完全相等；锁里每个包都已安装且版本完全相等。实际环境里锁外的包
 不算错（03§2 的白名单约束的是 import，`doctor` 另查），只在报告里列出数目。
@@ -93,6 +98,13 @@ _CONTRACT_HEAD = re.compile(r"^版本 (\S+) ·")
 #: ENV_LOCK 必须写明的平台字段（03§2：操作系统、架构、glibc、NPU 型号、CANN 版本、Python 版本）。
 ENV_FIELDS: tuple[str, ...] = ("os", "arch", "glibc", "python", "npu", "cann")
 
+#: 00§5.1@1.1 的两个发布档位。外网档只用于公开数据上的正式判定，回网和上线只认回网档。
+PROFILES: tuple[str, ...] = ("external", "intranet")
+
+#: 只有这两项可以写 `none`，表示该环境没有 NPU（03§2@1.1）。
+NONE_ALLOWED: tuple[str, ...] = ("npu", "cann")
+NONE = "none"
+
 #: 03§2 依赖白名单里标准库以外的八项，按发行包名。`tests/test_integrity.py` 核对它与
 #: `tools.env_policy.DEPENDENCIES` 一致；这里不 import tools，受保护包不依赖模型包外的代码。
 WHITELIST_DISTS: tuple[str, ...] = (
@@ -127,6 +139,7 @@ class EnvResult:
     env_id: str | None
     n_packages: int
     n_unlocked_installed: int
+    profile: str | None = None
 
 
 @dataclass(frozen=True)
@@ -295,7 +308,7 @@ def normalize_dist(name: str) -> str:
 
 
 def parse_env_lock(path: Path) -> tuple[dict[str, str], dict[str, str]]:
-    """读 ENV_LOCK，返回（平台字段, {规范化包名: 版本}）。格式不对直接报错（00§2#7）。"""
+    """读 ENV_LOCK，返回（档位与平台字段, {规范化包名: 版本}）。格式不对直接报错（00§2#7）。"""
     try:
         text = path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -308,7 +321,7 @@ def parse_env_lock(path: Path) -> tuple[dict[str, str], dict[str, str]]:
             continue
         if line.startswith("#"):
             m = _ENV_FIELD.match(line)
-            if m and m.group(1) in ENV_FIELDS:
+            if m and m.group(1) in (*ENV_FIELDS, "profile"):
                 if m.group(1) in fields:
                     raise IntegrityError(f"03§2：ENV_LOCK 重复写了 {m.group(1)}")
                 fields[m.group(1)] = m.group(2)
@@ -320,10 +333,21 @@ def parse_env_lock(path: Path) -> tuple[dict[str, str], dict[str, str]]:
         if name in pins:
             raise IntegrityError(f"03§2：ENV_LOCK 重复锁定 {m.group(1)}")
         pins[name] = m.group(2)
+    if fields.get("profile") not in PROFILES:
+        raise IntegrityError("03§2@1.1：ENV_LOCK 须写明档位 `# profile: external` 或 `# profile: intranet`")
     missing_fields = [f for f in ENV_FIELDS if f not in fields]
     if missing_fields:
         raise IntegrityError("03§2：ENV_LOCK 缺少平台字段 " + "、".join(missing_fields))
-    missing_deps = [d for d in WHITELIST_DISTS if d not in pins]
+    bad_none = [f for f in ENV_FIELDS if fields[f] == NONE and f not in NONE_ALLOWED]
+    if bad_none:
+        raise IntegrityError("03§2@1.1：只有 npu、cann 可以写 none，" + "、".join(bad_none) + " 必须写实际值")
+    if (fields["npu"] == NONE) != (fields["cann"] == NONE):
+        raise IntegrityError("03§2@1.1：npu 与 cann 须同时为 none 或同时写实际值")
+    if fields["profile"] == "intranet" and fields["npu"] == NONE:
+        raise IntegrityError("03§2@1.1：回网档须写明内网的 NPU 型号和 CANN 版本")
+    # 03§2@1.1：没有 NPU 的外网档不装 torch_npu，也就不锁它。
+    required = [d for d in WHITELIST_DISTS if not (d == "torch-npu" and fields["npu"] == NONE)]
+    missing_deps = [d for d in required if d not in pins]
     if missing_deps:
         raise IntegrityError("03§2：ENV_LOCK 没有锁定白名单依赖 " + "、".join(missing_deps))
     return fields, pins
@@ -391,7 +415,11 @@ def verify_env_lock(root: Path, actual: Environment | None = None) -> EnvResult 
     problems: list[str] = []
     for key in ENV_FIELDS:
         got = env.fields.get(key)
-        if got is None:
+        if fields[key] == NONE:
+            # 03§2@1.1：锁写 none 表示没有 NPU；实际探测到卡说明环境与锁不符。
+            if got is not None:
+                problems.append(f"{key}：锁定 none，实际 {got}")
+        elif got is None:
             problems.append(f"{key}：锁定 {fields[key]}，实际无法确认")
         elif got != fields[key]:
             problems.append(f"{key}：锁定 {fields[key]}，实际 {got}")
@@ -404,7 +432,7 @@ def verify_env_lock(root: Path, actual: Environment | None = None) -> EnvResult 
     if problems:
         raise IntegrityError("03§2：实际环境与 ENV_LOCK 不一致，拒绝运行：" + "；".join(problems))
     unlocked = len(set(env.packages) - set(pins))
-    return EnvResult(True, sha256_file(path), len(pins), unlocked)
+    return EnvResult(True, sha256_file(path), len(pins), unlocked, fields["profile"])
 
 
 def check(root: Path | None = None, *, formal: bool = False, actual: Environment | None = None) -> IntegrityReport:

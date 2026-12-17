@@ -95,6 +95,7 @@ def _trial(runtime, journal, plan, job, slot):
         verify(runtime, policy, plan)
         with journal.locked() as rows:
             journal.ready(rows)
+            journal.check_expiry()
             journal._append(rows, "started", **identity, slot=slot)
         require(not folder.exists(), "03§5.1：运行目录已存在", "PREMISE_FAILED")
         args = ["--seed", seed, "--devices", 1, "--recipe", path]

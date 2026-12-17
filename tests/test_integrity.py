@@ -33,8 +33,10 @@ LOCK_FIELDS = {
 LOCK_PINS = {**{d: "1.0" for d in WHITELIST_DISTS}, "typing-extensions": "4.12.2"}
 
 
-def _lock_text(fields: dict[str, str] = LOCK_FIELDS, pins: dict[str, str] = LOCK_PINS) -> str:
-    head = [f"# {k}: {v}" for k, v in fields.items()]
+def _lock_text(
+    fields: dict[str, str] = LOCK_FIELDS, pins: dict[str, str] = LOCK_PINS, profile: str | None = "intranet"
+) -> str:
+    head = ([f"# profile: {profile}"] if profile else []) + [f"# {k}: {v}" for k, v in fields.items()]
     body = [f"{k}=={v}" for k, v in pins.items()]
     return "\n".join(["# 已知冲突：无", *head, *body]) + "\n"
 
@@ -511,3 +513,48 @@ def test_actual_environment_probe_on_this_machine() -> None:
     assert env.fields["cann"] is None
     assert env.packages and all(k == integrity.normalize_dist(k) for k in env.packages)
     assert "pytest" in env.packages
+
+
+# ---- 03§2@1.1：档位与无 NPU 的外网档 ----
+
+NO_NPU = {**LOCK_FIELDS, "npu": "none", "cann": "none"}
+
+
+def _lock_repo(tmp_path: Path, text: str) -> Path:
+    _write(tmp_path / "contracts" / ENV_LOCK, text)
+    return tmp_path
+
+
+def test_external_lock_without_npu_matches_a_machine_without_npu(tmp_path: Path) -> None:
+    repo = _lock_repo(tmp_path, _lock_text(fields=NO_NPU, profile="external"))
+    env = integrity.verify_env_lock(repo, _actual(npu=None, cann=None))
+    assert env is not None and env.profile == "external"
+
+
+def test_intranet_profile_is_reported(tmp_path: Path) -> None:
+    repo = _lock_repo(tmp_path, _lock_text())
+    env = integrity.verify_env_lock(repo, ACTUAL)
+    assert env is not None and env.profile == "intranet"
+
+
+def test_external_lock_without_npu_refuses_a_machine_with_npu(tmp_path: Path) -> None:
+    """锁写 none 而实际探测到卡：环境与锁不符，不能当成「没写就不查」。"""
+    repo = _lock_repo(tmp_path, _lock_text(fields=NO_NPU, profile="external"))
+    with pytest.raises(IntegrityError, match="npu：锁定 none，实际 Ascend910B4"):
+        integrity.verify_env_lock(repo, ACTUAL)
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        (_lock_text(profile=None), "须写明档位"),
+        (_lock_text(profile="release"), "须写明档位"),
+        (_lock_text(fields=NO_NPU, profile="intranet"), "回网档须写明内网的 NPU"),
+        (_lock_text(fields={**LOCK_FIELDS, "npu": "none"}, profile="external"), "须同时为 none"),
+        (_lock_text(fields={**NO_NPU, "glibc": "none"}, profile="external"), "glibc 必须写实际值"),
+    ],
+)
+def test_bad_profile_or_none_is_refused(tmp_path: Path, text: str, match: str) -> None:
+    repo = _lock_repo(tmp_path, text)
+    with pytest.raises(IntegrityError, match=match):
+        integrity.verify_env_lock(repo, _actual(npu=None, cann=None))

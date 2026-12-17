@@ -32,7 +32,7 @@ def deployment(tmp_path, monkeypatch):
     files["tools/doctor.py"] = _write(code / "tools/doctor.py", b"")
     env_id = files[name]["sha256"]
     env = base / "envs" / env_id
-    common = {"format": 1, "lock": name, "profile": "release", "env_id": env_id}
+    common = {"format": 1, "lock": name, "profile": "release", "release_profile": "external", "env_id": env_id}
     schema.save(code / ".installed.json", dict(common, kind="code", version=code.name,
                                                commit="abcdef0" + "0" * 33, files=files))
     schema.save(env / ".installed.json", dict(common, kind="env", files={name: _write(env / name, b"lock\n")}))
@@ -136,3 +136,20 @@ def test_release_attachment_must_match_both_installed_locks(deployment):
     with pytest.raises(schema.Blocked, match="安装环境锁"):
         guard.preflight(code, formal=True, trust=trust)
     assert calls == []
+
+
+@pytest.mark.parametrize("profile", [None, "intranet", "development"])
+def test_environment_release_profile_must_match_code_before_loading(deployment, profile):
+    code, env, trust, _, calls = deployment
+    _change_marker(env, release_profile=profile)
+    with pytest.raises(schema.Blocked, match="档位"):
+        guard.preflight(code, formal=True, trust=trust)
+    assert calls == []
+
+
+def test_checked_lock_profile_must_match_install_markers(deployment, monkeypatch):
+    code, _, trust, _, _ = deployment
+    env_id = schema.read(code / ".installed.json")["env_id"]
+    monkeypatch.setattr(guard, "_integrity", lambda *a, **kw: {"env": {"profile": "intranet", "env_id": env_id}})
+    with pytest.raises(schema.Blocked, match="档位"):
+        guard.preflight(code, formal=True, trust=trust)
