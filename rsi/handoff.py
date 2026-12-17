@@ -1,6 +1,6 @@
 """M9 §3、03 §4.2：从独立服务投递的只读材料推进一轮，重放不发第二个请求。
 
-这是编排端的文件接口。每次材料到达后调用一次。只有受保护服务能验签、登记和执行。
+这是编排端的文件接口。可单步调用或原地等待同一轮的两个响应。只有受保护服务能验签、登记和执行。
 请求是可核对的草案，不能充当批准。服务须跨调用、目录及故障重启按原轮次与请求去重。
 """
 
@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 from rsi import first_round, followup, followup_inputs, followup_study, frozen_control, guard, notes, study
 from rsi.dag_ledger import CODES
@@ -195,11 +196,42 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
                 packet_sha256=key, draft_id=result["id"], usage=result["usage"])
 
 
+def follow_inbox(*, wait_seconds=0, **paths):
+    """03 §4.2：已有批准的两次接续共用一个期限，只等响应，不补发丢失的请求。"""
+    deadline = time.monotonic() + number(wait_seconds, integer=True)
+    value = advance(**paths)
+    if not wait_seconds:
+        return value
+    inbox, work = paths["inbox"], paths["work"]
+    for stage in ("tune", "study"):
+        if value["state"] != "awaiting_" + stage:
+            continue
+        # 等待期间只看约定的文件是否已投递。避免每隔几秒再次核验整份安装包和面板。
+        reply = inbox / (stage + "-response.json")
+        while not plain(reply).exists():
+            if stage == "tune":
+                _policy(not plain(inbox / "study-response.json").exists(), "选树前收到了整轮结果")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return dict(value, timed_out=True)
+            time.sleep(min(remaining, 2.0))
+        # 不能把程序等待期间的目录丢失当成首次启动。阶段切换时重走全部预检和幂等校验。
+        prior = ["allocation.json", "tune.json"]
+        if stage == "study":
+            prior.extend(["tune-response.json", "study.json"])
+        _policy(all(plain(work / name).is_file() for name in prior), "本轮的请求或已接收材料丢失")
+        value = advance(**paths)
+        _policy(value["state"] == "draft_checked" or stage == "tune" and value["state"] == "awaiting_study",
+                "已投递的响应在核验中消失或状态倒退")
+    return value
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("code-root", "trust-root", "inbox", "work-root", "evidence", "catalog", "views", "ledger-root"):
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--next-out", type=Path, help="整轮复核后自动输出后续假设，不执行或继承额度")
+    p.add_argument("--wait-seconds", type=int, default=0, help="同一轮等待两次只读投递的总秒数，默认不等待")
     for name in ("parent-graph", "parent-packet", "parent-ledger"):
         p.add_argument("--" + name, type=Path)
     p.add_argument("--parent-packet-sha256")
@@ -210,9 +242,9 @@ def main(argv=None):
                      packet_sha256=a.parent_packet_sha256, catalog_sha256=a.catalog_sha256)
         if all(v is None for v in prior.values()):
             prior = None
-        value = advance(code=a.code_root, trust=a.trust_root, inbox=a.inbox, work=a.work_root,
-                        evidence=a.evidence, catalog=a.catalog, views=a.views, ledger=a.ledger_root,
-                        next_out=a.next_out, prior=prior)
+        value = follow_inbox(code=a.code_root, trust=a.trust_root, inbox=a.inbox, work=a.work_root,
+                             evidence=a.evidence, catalog=a.catalog, views=a.views, ledger=a.ledger_root,
+                             next_out=a.next_out, prior=prior, wait_seconds=a.wait_seconds)
     except (KeyError, IndexError, TypeError, ValueError, OSError, AttributeError, RuntimeError,
             subprocess.SubprocessError) as exc:
         code = exc.code if isinstance(exc, Blocked) else "PREMISE_FAILED"

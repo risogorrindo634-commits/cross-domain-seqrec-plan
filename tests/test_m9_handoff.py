@@ -227,3 +227,116 @@ def test_cli_preflight_refuses_checkout_before_reading_untrusted_material(tmp_pa
     monkeypatch.setattr(handoff, "_input", lambda *a: pytest.fail("未验发布材料就读取了计划"))
     assert handoff.main(args) == 2
     assert json.loads(capsys.readouterr().out)["state"] == "blocked"
+
+
+class DeliveryClock:
+    """模拟受控服务的投递时刻，避免测试依赖设备、真实时间或线程调度。"""
+
+    def __init__(self, monkeypatch, deliver_at):
+        self.now = 0
+        self.deliver_at = deliver_at
+        monkeypatch.setattr(handoff, "time", self)
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        assert 0 < seconds <= 2
+        self.now += seconds
+        self.deliver_at(self.now)
+
+
+@pytest.mark.parametrize("vq", [False, True])
+def test_wait_once_rechecks_each_stage_without_reissuing(tmp_path, monkeypatch, vq):
+    paths, trials, data = prepare(tmp_path, monkeypatch, vq)
+    work = paths["work"]
+    external = handoff._external
+    checks = []
+
+    def dispatch(now):
+        if now == 4:
+            assert not (work / "study.json").exists()
+            deliver(paths, "tune", trials)
+        if now == 6:
+            assert (work / "tune-response.json").is_file()
+            deliver(paths, "study", data)
+
+    clock = DeliveryClock(monkeypatch, dispatch)
+    monkeypatch.setattr(handoff, "_external", lambda *a: checks.append(clock.now) or external(*a))
+    result = handoff.follow_inbox(**paths, wait_seconds=8)
+    assert checks == [0, 4, 6]
+    assert result["state"] == "draft_checked" and result["usage"] == data["usage"]
+    before = snapshot(tmp_path)
+    assert handoff.follow_inbox(**paths, wait_seconds=8) == result
+    assert clock.now == 6 and before == snapshot(tmp_path)
+
+
+def test_wait_limit_shared_across_stages_and_restart(tmp_path, monkeypatch):
+    paths, trials, data = prepare(tmp_path, monkeypatch)
+    clock = DeliveryClock(monkeypatch, lambda now: deliver(paths, "tune", trials) if now == 2 else None)
+    state = handoff.follow_inbox(**paths, wait_seconds=3)
+    assert clock.now == 3 and state.pop("timed_out") is True
+    assert state["state"] == "awaiting_study" and not state["training_authorized"]
+    before = snapshot(tmp_path)
+    assert handoff.follow_inbox(**paths) == state and before == snapshot(tmp_path)
+    assert not paths["ledger"].exists()
+    clock.deliver_at = lambda now: deliver(paths, "study", data)
+    final = handoff.follow_inbox(**paths, wait_seconds=2)
+    assert final["state"] == "draft_checked" and clock.now == 5
+
+
+@pytest.mark.parametrize("bad", [-1, False, 0.5, "9", 2**54])
+def test_bad_wait_before_writing(tmp_path, monkeypatch, bad):
+    monkeypatch.setattr(handoff, "advance", lambda **kw: pytest.fail("参数错误时不能写请求"))
+    with pytest.raises(schema.Blocked):
+        handoff.follow_inbox(wait_seconds=bad)
+
+
+@pytest.mark.parametrize("issue", ["failed", "missing", "early", "change", "link", "unverified"])
+def test_wait_does_not_retry_failures_or_tampering(tmp_path, monkeypatch, issue):
+    paths, trials, _ = prepare(tmp_path, monkeypatch)
+    work, inbox = paths["work"], paths["inbox"]
+
+    def dispatch(now):
+        assert now == 2
+        if issue == "failed":
+            deliver(paths, "tune", None, code="BUDGET_EXCEEDED")
+        elif issue == "early":
+            write(inbox / "study-response.json", {})
+        else:
+            deliver(paths, "tune", trials)
+            if issue == "missing":
+                (work / "tune.json").unlink()
+            elif issue == "change":
+                path = inbox / "allocation.json"
+                write(path, dict(schema.read(path), authorization_sha256="a"*64))
+            elif issue == "link":
+                path = inbox / "tune-response.json"
+                path.rename(inbox / "alias")
+                path.symlink_to(inbox / "alias")
+            else:
+                def refuse(*args):
+                    raise schema.Blocked("00 §5.1：发布版本不再可信")
+                monkeypatch.setattr(handoff, "_external", refuse)
+
+    DeliveryClock(monkeypatch, dispatch)
+    with pytest.raises(schema.Blocked) as err:
+        handoff.follow_inbox(**paths, wait_seconds=20)
+    assert not (work / "study.json").exists() and not paths["ledger"].exists()
+    if issue == "failed":
+        assert err.value.code == "BUDGET_EXCEEDED"
+    if issue == "missing":
+        assert not (work / "tune.json").exists()
+
+
+def test_cli_wait_timeout(tmp_path, monkeypatch, capsys):
+    paths, _, _ = prepare(tmp_path, monkeypatch)
+    args = ["--wait-seconds", "5"]
+    for key, path in paths.items():
+        name = key + "-root" if key in ("code", "trust", "work", "ledger") else key
+        args.extend(["--" + name, str(path)])
+    clock = DeliveryClock(monkeypatch, lambda now: None)
+    assert handoff.main(args) == 0
+    value = json.loads(capsys.readouterr().out)
+    assert value["state"] == "awaiting_tune" and value["timed_out"] and clock.now == 5
+    assert value["training_authorized"] is value["registrable"] is False
