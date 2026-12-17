@@ -26,8 +26,8 @@ from ledger.usage import UsageLedger
 from panel_io.meta import PanelMeta
 from panel_io.repertoire import INTERVAL_FIELDS, INTERVAL_WIDTH, TRAIN_ENDS, WIDTH
 from panel_io.views import verify_view
-from rsi import parallel, repertoire as audit
-from rsi.run import atomic, read
+from m8_replay import parallel, repertoire as audit
+from m8_replay.run import atomic, read
 
 
 @pytest.fixture(scope="module")
@@ -91,7 +91,7 @@ def fitted(panels, tmp_path_factory):
 def fit_pair(root, tmp_path, arm, *, augmented=False):
     path = root / "train"
     tree = tmp_path / "baseline"
-    subprocess.run([sys.executable, "-m", "rsi.repertoire", "fit", "--train", str(path),
+    subprocess.run([sys.executable, "-m", "m8_replay.repertoire", "fit", "--train", str(path),
                     "--out", str(tree), "--seed", "17", *(["--augmented"] if augmented else [])], check=True)
     assert {p.name for p in tree.iterdir()} == {trees.TREE_FILE, "train_report.json"}
     args = [tok for a in TRAIN_ENDS for tok in ("--panel", str(path / a))]
@@ -181,7 +181,7 @@ def test_reject_overreach(panels, tmp_path):
 
 def test_runtime_isolation():
     # 即使完整套件已导入 torch，树进程也不能连带载入另一个运行时。
-    script = "import sys, rsi.repertoire, gbdt.repertoire; assert 'torch' not in sys.modules"
+    script = "import sys, m8_replay.repertoire, gbdt.repertoire; assert 'torch' not in sys.modules"
     subprocess.run([sys.executable, "-c", script], check=True)
 
 

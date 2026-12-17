@@ -1,0 +1,132 @@
+"""07§1、§6：代码包和环境包的交付边界及反例。"""
+
+import hashlib
+import json
+import subprocess
+import zipfile
+
+import pytest
+
+from tools import bundle, doctor, offline
+from tools.env_policy import WRITABLE_DIRS
+
+
+LOCK = b"# profile: development\n# os: Linux\n# arch: aarch64\n# python: 3.12.1\nnumpy==1.0\n"
+
+
+@pytest.fixture
+def repo(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for name in ["train.py", "predict.py", "ledger/usage.py", "recipes/first.json", "rsi/cli.py",
+                 "recipes/auto/draft.json", "tests/test_demo.py", "tools/m9_fixture.py", "out/leak.json"]:
+        p = repo / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(name.encode() + b"\r\n")
+    for args in [["init", "-q"], ["-c", "core.autocrlf=false", "add", "."],
+                 ["-c", "user.name=test", "-c", "user.email=test@invalid", "commit", "-qm", "M9"]]:
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    (tmp_path / "dev.lock").write_bytes(LOCK)
+    return repo
+
+
+def code(repo, suffix, *, serial=1):
+    archive = repo.parent / f"{suffix}.zip"
+    args = ["code", "--repo", str(repo), "--dev-lock", str(repo.parent / "dev.lock"),
+            "--serial", str(serial), "--out", str(archive)]
+    assert bundle.main(args) == 0
+    return archive
+
+
+def test_commit_is_the_only_code_input(repo):
+    first = code(repo, "first")
+    (repo / "train.py").write_text("未提交的实验")
+    (repo / "recipes/unreleased.json").write_text("不应出现")
+    second = code(repo, "second")
+    assert first.read_bytes() == second.read_bytes()
+    digest = offline.file_hash(first)
+    info = offline.verify(first, digest)
+    assert info["env_id"] == hashlib.sha256(LOCK).hexdigest()
+    assert info["profile"] == "development"
+    assert set(info["blobs"]) == {"train.py", "predict.py", "ledger/usage.py", "recipes/first.json"}
+    assert set(info["files"]) == set(info["blobs"]) | {"development.lock"}
+    with zipfile.ZipFile(first) as z:
+        assert z.read("train.py") == b"train.py\r\n"
+    with pytest.raises(ValueError, match="摘要"):
+        offline.verify(first, "0" * 64)
+    with zipfile.ZipFile(second, "a") as z:
+        z.writestr("extra", b"")
+    with pytest.raises(ValueError):
+        offline.verify(second, offline.file_hash(second))
+
+
+@pytest.mark.parametrize("name", ["../x", "/root", "a//b", "a/./b", "a\\b", "a/../x", ".installed.json", "c:/z"])
+def test_archive_paths_are_explicit(name):
+    with pytest.raises(ValueError, match="07§6"):
+        offline.safe_name(name)
+
+
+def test_install_is_exclusive_and_does_not_fall_back_to_host(repo, tmp_path):
+    archive = code(repo, "code")
+    digest = offline.file_hash(archive)
+    root = tmp_path / "install"
+    dest = offline.install(archive, digest, root)
+    try:
+        with pytest.raises(ValueError, match="先安装环境包"):
+            offline.switch(root, dest.name)
+        assert not (root / "current").exists()
+        with pytest.raises(FileExistsError):
+            offline.install(archive, digest, root)
+        assert not (dest.stat().st_mode & 0o222)
+    finally:
+        for p in [dest, *dest.rglob("*")]:
+            if p.is_dir():
+                p.chmod(0o755)
+
+
+def test_unknown_lock_and_masquerading_as_a_release_are_refused(tmp_path):
+    for bad in (LOCK + b"--index-url file\n", LOCK + b"numpy==2.0\n", LOCK.replace(b"==", b">="),
+                LOCK.replace(b"development", b"release")):
+        with pytest.raises(ValueError):
+            offline.read_lock(bad, "development")
+    with pytest.raises(ValueError):
+        offline.read_lock(LOCK, "release")
+    with pytest.raises(ValueError, match="00§5.1"):
+        bundle.release(tmp_path, {})
+
+
+def test_wheel_must_cover_every_pin_without_external_links(tmp_path):
+    mother = tmp_path / "runtime"
+    (mother / "bin").mkdir(parents=True)
+    exe = mother / "bin/python3"
+    exe.write_bytes(b"")
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    with zipfile.ZipFile(wheels / "demo.whl", "w") as z:
+        z.writestr("demo-1.dist-info/METADATA", "Name: demo\nVersion: 1\n")
+        z.writestr("demo/vendor/example.dist-info/METADATA", "Name: example\nVersion: 2\n")
+    assert set(bundle.environment(mother, wheels, {"demo": "1"})) == {"wheels/demo.whl", "python/bin/python3"}
+    for pins in ({"demo": "1", "other": "1"}, {"demo": "2"}, {}):
+        with pytest.raises(ValueError, match="07§1.3"):
+            bundle.environment(mother, wheels, pins)
+    (mother / "outside").symlink_to(wheels / "demo.whl")
+    with pytest.raises(ValueError, match="07§1.4"):
+        bundle.environment(mother, wheels, {"demo": "1"})
+
+
+def test_read_only_code_and_probes_are_independent(tmp_path, capsys):
+    old = tmp_path / "contracts/.doctor_write_probe"
+    old.parent.mkdir()
+    old.write_text("已有文件")
+    assert doctor.check_readonly_mount(tmp_path).status == "warn"
+    assert old.read_text() == "已有文件"
+    assert "ledger" not in WRITABLE_DIRS and "recipes/auto" in WRITABLE_DIRS
+    outside = tmp_path / "other"
+    outside.mkdir()
+    (tmp_path / "recipes").symlink_to(outside)
+    assert not doctor.check_writable_allowlist(tmp_path).ok
+    assert not (outside / "auto").exists()
+    assert doctor.main(["--integrity-only"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "development"
+    assert doctor.main(["--integrity-only", "--strict"]) != 0
+    assert "00§5.1" in capsys.readouterr().err

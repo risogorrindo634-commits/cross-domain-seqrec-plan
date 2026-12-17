@@ -32,6 +32,7 @@ import os
 import platform
 import re
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Iterator, Literal
@@ -234,13 +235,10 @@ def check_readonly_mount(root: Path) -> Check:
         d = root / name
         if not d.is_dir():
             return Check("只读挂载", "fail", f"{name}/ 不存在；M0 要求契约原文在仓里")
-        probe = d / ".doctor_write_probe"
-        try:
-            probe.write_text("x", encoding="utf-8")
-        except OSError:
-            continue
-        else:
-            probe.unlink(missing_ok=True)
+        # 00§5.1：只读检查本身也不能创建文件。目录不可写时仍须核对已有文件。
+        if d.is_symlink() or os.access(d, os.W_OK) or any(
+            p.is_symlink() or os.access(p, os.W_OK) for p in d.rglob("*")
+        ):
             writable.append(name)
     if writable:
         return Check(
@@ -258,10 +256,12 @@ def check_writable_allowlist(root: Path) -> Check:
     for name in WRITABLE_DIRS:
         d = root / name
         try:
+            if d.resolve() != root.resolve() / name:
+                raise OSError("03§1：白名单目录不能通过软链接指向别处")
             d.mkdir(parents=True, exist_ok=True)
-            probe = d / ".doctor_write_probe"
-            probe.write_text("x", encoding="utf-8")
-            probe.unlink()
+            # 并发自检不能互删探针，也不能覆盖工作目录里的同名文件。
+            with tempfile.NamedTemporaryFile(dir=d, prefix=".doctor_") as probe:
+                probe.write(b"x")
         except OSError as exc:
             bad.append(f"- {name}/: 写不了（{exc.__class__.__name__}）")
     if bad:
@@ -371,7 +371,7 @@ def check_integrity(root: Path) -> Check:
     return Check(name, "pass", "两份清单与磁盘一致，实际环境与 ENV_LOCK 一致", items)
 
 
-def run_checks(root: Path | None = None, *, strict: bool = False) -> list[Check]:
+def run_checks(root: Path | None = None, *, strict: bool = False, work_root: Path | None = None) -> list[Check]:
     root = root or repo_root()
     checks = [
         check_python(),
@@ -379,7 +379,7 @@ def run_checks(root: Path | None = None, *, strict: bool = False) -> list[Check]
         check_imports(root),
         check_readonly_mount(root),
         check_no_writes_to_readonly(root),
-        check_writable_allowlist(root),
+        check_writable_allowlist(work_root or root),
         check_no_hardcoded_paths(root),
         check_integrity(root),
         *check_npu(),
@@ -399,9 +399,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--strict", action="store_true", help="警告也算失败，部署环境用这个")
     parser.add_argument("--json", action="store_true", help="机器可读输出")
     parser.add_argument("--root", type=Path, default=None, help="仓库根，默认按本文件位置推")
+    parser.add_argument("--work-root", type=Path, help="07§1.7：写入探针的工作目录，允许代码只读安装")
+    parser.add_argument("--integrity-only", action="store_true", help="只返回 00§5.1 双清单及 03§2 环境核对 JSON")
     args = parser.parse_args(argv)
 
-    checks = run_checks(args.root, strict=args.strict)
+    if args.integrity_only:
+        root = args.root or repo_root()
+        try:
+            # RSI 只读机器可读的原始核验结果，不重复实现清单解析或依赖检查。
+            mod = _load_integrity(repo_root())
+            result = mod.check(root, formal=args.strict)
+        except (ValueError, OSError, RuntimeError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(json.dumps(result.to_json(), ensure_ascii=False))
+        return 0
+
+    checks = run_checks(args.root, strict=args.strict, work_root=args.work_root)
     failed = [c for c in checks if not c.ok]
 
     if args.json:

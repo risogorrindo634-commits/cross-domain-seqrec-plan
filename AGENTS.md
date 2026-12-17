@@ -125,20 +125,23 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 模型有多条输入路径，先查配方和 [Yambda 说明](YAMBDA.md)，不要只按里程碑推断启用的机制。
 [交叉评审回复](cross-review/2026-12-15-response.md) 逐项记录版本差异和未闭合的限制。
 
-- `ledger/` 仍兼有代码包和可写白名单项两种身份。两个执行器将运行账本写入显式输出目录的
-  `trials.json`。白名单由 `tools/env_policy.py` 定义。
+- `ledger/` 只是代码包（`UsageLedger`），已移出可写白名单。白名单由 `tools/env_policy.py` 的
+  `WRITABLE_DIRS` 定义（`out`、`runs`、`recipes/auto`、`tmp`）。M8 的执行器（`m8_replay/`）把运行账本写进
+  显式输出目录的 `trials.json`；M9 的 `rsi/` 把账本写进显式 `--ledger-root`，都在代码目录之外。
 - 00§5.1 的双清单核对和 03§2 的 `ENV_LOCK` 环境核对已在 `panel_io/integrity.py` 实现，但三个文件都还
   未到位，所以每次运行都是 `development`。CANN 版本的探测有意未实现，
   `ENV_LOCK` 到位后在昇腾机器上会报「无法确认」并拒绝运行，要由维护者在卡上补。
 - 启动器在 `launcher/`（03§1.1），评测器已按 02§6 前提 2 核对 `access_log.json`（`evaluator/access.py`）：
   签名密钥和登记目录只从 `panel-eval compare --key / --registry` 显式参数来，缺了就按两档处理——
   哈希清单齐全或 `--formal` 时拒绝判定，开发阶段只记 note 并把 `registrable` 压成 False。
-  `rsi/` 的执行器还直接调用 `train.py` / `predict.py`，没有改走启动器，所以它的产物现在都进不了正式判定。
+  M9 的 `rsi/` 经启动器训练和推理、经 `evaluator.cli compare` 判定，但只开放 `supervised` + `synthetic` + `cpu`，
+  宿主仍把开发回执标为不可登记（[M9-START.md](M9-START.md)）。M8 的旧执行器已移到 `m8_replay/`，仍直接调用
+  `train.py` / `predict.py`，只用于复现，产物进不了正式判定。
   真正的只读挂载、账号隔离和断网要靠部署。
 - 03 §4.1 的单卡显存上限默认是卡容量的 90%，推理吞吐在外网只登记、回内网再测；每轮总卡时由评审人写进
   计划文件（03§4.2）。CPU 的 `memory.peak_bytes` 为 `null`，不能据此通过单卡验收。
 - `UsageLedger` 中的非常规读取需显式打开开关、写明理由并登记。训练禁止读取测试标签的红线不变。
 - 通用 `train.py` 拒绝预训练面板和非零预训练轮数。单独准备的物品特征也不能当成此入口已支持预训练。
 
-M9 的 `rsi/` 目前只支持由人发起的 L0 试验，完整的自动晋级和谱系预算仍待实现。
+M9 的 `rsi/` 目前只开放受监督的合成闭环，自动晋级、真实锁定查询和融合搜索都不开放（M9-START.md）。
 自主级别从 L0 起且只能由人升级。所有试验的发起和合并都由人决定。

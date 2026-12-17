@@ -11,6 +11,7 @@ venv/
 # 运行产物：写白名单里的目录，不进版本库
 /out/
 /runs/
+/recipes/auto/
 /ledger/trials.jsonl
 /panel/
 /tmp/

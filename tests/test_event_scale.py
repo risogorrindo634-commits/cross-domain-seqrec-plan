@@ -155,7 +155,7 @@ def test_train_and_predict(example, mode, recipe, tmp_path):
 
 def test_verify_shared_inputs(example, tmp_path, fitted_tree):
     import shutil
-    from rsi.joint import check
+    from m8_replay.joint import check
 
     panel = example / "listens/5b/inference/A03"
     for seed in (17, 29, 43):

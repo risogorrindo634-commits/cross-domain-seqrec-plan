@@ -15,8 +15,8 @@ from gbdt.fusion import run as fuse
 from gbdt.yambda import read_matrix
 from panel_io.meta import PanelMeta
 from panel_io.views import verify_view
-from rsi.check import guard
-from rsi.run import TASK, atomic, digest, exclusive, file_hash, read
+from m8_replay.check import guard
+from m8_replay.run import TASK, atomic, digest, exclusive, file_hash, read
 from panel_io import integrity
 
 SEEDS = (17, 29, 43)
@@ -273,7 +273,7 @@ def evaluate(question, frozen, panel, predictions, out):
 
 
 if __name__ == "__main__":
-    integrity.require("rsi.holdout")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
+    integrity.require("m8_replay.holdout")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     parser = argparse.ArgumentParser()
     stages = parser.add_subparsers(required=True)
     for fn, keys in [

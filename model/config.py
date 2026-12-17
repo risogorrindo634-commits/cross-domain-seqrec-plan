@@ -4,9 +4,8 @@
 
 - **recipe 用 JSON。** 依赖白名单（03 §2）里没有 yaml。要写注释就用 `tomllib`，但 JSON
   够用，而且 `recipe_sha256` 取规范化字节的哈希，JSON 的规范化形式没有歧义。
-- **`recipe_sha256` 是配置的身份证。** 它进 `train_report.json`，用来认「这是哪一次
-  试验」和挡住 Agent 层的重复提议。它**不是**完整性核对：要求 1 去掉的是 `contracts/`
-  的哈希核对，和这个不是一回事。
+- **`recipe_sha256` 标识规范化配置。** 它写入 `train_report.json`，用于核对实际配方。
+  00§5.1 的双清单与 03§2 的环境锁由受保护入口独立核验。
 
 `ModelConfig` 里只放结构参数，`TrainConfig` 里只放训练流程参数。分开是因为 `predict`
 只需要前者：`--model` 目录里的 `config.json` 重建模型，不必知道当初用什么学习率。

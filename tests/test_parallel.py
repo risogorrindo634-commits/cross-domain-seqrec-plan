@@ -9,8 +9,8 @@ import pytest
 
 from panel_io.synth import SynthConfig, make_panel
 from panel_io.views import export_view
-from rsi import parallel
-from rsi.run import atomic, read
+from m8_replay import parallel
+from m8_replay.run import atomic, read
 
 
 @pytest.fixture
@@ -405,7 +405,7 @@ def test_source_manifest_without_panel(tmp_path, monkeypatch):
     # 这个检查本身不依赖面板存储或昇腾。
     source = parallel.source_manifest()
     assert {"train.py", "model/net.py", "adapters/vk.py", "panel_io/reader.py",
-            "ledger/usage.py", "evaluator/metrics.py", "rsi/parallel.py"} <= source.keys()
+            "ledger/usage.py", "evaluator/metrics.py", "m8_replay/parallel.py"} <= source.keys()
     assert all(not Path(name).is_absolute() and name.endswith(".py") for name in source)
     monkeypatch.setattr(parallel, "SOURCE_ROOT", tmp_path)
     for rel in source:

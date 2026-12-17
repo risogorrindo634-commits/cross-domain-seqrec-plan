@@ -8,9 +8,9 @@ from copy import deepcopy
 import pytest
 import test_parallel
 
-from rsi import parallel
-from rsi.budget import ancestry, summarize
-from rsi.run import atomic, file_hash, read
+from m8_replay import parallel
+from m8_replay.budget import ancestry, summarize
+from m8_replay.run import atomic, file_hash, read
 
 parallel_args = test_parallel.args
 complete = test_parallel.complete
@@ -267,7 +267,7 @@ def test_history_integrity(job, item, monkeypatch):
 
 
 def test_abort_during_round_write_stops_other_batches(job, monkeypatch):
-    from rsi import budget
+    from m8_replay import budget
 
     def fail(path, data):
         if path.name == "round.json" and data["batches"]:

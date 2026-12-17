@@ -13,7 +13,7 @@ from adapters.panels import build, mask_monthly
 from adapters.layout import VK, check_clusters
 from panel_io.validate import validate_panel
 from gbdt.yambda import read_matrix
-from rsi.check import guard
+from m8_replay.check import guard
 
 
 def test_uint8_and_boundary(tmp_path):
@@ -173,8 +173,8 @@ def test_guard_uses_vk_cutoffs():
 
 def test_holdout_does_not_fit_or_reuse_users(vk_panel, tmp_path, monkeypatch):
     from adapters import vk
-    from rsi.holdout import check_panel
-    from rsi.run import file_hash
+    from m8_replay.holdout import check_panel
+    from m8_replay.run import file_hash
 
     root = vk_panel.parent
     old = root / "weeks/clusters.json"

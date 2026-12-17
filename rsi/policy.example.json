@@ -1,0 +1,19 @@
+{
+  "schema_version": "rsi-policy-v1",
+  "round_id": "synthetic-01",
+  "mode": "supervised",
+  "scope": "synthetic",
+  "backend": "cpu",
+  "slots": [],
+  "task": "churn",
+  "dataset_form": "synth-weekly-v1",
+  "train_panels": ["synth/A00"],
+  "judge_anchors": ["synth/A01", "synth/A02"],
+  "seeds": [17, 29, 43],
+  "budget": {"max_card_hours": 0, "max_trials": 12, "soft_fraction": 0.8},
+  "limits": {"memory_bytes": null, "timeout_seconds": 300, "max_parallel": 2},
+  "gates": {"infra_window": 50, "infra_fraction": 0.15, "divergence_streak": 3, "repro_tolerance": 0.0001},
+  "n_boot": 1000,
+  "bootstrap_seed": 0,
+  "delta": 0.002
+}
