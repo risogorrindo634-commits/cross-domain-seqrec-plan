@@ -1,0 +1,189 @@
+"""M9 §3、03 §4.2：从独立服务投递的只读材料推进一轮，重放不发第二个请求。
+
+这是编排端的文件接口。每次材料到达后调用一次。只有受保护服务能验签、登记和执行。
+请求是可核对的草案，不能充当批准。服务须跨调用、目录及故障重启按原轮次与请求去重。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from rsi import first_round, guard, notes, study
+from rsi.dag_ledger import CODES
+from rsi.recorded import valid_hash
+from rsi.schema import Blocked, canonical, digest, fields, file_hash, identifier, number, plain, require, save
+
+
+def _policy(ok, why):
+    require(ok, "00§4–5、03§4.2：" + why, "POLICY_BLOCKED")
+
+
+def _external(code, trust):
+    """先由既有预检核验两包、可信副本、摘要、解释器和运行环境。"""
+    report, version, env = guard.preflight(code, formal=True, trust=trust)
+    _policy(report["status"] == "verified" and report["contract"]["version"] == "1.1"
+            and report["env"]["profile"] == "external" and report["env"]["env_id"] == env,
+            "仅接收 1.1 外网版")
+    _, lock, protected = guard._attachments()
+    package = report["protected"]["version"]
+    # 测试维护副本也可以通过完整性检查。测试代签永远不能被调用方用来申请真实研究。
+    test = (package.startswith("acceptance-")
+            or any(line.strip() == "# scope: acceptance-only" for line in (code / lock).read_text().splitlines()))
+    return dict(version=version, env_id=valid_hash(env), protected_sha256=file_hash(code / protected),
+                protected_version=package, test_only=test)
+
+
+def _immutable(path: Path) -> None:
+    """接收端不能靠自己写文件再 chmod 模拟独立投递。部署者还须保护挂载点和父目录。"""
+    _policy(plain(path).stat().st_uid != os.geteuid() and not os.access(path, os.W_OK),
+            "来件目录和凭据须由独立账号只读投递")
+
+
+def _input(inbox: Path, name: str):
+    path = plain(inbox / name)
+    _immutable(path)
+    return first_round._document(path)
+
+
+def _check_allocation(permit, release):
+    fields(permit, "schema_version scope round_id authorization_sha256 study_sha256 version env_id "
+                   "protected_version protected_sha256 max_card_hours include_vq")
+    _policy(permit["schema_version"] == "m9-allocation-v1" and permit["scope"] in ("synthetic", "development")
+            and (not release["test_only"] or permit["scope"] == "synthetic"), "范围或测试档不符")
+    _policy(all(permit[k] == release[k] for k in ("version", "env_id", "protected_version", "protected_sha256")),
+            "发布版本或环境与预算所指对象不一致")
+    identifier(permit["round_id"])
+    valid_hash(permit["authorization_sha256"])
+    valid_hash(permit["study_sha256"])
+    _policy(number(permit["max_card_hours"]) > 0 and type(permit["include_vq"]) is bool,
+            "缺整轮预算或研究范围")
+
+
+def _request(stage: str, permit: dict, graph: dict, parent: str | None):
+    _policy(graph["round_id"] == permit["round_id"] and graph["study_sha256"] == permit["study_sha256"]
+            and graph["max_card_hours"] == permit["max_card_hours"]
+            and (graph["matrix_sha256"] is not None) == permit["include_vq"],
+            "不得更换轮次、卡时、视图、模型或消融范围")
+    body = dict(schema_version="m9-intent-v1", stage=stage, allocation_sha256=digest(permit),
+                parent_response_sha256=parent, graph=graph, training_authorized=False, registrable=False)
+    return dict(body, request_sha256=digest(body))
+
+
+def _publish(path, value):
+    if plain(path).exists():
+        _policy(path.is_file() and path.stat().st_nlink == 1, "请求或已验材料含文件别名")
+    save(path, value)
+
+
+def _response(inbox, work, stage, request):
+    """回执先核对请求再读取。失败保留原状，禁止借“恢复”另发一次。"""
+    sent = plain(work / (stage + ".json"))
+    received = plain(work / (stage + "-response.json"))
+    answer = plain(inbox / (stage + "-response.json"))
+    if not sent.exists():
+        _policy(not answer.exists() and not received.exists(), "未提交请求却已出现响应")
+    _publish(sent, request)
+    if not answer.exists():
+        _policy(not received.exists(), "已接收的响应从只读投递中消失")
+        return None
+    doc = _input(inbox, answer.name)
+    fields(doc, "schema_version request_sha256 code payload_sha256 payload")
+    _policy(doc["schema_version"] == "m9-response-v1" and doc["request_sha256"] == request["request_sha256"]
+            and doc["code"] in CODES
+            and doc["payload_sha256"] == hashlib.sha256(canonical(doc["payload"]) + b"\n").hexdigest(),
+            "响应缺少对应请求或负载摘要错误")
+    if doc["code"] != "DONE":
+        _policy(doc["payload"] is None, "失败响应只能返回状态")
+        _publish(received, doc)
+        raise Blocked("03§4.2：独立服务未完成本阶段，禁止重发", doc["code"])
+    _policy(isinstance(doc["payload"], dict), "缺少独立回传")
+    # 已接收的文件必须保持一致。成功响应经下面的业务检查后才归档。
+    if received.exists():
+        _publish(received, doc)
+    return doc
+
+
+def _bind_records(tune, trials, packet):
+    # 复用的是训练侧已经选定的具体运行，不能以同名配方新训练一份替换调参证据。
+    hashes = {r["fingerprint"]: r["record_sha256"] for r in packet["jobs"]}
+    inputs = {(j["arm"], j["seed"]): hashes[j["fingerprint"]] for j in tune["jobs"]}
+    _policy(inputs == {(t["arm"], t["seed"]): t["record_sha256"] for t in trials["trials"]},
+            "树调参与整轮回传的训练记录不相同")
+
+
+def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path, catalog: Path,
+            views: Path, ledger: Path) -> dict:
+    """检查服务给出的额度快照与范围。缺响应时返回在等的那一项，不阻塞、不自行执行。"""
+    code, trust, inbox, work, evidence, catalog, views, ledger = map(
+        plain, (code, trust, inbox, work, evidence, catalog, views, ledger))
+    for path in (code, trust, inbox, guard.SOURCE, evidence, catalog, views):
+        guard.disjoint(plain(path), work, ledger)
+    guard.disjoint(code, trust, inbox, views)
+    release = _external(code, trust)
+    _policy(inbox.is_dir(), "独立投递位置必须为目录")
+    _immutable(inbox)
+    _immutable(inbox.parent)
+    permit = _input(inbox, "allocation.json")
+    _check_allocation(permit, release)
+    settings = dict(code=code, views=views, evidence=first_round._document(evidence),
+                    catalog=first_round._document(catalog), round_id=permit["round_id"],
+                    max_card_hours=permit["max_card_hours"], include_vq=permit["include_vq"])
+    tune = study.build(**settings)
+    request = _request("tune", permit, tune, None)
+    summary = dict(scope=permit["scope"], round_id=permit["round_id"], study_sha256=tune["study_sha256"],
+                   registrable=False, promoted=False, training_authorized=False)
+    _policy(not (plain(inbox / "study-response.json").exists() or plain(work / "study.json").exists())
+            or plain(inbox / "tune-response.json").is_file(), "训练选参响应缺失或阶段顺序错误")
+    _publish(work / "allocation.json", permit)
+    trained = _response(inbox, work, "tune", request)
+    if trained is None:
+        return dict(summary, state="awaiting_tune", request_sha256=request["request_sha256"])
+    graph = study.build(**settings, reports=trained["payload"])
+    _policy(graph["jobs"][:len(tune["jobs"])] == tune["jobs"] and graph["nomination"] is not None,
+            "第二阶段没有原样引用训练侧选树清单")
+    _publish(work / "tune-response.json", trained)
+    request = _request("study", permit, graph, digest(trained))
+    reported = _response(inbox, work, "study", request)
+    if reported is None:
+        return dict(summary, state="awaiting_study", request_sha256=request["request_sha256"])
+    packet = reported["payload"]
+    _policy(all(packet[k] == permit[k] for k in ("scope", "env_id", "protected_sha256")),
+            "反馈来自其他环境、版本或研究范围")
+    notes.verify(graph, packet)
+    _bind_records(tune, trained["payload"], packet)
+    _publish(work / "study-response.json", reported)
+    _publish(work / "graph.json", graph)
+    _publish(work / "packet.json", packet)
+    # 只认独立核验端在响应中给出的文件摘要，包含落盘换行。
+    key = reported["payload_sha256"]
+    result = notes.stamp(work / "graph.json", work / "packet.json", key, ledger)
+    check = notes.stamp(work / "graph.json", work / "packet.json", key, ledger, check_only=True)
+    _policy(check == result and result["status"] == "draft", "证据复核失败")
+    return dict(summary, state="draft_checked", graph_sha256=graph["graph_sha256"],
+                packet_sha256=key, draft_id=result["id"], usage=result["usage"])
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("code-root", "trust-root", "inbox", "work-root", "evidence", "catalog", "views", "ledger-root"):
+        p.add_argument("--" + name, type=Path, required=True)
+    a = p.parse_args(argv)
+    try:
+        value = advance(code=a.code_root, trust=a.trust_root, inbox=a.inbox, work=a.work_root,
+                        evidence=a.evidence, catalog=a.catalog, views=a.views, ledger=a.ledger_root)
+    except (KeyError, IndexError, TypeError, ValueError, OSError, AttributeError, RuntimeError,
+            subprocess.SubprocessError) as exc:
+        code = exc.code if isinstance(exc, Blocked) else "PREMISE_FAILED"
+        print(canonical(dict(state="blocked", code=code, training_authorized=False, registrable=False)).decode())
+        return 2
+    print(canonical(value).decode())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
