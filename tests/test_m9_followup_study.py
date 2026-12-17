@@ -7,7 +7,7 @@ import pytest
 from rsi import followup, followup_inputs, followup_study as fs, guard, handoff, notes, schema, space
 from test_m9_feedback import _paths, packet
 from test_m9_followup_inputs import fixture
-from test_m9_handoff import deliver, snapshot, write
+from test_m9_handoff import DeliveryClock, deliver, snapshot, write
 from test_m9_projections import _study_reports
 
 
@@ -189,6 +189,22 @@ def test_handoff_restarts_at_each_step(run, service, tmp_path):
     assert value["state"] == "draft_checked" and value["usage"] == packet["usage"]
     snap = snapshot(tmp_path)
     assert handoff.advance(**service) == value and snapshot(tmp_path) == snap
+
+
+def test_wait_for_followup_with_separate_allocation(run, service, monkeypatch):
+    _, reports, _, packet = run
+
+    def submit(now):
+        assert now in (2, 4)
+        if now == 2:
+            deliver(service, "tune", reports)
+        else:
+            deliver(service, "study", packet)
+
+    DeliveryClock(monkeypatch, submit)
+    outcome = handoff.follow_inbox(**service, wait_seconds=8)
+    assert outcome["state"] == "draft_checked" and outcome["usage"] == packet["usage"]
+    assert "followup" not in outcome and outcome["training_authorized"] is False
 
 
 @pytest.mark.parametrize("change", ["allocation", "include_vq", "reused", "prior", "scope", "no_parent",
