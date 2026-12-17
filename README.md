@@ -38,7 +38,7 @@
 | [`adapters/`](./adapters/) | M5、M7 | Yambda 与 VK 周表、单任务面板、训练与推理视图 |
 | [`gbdt/`](./gbdt/) | 对照 | 活跃量、树模型及平均秩融合 |
 | [`rsi/`](./rsi/) | M9 启动 | 受监督的合成闭环、正式预检、双期评测、谱系预算、回执与草稿核验 |
-| [`m8_replay/`](./m8_replay/) | M8 历史 | 只复现旧批次与[历史预算](YAMBDA.md#在同一轮累计试验次数和卡时)，不随模型包交付 |
+| [m8-original](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/tree/m8-original) | M8 历史 | 只复现旧批次与[历史预算](YAMBDA.md#在同一轮累计试验次数和卡时)，不随模型包交付 |
 | [`model/`](./model/) | M4 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
 | `train.py` / `predict.py` | M3 | 03 §1 的两个入口；`train_report.json` 与 `predict_report.json` |
 | [`launcher/`](./launcher/) | 受保护 | 03§1.1 的启动器：只收隔离视图，生成并签名 `access_log.json`，登记试验与卡时，封存产物（`python3 -m launcher`） |

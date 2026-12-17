@@ -34,12 +34,11 @@ panel-launch = "launcher.cli:main"
 panel-rsi = "rsi.cli:main"
 
 [tool.setuptools]
-packages = ["panel_io", "evaluator", "ledger", "model", "tools", "adapters", "rsi", "gbdt", "launcher", "m8_replay"]
+packages = ["panel_io", "evaluator", "ledger", "model", "tools", "adapters", "rsi", "gbdt", "launcher"]
 py-modules = ["train", "predict"]
 
 [tool.setuptools.package-data]
 rsi = ["policy.example.json"]
-m8_replay = ["vk_q6.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

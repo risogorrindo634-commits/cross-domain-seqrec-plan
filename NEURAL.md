@@ -1,6 +1,6 @@
 # M8 · VK 纯神经网络对照
 
-> 本文记录 M8 历史开发流程。仅用于复现，输出不进入契约 1.0 的正式判定。新入口见 [M9 启动说明](M9-START.md)。
+> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/blob/m8-original/NEURAL.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
 
 任务为 drop_50。模型面板输入到单个 logit，使用同一监督损失。树模型仅供 evaluator 独立比较。训练、验证和网络推理进程均不得挂载树模型、树预测或完整评测面板。
 
@@ -27,7 +27,7 @@ for arm in A B C D; do
     python -m train --task drop_50 --panel "$TRAIN" --recipe "recipes/activity_$arm.json" --seed "$seed" --out "$MODELS/$arm/seed_$seed"
   done
 done
-python -m m8_replay.activity --models "$MODELS" --recipes recipes --out "$SELECTION"
+python -m rsi.activity --models "$MODELS" --recipes recipes --out "$SELECTION"
 ```
 
 只按末轮验证 AUC 的三种子均值选结构，平局按字母序。封存 selection.json 后只预测该结构。独立用户使用原适配器的哈希低三位为 2 的样本。聚合传入 `--frozen "$CLUSTERS" --neural`，生成面板传入 `--holdout --neural`，其余参数沿用 [M8 说明](M8.md)。仅使用其中的面板构建步骤。
@@ -49,8 +49,8 @@ VK-NN-02 以 C 为对照。E 在主任务读出前加入最近四周的共享编
 在原始桶 0 的 B01 训练，沿用上节的种子与四进程命令，将组名替换为 C E F G。B02 验证只取 train 中 val_split 的 25%，与 B01 拟合人群按固定用户哈希互斥。树对照使用 B01 已定的 31 叶和 150 轮。两个验证命令应分别运行，网络验证时不挂载树产物。
 
 ```bash
-python -m m8_replay.temporal --panel "$B02" --out "$REF" reference --train "$B01"
-python -m m8_replay.temporal --panel "$B02" --out "$VAL" validate --models "$MODELS" --recipes recipes
+python -m rsi.temporal --panel "$B02" --out "$REF" reference --train "$B01"
+python -m rsi.temporal --panel "$B02" --out "$VAL" validate --models "$MODELS" --recipes recipes
 ```
 
 两份 development.json 的 users 和 n 必须一致。scores 按种子记录 AUC 和 AP。只有候选对 C 和树对照的三种子平均 AUC 均增加至少 0.003 且平均 AP 均上升，才建议独立用户复核。多个候选满足时按平均 AUC 最高、同分按字母序选择。这里只是开发筛选，不给出契约 02 §6 的正式判定。
@@ -93,7 +93,7 @@ VK-NN-04 沿用 J 的扩样 B01 训练人群、批大小、学习率和 dropout�
 for seed in 17 29 43; do
   python -m train --panel "$B01_EXPANDED" --task drop_50 --require-npu --seed "$seed" --recipe "recipes/residual_$arm.json" --out "$MODELS/$arm/seed_$seed"
 done
-python -m m8_replay.temporal --panel "$B02" --out "$VAL" validate --models "$MODELS" --recipes recipes --residual
+python -m rsi.temporal --panel "$B02" --out "$VAL" validate --models "$MODELS" --recipes recipes --residual
 ```
 
 与同规模树对照核对开发验证用户名单及人数。三个种子平均验证 AUC 最高的结构优先，同分按 K、R、X、N 排序。开发筛选要求平均 AUC 相对树至少增加 0.003 且平均 AP 提高。另行报告与绝对增量 0.200 的距离。筛选与独立用户时间外判定分开，不能用开发比较代替正式结论。

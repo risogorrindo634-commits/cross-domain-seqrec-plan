@@ -154,19 +154,35 @@ def test_train_and_predict(example, mode, recipe, tmp_path):
 
 
 def test_verify_shared_inputs(example, tmp_path, fitted_tree):
-    import shutil
-    from m8_replay.joint import check
+    from panel_io.meta import meta_fingerprint
+    from rsi.artifact_check import same_training_population, check_schedule, check_forecast
 
-    panel = example / "listens/5b/inference/A03"
+    root = example / "listens/5b"
+    panel = root / "inference/A03"
+    meta = PanelMeta.load(panel)
+    spec = meta.tasks["drop_50"].eval_users
+    view = dict(panel=meta.panel_id, feature_end=meta.feature_end, view_sha256=view_digest(panel),
+                eval_users=spec.sha256)
+    windows = [dict(panel=f"{meta.dataset}/{anchor}", feature_end=end, available_at=end + 4,
+                    view_sha256=view_digest(root / "train" / anchor))
+               for anchor, end in list(JOINT_ANCHORS.items())[:-1]]
+    wrong = PanelMeta.load(example / "behavior/5b/inference/A03")
     for seed in (17, 29, 43):
         case = tmp_path / f"seed_{seed}"
         case.mkdir()
-        recipe = run_network(example, "listens", "listen_I", case, seed)
-        for step, file in [("net", "train_report.json"), ("pred", "predict_report.json")]:
-            shutil.copy(case / step / file, case / file)
-    check(tmp_path, fitted_tree, panel, recipe)
-    with pytest.raises(ValueError, match="特征定义"):
-        check(tmp_path, fitted_tree, example / "behavior/5b/inference/A03", recipe)
+        run_network(example, "listens", "listen_I", case, seed)
+        net = json.loads((case / "net/train_report.json").read_text())
+        pred = json.loads((case / "pred/predict_report.json").read_text())
+        tree = json.loads((fitted_tree / case.name / "train_report.json").read_text())
+        tree.update(model=dict(meta_fingerprint=tree["meta_fingerprint"]),
+                    panels=[a["panel"] for a in tree["anchors"]],
+                    metrics=dict(n_train=tree["train_rows"], n_val=tree["n_val"]))
+        check_schedule(tree, windows, "drop_50", seed, normalization=False)
+        check_forecast(pred, windows, "drop_50", view)
+        assert tree["view_sha256"] == view["view_sha256"] and tree["pred_users"] == pred["n_users"] == spec.n
+        same_training_population(net, tree, fingerprint=meta_fingerprint(meta), views=windows)
+        with pytest.raises(ValueError, match="特征定义"):
+            same_training_population(net, tree, fingerprint=meta_fingerprint(wrong), views=windows)
 
 
 @pytest.mark.parametrize("fault", ["duplicate", "negative", "oversize", "fraction"])

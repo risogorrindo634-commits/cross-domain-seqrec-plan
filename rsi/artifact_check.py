@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from rsi.schema import digest, file_hash, number, plain, read, require
 
@@ -56,13 +57,17 @@ def check_schedule(report, train, task, seed, *, normalization=True):
         isinstance(u, dict) and type(u.get("cutoff")) is int and "data_usage" not in u for u in uses),
         "01 §8、§9：逐窗读取记录缺失或重复")
     actual = [(u.get("panel"), u.get("reads"), u.get("use"), u.get("cutoff"), u.get("split")) for u in uses]
-    premise(all(actual.count(row) == 1 for row in expected), "01 §8、§9：逐窗用途、切分或截止期不符")
+    premise(len(set(expected)) == len(expected) and all(actual.count(row) == 1 for row in expected),
+            "01 §8、§9：逐窗用途、切分或截止期不符")
 
 
 def same_training_population(left, right, *, fingerprint, views):
     """02§7：同输入对照须逐窗对齐人群与视图。特征摘要由独立冻结的视图提供。"""
+    def valid(value):
+        return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
+
     for r in (left, right):
-        premise(r.get("model", {}).get("meta_fingerprint") == fingerprint and fingerprint,
+        premise(r.get("model", {}).get("meta_fingerprint") == fingerprint and valid(fingerprint),
                 "01 §3、§9：特征定义或拟合摘要不符")
     premise(left.get("adapter_fitted", []) == right.get("adapter_fitted", []),
             "01 §9：上游拟合产物不同")
@@ -70,11 +75,11 @@ def same_training_population(left, right, *, fingerprint, views):
     premise(a and len(a) == len(b) == len(views), "01 §8：登记窗口数不同")
     for x, y, view in zip(a, b, views, strict=True):
         premise(x["panel"] == view["panel"] and x["cutoff"] == view["available_at"]
-                and x["n_train"] > 0 and len(x["sha256"]) == 64
+                and type(x["n_train"]) is int and x["n_train"] > 0 and valid(x.get("sha256"))
                 and all(x[key] == y.get(key) for key in ("panel", "cutoff", "n_train", "sha256")),
                 "01 §8：同窗人群、监督或样本数不同")
         premise(x.get("view_sha256") == y.get("view_sha256") == view["view_sha256"]
-                and len(view["view_sha256"]) == 64, "01 §8：训练视图不同")
+                and valid(view.get("view_sha256")), "01 §8：训练视图不同")
     premise(left["train_users"] == right["train_users"]
             and left["metrics"]["n_train"] == right["metrics"]["n_train"] == sum(x["n_train"] for x in a)
             and left["metrics"]["n_val"] == right["metrics"]["n_val"],

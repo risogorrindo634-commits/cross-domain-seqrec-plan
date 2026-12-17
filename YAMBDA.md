@@ -1,6 +1,6 @@
 # Yambda 单域试验
 
-> 本文记录 M8 历史开发流程。仅用于复现，输出不进入契约 1.0 的正式判定。新入口见 [M9 启动说明](M9-START.md)。
+> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/blob/m8-original/YAMBDA.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
 
 本入口在 Linux 上使用 Python 3.11+。面板准备需要 numpy、pandas 和 pyarrow。神经网络需要 torch、safetensors 和匹配的昇腾环境。树模型需要 LightGBM。执行器用文件锁避免并发启动同一轮。当前仅支持由人发起的 L0 单问题试验。它不会改代码、调预算或启动下一轮。
 
@@ -41,7 +41,7 @@ python -m gbdt.yambda --train "$TRAIN" --inference "$INFER" --out "$BASE"
 3. 仅挂载 train/A02 为 FIT、inference/A03 为 INFER。由启动方记录源码提交 REV、不可变镜像摘要 IMAGE 和单卡秒数上限 BUDGET。确认单卡可用、数据来源和预算后执行。可先在命令末尾加 `--pilot` 仅运行第一趟。继续时只移除该开关，沿用原目录和预算。计划冻结后修改任一项都会被拒绝。50m 一对种子，500m 三对。两臂唯一的模型配置差异是 n_bins 为 0 或 8，参数量随之变化。
 
 ```bash
-python -m m8_replay.run --train "$FIT" --predict "$INFER" --scale "$SCALE" \
+python -m rsi.run --train "$FIT" --predict "$INFER" --scale "$SCALE" \
   --version "$REV" --image "$IMAGE" --budget "$BUDGET" --out "$RUN"
 ```
 
@@ -50,8 +50,8 @@ python -m m8_replay.run --train "$FIT" --predict "$INFER" --scale "$SCALE" \
 4. 评测进程只读 RUN 和完整的 full/A03，写入独立 REPORT。检查器逐种子校验配方、用途、截止期、用户清单和文件，再调用 evaluator。重复提交同一目录只核对回执。保留 comparison.json 和 decision.json。若评测异常中断，先检查原输出。COSTS 由单独的成本汇总命令写入，可向 --runs 传入多个不同的执行目录，包含演练、失败和复跑。
 
 ```bash
-python -m m8_replay.check --root "$RUN" --panel "$EVAL" --out "$REPORT"
-python -m m8_replay.audit --runs "$RUN" --out "$COSTS"
+python -m rsi.check --root "$RUN" --panel "$EVAL" --out "$REPORT"
+python -m rsi.audit --runs "$RUN" --out "$COSTS"
 ```
 
 5. 500m 的补充比较使用相同用户、种子和评测器。把 ARM 分别设为 linear 和 ple，FUSED 使用独立目录。融合进程不挂载评测标签。
@@ -100,7 +100,7 @@ for seed in 17 29 43; do
 done
 
 python -m gbdt.joint --train "$TRAIN" --inference "$INFER" --out "$BASE" --joint
-python -m m8_replay.joint --candidate "$PRED" --reference "$BASE/gbdt" --panel "$INFER" --recipe recipes/joint_T.json
+python -m rsi.joint --candidate "$PRED" --reference "$BASE/gbdt" --panel "$INFER" --recipe recipes/joint_T.json
 python -m evaluator.cli compare --panel "$EVAL" --task drop_50 --view oot --expect 更高 \
   --candidate "$PRED" --reference "$BASE/gbdt" --n-boot 1000 --seed 0 --out "$COMPARISON"
 ```
@@ -153,7 +153,7 @@ python -m adapters.panels "$SESSION_WEEKLY" "$BEHAVIOR_VIEWS" 5b --detail behavi
 
 五窗事件训练时，复制对应单窗 JSON 配方到新的显式路径，将 `train.joint` 设为 `true`，保留其余超参数。使用上文五窗命令，在训练和对账两处传入同一份新配方。单窗沿用原事件配方，仅传入 A02，对照树去掉 `--joint`。上述各组树都用 `gbdt.joint`。冻结向量在 A01 与 A02 的坐标系不同，禁止拼接拟合。五窗程序不接收任意静态表或历史标签列。
 
-`m8_replay.joint` 检查树、网络、推理面板的列定义和冻结向量摘要，并核对两侧各训练窗的隔离视图回执摘要。推理视图也要与两份报告一致。旧报告缺少这些凭据时需要重新生成，不能只看人群和日期相同就补填。请在同一准备产物上对照，重新分片会改变回执。
+`rsi.joint` 检查树、网络、推理面板的列定义和冻结向量摘要，并核对两侧各训练窗的隔离视图回执摘要。推理视图也要与两份报告一致。旧报告缺少这些凭据时需要重新生成，不能只看人群和日期相同就补填。请在同一准备产物上对照，重新分片会改变回执。
 
 树输入每行按 `(12 × (列数 + 1) + 4) × 4` 字节预留。5B 还需考虑跨窗合并矩阵、验证切片、类别编码和建树内存。文件分片不能限制原始聚合、曲目词表及邻曲计数表的峰值。上述布局允许比较，能否提升目标指标需要独立评测。
 
@@ -162,7 +162,7 @@ python -m adapters.panels "$SESSION_WEEKLY" "$BEHAVIOR_VIEWS" 5b --detail behavi
 训练进程仍然只看各自分配的一张卡。每次用一个配方、一个种子独立训练，保留原批量和学习率。调用方先隔离训练视图和已分配的设备，再把容器内的逻辑卡号传给 `--slots`。例如下面用两张卡执行六项训练，`BUILD_ID` 应同时标明不可变的源码版本和运行环境。
 
 ```bash
-python -m m8_replay.parallel --task drop_50 --version "$BUILD_ID" \
+python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
   --panel "$TRAIN/A01" --panel "$TRAIN/R13" --panel "$TRAIN/R15" \
   --panel "$TRAIN/R17" --panel "$TRAIN/A02" \
   --recipe J=recipes/joint_J.json --recipe T=recipes/joint_T.json \
@@ -178,7 +178,7 @@ python -m m8_replay.parallel --task drop_50 --version "$BUILD_ID" \
 
 ### 在同一轮累计试验次数和卡时
 
-`m8_replay.parallel` 可使用跨批次的 [03 §4.2 预算](m8_replay/budget.py)。先在输出目录外准备 JSON，由 `BUDGET` 指向这个文件。候选名与配方的短名相同。每个候选的父候选在首次运行前声明，根的父候选用 `null`。本例中的 `T` 是 `J` 的子候选。契约没有填写总卡时上限时，`max_card_hours` 可为 `null`，只登记用量。有明确额度才填正数，单位为 NPU 卡时。
+`rsi.parallel` 可使用跨批次的 [03 §4.2 预算](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/blob/m8-original/rsi/budget.py)。先在输出目录外准备 JSON，由 `BUDGET` 指向这个文件。候选名与配方的短名相同。每个候选的父候选在首次运行前声明，根的父候选用 `null`。本例中的 `T` 是 `J` 的子候选。契约没有填写总卡时上限时，`max_card_hours` 可为 `null`，只登记用量。有明确额度才填正数，单位为 NPU 卡时。
 
 ```json
 {
@@ -197,7 +197,7 @@ do
     J) batch=base ;;
     T) batch=variant ;;
   esac
-  python -m m8_replay.parallel --task drop_50 --version "$BUILD_ID" \
+  python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
     --panel "$TRAIN/A01" --panel "$TRAIN/R13" --panel "$TRAIN/R15" \
     --panel "$TRAIN/R17" --panel "$TRAIN/A02" \
     --recipe "$arm=recipes/joint_$arm.json" --seeds 17 29 43 --slots 0 1 \
@@ -242,7 +242,7 @@ CK 将 TH 的投影和折线换成按列时间编码、8 段嵌入、列混合�
 - 收听系列的 60 个数值按槽位单独线性投影，四个对照都有这条路径。F 和 E 都不查曲目，I 和 R 共用各自模型内部的曲目表。会话系列的兴趣和质量对照屏蔽后面的事件槽。复听的屏蔽组不会读取扩展列来打分。
 
 ```bash
-python -m m8_replay.parallel --task drop_50 --version "$BUILD_ID" \
+python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
   --panel "$TRAIN/A01" --panel "$TRAIN/R13" --panel "$TRAIN/R15" \
   --recipe TH=recipes/joint_TH.json --recipe TO=recipes/joint_TO.json \
   --recipe TC=recipes/joint_TC.json --recipe TA=recipes/joint_TA.json \
@@ -266,14 +266,14 @@ python -m predict --model "$BATCH/TH/seed_17" --panel "$INFERENCE/A02" \
 ```bash
 for seed in 17 29 43
 do
-  python -m m8_replay.repertoire fit --train "$TRAIN" --seed "$seed" --out "$TREES/seed_$seed"
+  python -m rsi.repertoire fit --train "$TRAIN" --seed "$seed" --out "$TREES/seed_$seed"
 done
 ```
 
 ```bash
 for seed in 17 29 43
 do
-  python -m m8_replay.repertoire compare --panel "$DEV" --batch "$BATCH" --arm TH \
+  python -m rsi.repertoire compare --panel "$DEV" --batch "$BATCH" --arm TH \
     --tree "$TREES/seed_$seed" --out "$REPORTS/seed_$seed"
 done
 ```
@@ -312,7 +312,7 @@ python -m adapters.panels "$WEEKLY" "$PANELS" 5b --joint --detail interval --dev
 训练时只挂载 `$PANELS/train`，在训练进程内记为 `$TRAIN`。下面六个配方都保留 TH、十一项监督和独立主头。每个模型独立训练。新增网络先分档编码，再比较三段四周及末周，最后加到原有分群专家的输入上。
 
 ```bash
-python -m m8_replay.parallel --task drop_50 --version "$BUILD_ID" \
+python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
   --panel "$TRAIN/A01" --panel "$TRAIN/R13" --panel "$TRAIN/R15" \
   --recipe DM=recipes/joint_DM.json --recipe DF=recipes/joint_DF.json \
   --recipe DZ=recipes/joint_DZ.json --recipe DB=recipes/joint_DB.json \
@@ -329,7 +329,7 @@ python -m m8_replay.parallel --task drop_50 --version "$BUILD_ID" \
 | DN | 保留五组，每组只看播放次数 |
 | DQ | 保留五组，每组只看播放和有效次数 |
 
-按上节 `m8_replay.repertoire fit` 和 `compare` 的命令运行同输入树，网络臂改为 `DF`。树读取全部 311 列，不接收任何模型分数。另用独立目录在 `fit` 时加 `--augmented`，按同一组种子再做一次对照。这个选项对 281 列与 311 列均可用，按活跃量、个人分布和分群先验补 48 列，按四个时段、四种复听档分别补 13 项汇总及非空标志，共 272 列。都由既有输入直接计算。增强树仍只接受主任务监督。报告登记树列宽、是否增强和时距模式，比较时逐项核对。没有为消融臂删减树的输入。
+按上节 `rsi.repertoire fit` 和 `compare` 的命令运行同输入树，网络臂改为 `DF`。树读取全部 311 列，不接收任何模型分数。另用独立目录在 `fit` 时加 `--augmented`，按同一组种子再做一次对照。这个选项对 281 列与 311 列均可用，按活跃量、个人分布和分群先验补 48 列，按四个时段、四种复听档分别补 13 项汇总及非空标志，共 272 列。都由既有输入直接计算。增强树仍只接受主任务监督。报告登记树列宽、是否增强和时距模式，比较时逐项核对。没有为消融臂删减树的输入。
 
 311 列的全局洗牌每个样本需为 12 × 312 个单精度值预留空间。普通树临时矩阵每行 3,748 个单精度值，增强树每行 4,020 个。各模型的训练文件分开保存。
 
@@ -360,7 +360,7 @@ python -m adapters.panels "$WEEKLY" "$PANELS" 5b --joint --detail taste --develo
 训练进程只挂载 `$PANELS/train` 并记为 `$TRAIN`。以下四个配方均保留 DF 的时距分支、复听和十一项监督。投影只读取前 85 列，新列只能经过曲目分支。每个配方单独训练和推理。
 
 ```bash
-python -m m8_replay.parallel --task drop_50 --version "$BUILD_ID" \
+python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
   --panel "$TRAIN/A01" --panel "$TRAIN/R13" --panel "$TRAIN/R15" \
   --recipe BM=recipes/joint_BM.json --recipe BK=recipes/joint_BK.json \
   --recipe BA=recipes/joint_BA.json --recipe BQ=recipes/joint_BQ.json \
@@ -376,7 +376,7 @@ python -m m8_replay.parallel --task drop_50 --version "$BUILD_ID" \
 
 分支比较相邻周和更早周的方向，读出三个四周片段与末周的变化。最后一层从零开始，使四个配方的初始主头输出可直接核对。每批 2,048 个样本，全局洗牌每个样本需要暂存 12 × 347 个单精度值。
 
-使用上文的 `m8_replay.repertoire fit` 和 `compare`，将 `--arm` 换成相应配方。树始终读取全部 346 列，普通树每行 4,168 个单精度值，另开目录用 `--augmented` 得到 4,440 列。树只使用主任务标签。评估进程独立挂载 `development/A02`，其训练侧留出只能用于开发比较。
+使用上文的 `rsi.repertoire fit` 和 `compare`，将 `--arm` 换成相应配方。树始终读取全部 346 列，普通树每行 4,168 个单精度值，另开目录用 `--augmented` 得到 4,440 列。树只使用主任务标签。评估进程独立挂载 `development/A02`，其训练侧留出只能用于开发比较。
 
 ### 曲目分支的参数平均对照
 

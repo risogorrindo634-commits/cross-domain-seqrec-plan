@@ -131,8 +131,7 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 [交叉评审回复](cross-review/2026-12-15-response.md) 逐项记录版本差异和未闭合的限制。
 
 - `ledger/` 只是代码包（`UsageLedger`），已移出可写白名单。白名单由 `tools/env_policy.py` 的
-  `WRITABLE_DIRS` 定义（`out`、`runs`、`recipes/auto`、`tmp`）。M8 的执行器（`m8_replay/`）把运行账本写进
-  显式输出目录的 `trials.json`；M9 的 `rsi/` 把账本写进显式 `--ledger-root`，都在代码目录之外。
+  `WRITABLE_DIRS` 定义（`out`、`runs`、`recipes/auto`、`tmp`）。M9 的 `rsi/` 把账本写在代码目录之外，见 [启动说明](M9-START.md)。
 - 00§5.1 的双清单核对和 03§2 的 `ENV_LOCK` 环境核对已在 `panel_io/integrity.py` 实现。仓库检出本身
   没有附件，所以直接运行都是 `development`；外网档用 `tools.publish external` 生成可信目录后，
   按 [DEPLOY.md](DEPLOY.md) 打包安装才进入正式档。CANN 版本的探测仍未实现：没有卡的外网档写
@@ -145,8 +144,7 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
   签名密钥和登记目录只从 `panel-eval compare --key / --registry` 显式参数来，缺了就按两档处理——
   哈希清单齐全或 `--formal` 时拒绝判定，开发阶段只记 note 并把 `registrable` 压成 False。
   M9 的 `rsi/` 经启动器训练和推理、经 `evaluator.cli compare` 判定，但只开放 `supervised` + `synthetic` + `cpu`，
-  宿主仍把开发回执标为不可登记（[M9-START.md](M9-START.md)）。M8 的旧执行器已移到 `m8_replay/`，仍直接调用
-  `train.py` / `predict.py`，只用于复现，产物进不了正式判定。
+  宿主仍把开发回执标为不可登记（[M9-START.md](M9-START.md)）。M8 已归档到标签 [m8-original](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/tree/m8-original)，仅供独立复现。
   真正的只读挂载、账号隔离和断网要靠部署。
 - 03 §4.1 的单卡显存上限默认是卡容量的 90%，推理吞吐在外网只登记、回内网再测；每轮总卡时由评审人写进
   计划文件（03§4.2）。CPU 的 `memory.peak_bytes` 为 `null`，不能据此通过单卡验收。
