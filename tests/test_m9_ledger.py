@@ -14,12 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 JOBS = [(a, seed) for a in ("reference", "candidate") for seed in policy.SEEDS]
 
 
-def _journal(tmp_path, *, version="v1", name="demo", trials=12, npu=False, hours=1, standing=None):
+def _journal(tmp_path, *, version="v1", name="demo", trials=12, npu=False, hours=1, standing=None, limit=None):
     settings = schema.read(ROOT / "rsi/policy.example.json")
     settings["round_id"] = name
     settings["budget"]["max_trials"] = trials
     if standing is not None:
         settings["budget"].update(standing)
+    if limit is not None:
+        settings["gates"]["no_progress_trials"] = limit
     if npu:
         settings.update(backend="npu", slots=[0, 1])
         settings["budget"]["max_card_hours"] = hours

@@ -30,10 +30,12 @@ def candidate(reference: dict, factor: str) -> dict:
     return result
 
 
-def propose(policy: dict, reference: dict, history: list[dict]) -> tuple[dict, dict]:
+def propose(policy: dict, reference: dict, history: list[dict], *, parent=None) -> tuple[dict, dict]:
     """当对照在任一期失效时先试归一化。两期都有支持时再试降低模型复杂度。"""
     used = {r["factor"] for r in history}
-    previous = history[-1] if history else None
+    # 04§4：选父可以跳过关闭分支，但已试过的方向仍按完整历史去重。
+    require(parent is None or parent in history, "03§4.2：提议引用了未知的父候选", "POLICY_BLOCKED")
+    previous = parent if parent is not None else (history[-1] if history else None)
     directions = ["use_shortcut", "n_bins", "norm_shrink"]
     if previous and not all(v == "通过" for v in previous["feedback"]):
         directions[1:] = reversed(directions[1:])

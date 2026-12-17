@@ -3,6 +3,7 @@
 from collections import Counter
 from pathlib import Path
 
+from rsi import progress
 from rsi.dag_ledger import halt_reason, outstanding, remaining, spent, totals
 from rsi.schema import canonical, digest, file_hash, plain, read, require, save
 
@@ -21,7 +22,7 @@ def summary(rows, policy):
         "snapshot": rows[-1]["sha256"] if rows else None,
         "state": "halted" if blocked else "reconcile" if outstanding(rows) else "idle",
         "halt_reason": blocked, "budget": "expired" if budget["expired"] else "tight" if tight else "normal",
-        "allowance": budget,
+        "allowance": budget, "progress": progress.summary(rows, policy),
         "failures": dict(Counter(r["code"] for r in rows if r["event"] == "settled" and r["code"] != "DONE")),
         "completed": [{"card_id": r["card_id"], "factor": r["factor"], "feedback": r["feedback"]}
                       for r in rows if r["event"] == "receipt" and r["code"] == "DONE"],
@@ -107,6 +108,14 @@ def render(journal) -> dict:
             save(root / "notes" / (card + ".md"), note(root, rows, receipt))
             lines.append(f"| [{card}](../notes/{card}.md) | {receipt['factor']} | {receipt['code']} "
                          f"| {receipt['lineage']['launched_trials']} | {receipt['memory']} |")
+        if data["progress"]:
+            limit = journal.policy["gates"]["no_progress_trials"]
+            lines.extend(["", "## 跨期进展", "", f"仅当连续未获跨期通过的训练超过 {limit} 次时关闭该分支。"
+                          "所有训练仍计入终身谱系和预算。", "",
+                          "| 实验卡 | 未获跨期通过的训练次数 | 分支 |", "| --- | ---: | --- |"])
+            for key, result in data["progress"].items():
+                status = "关闭" if result["closed"] else "未关闭"
+                lines.append(f"| {key} | {result['trials']} | {status} |")
         lines.extend(["", f"当前状态为 `{data['state']}`。逐次记录见 [开发日志](../events.jsonl)。", ""])
         save(root / "views/human_dashboard.md", "\n".join(lines).encode(), replace=True)
         save(root / "views/agent_summary.json", data, replace=True)
