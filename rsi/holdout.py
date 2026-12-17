@@ -17,6 +17,7 @@ from panel_io.meta import PanelMeta
 from panel_io.views import verify_view
 from rsi.check import guard
 from rsi.run import TASK, atomic, digest, exclusive, file_hash, read
+from panel_io import integrity
 
 SEEDS = (17, 29, 43)
 ARMS = ("linear", "ple", "gbdt")
@@ -29,12 +30,12 @@ PAIRS = (
 
 
 def validate_question(question):
-    # 06 §3.2：绑定整份预登记，包括基线选择、样本和停止条件。允许 JSON 排版不同。
+    # 07§3.2：绑定整份预登记，包括基线选择、样本和停止条件。允许 JSON 排版不同。
     if (
         digest(question)
         != "848a4d6fbb432028775c0c241abd2374804361148edd6174fe19f893a4fba304"
     ):
-        raise ValueError("06 §3.2：问题、种子或判定口径不符")
+        raise ValueError("07§3.2：问题、种子或判定口径不符")
 
 
 def sources(neural, trees):
@@ -68,7 +69,7 @@ def sources(neural, trees):
             else:
                 guard(report, seed, "vk")
                 if report["model"]["n_bins"] != (8 if arm == "ple" else 0):
-                    raise ValueError("06 §3：来源配方与实验臂不符")
+                    raise ValueError("07§3：来源配方与实验臂不符")
                 files = ["config.json", "model.safetensors"]
             records[f"{arm}/{d.name}"] = {
                 name: file_hash(d / name) for name in files + ["train_report.json"]
@@ -90,7 +91,7 @@ def register(question, neural, trees, clusters, out):
         path = out / "frozen.json"
         if path.exists():
             if read(path) != plan:
-                raise ValueError("06 §3.4：已有登记与输入不一致")
+                raise ValueError("07§3.4：已有登记与输入不一致")
         else:
             atomic(path, plan)
     print(digest(plan))
@@ -115,7 +116,7 @@ def check_panel(panel, plan):
         ):
             raise ValueError("01 §3：复核用户编号格式异常")
         if not cohort(np.array([int(i[1:]) for i in ids]), 1).all():
-            raise ValueError("06 §3：复核视图含有首轮或其他未登记用户")
+            raise ValueError("07§3：复核视图含有首轮或其他未登记用户")
     return meta.tasks[TASK].eval_users
 
 
@@ -124,7 +125,7 @@ def score(frozen, neural, trees, panel, out, slots):
 
     plan = read(frozen)
     if slots not in range(1, 5) or sources(neural, trees) != plan["models"]:
-        raise ValueError("06 §3：并发数错误或冻结权重已变动")
+        raise ValueError("07§3：并发数错误或冻结权重已变动")
     if not verify_view(panel, VK.panel(3), "inference"):
         raise ValueError("01 §8：只接受无标签视图")
     spec = check_panel(panel, plan)
@@ -208,7 +209,7 @@ def evaluate(question, frozen, panel, predictions, out):
             "files": outputs(predictions),
         }
     ):
-        raise ValueError("06 §3：问题、用户清单或复核产物已变动")
+        raise ValueError("07§3：问题、用户清单或复核产物已变动")
     out.mkdir(parents=True, exist_ok=False)
     records = []
     for cand, ref, expect in PAIRS:
@@ -272,6 +273,7 @@ def evaluate(question, frozen, panel, predictions, out):
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.holdout")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     parser = argparse.ArgumentParser()
     stages = parser.add_subparsers(required=True)
     for fn, keys in [

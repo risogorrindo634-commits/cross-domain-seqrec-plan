@@ -5,6 +5,14 @@
 - `samples`：把 02 §8 的七个判定样例和三个前提样例跑一遍，打印结论对不对。这是评测器
   的自检，不需要任何数据，CI 和 `tools/selftest` 都从这里起。
 - `compare`：正式比较，产出 `comparison.json`。
+
+每次启动先按 00§5.1 核对两份哈希清单（`panel_io.integrity`）。清单存在但不一致就拒绝运行；
+清单缺失时照常运行，`comparison.json` 的 `integrity.status` 记为 `development`，只作开发用途。
+`compare --formal` 缺清单也拒绝。
+
+`compare` 还按 02§6 前提 2 核对候选与对照的读取记录 `access_log.json`（见 `evaluator/access.py`）。
+签名密钥和登记目录只从 `--key` / `--registry` 显式参数来（03§1）。两者缺一时：清单齐全或
+`--formal` 就拒绝判定，开发阶段只记 note 并把 `registrable` 压成 False。
 """
 
 from __future__ import annotations
@@ -13,10 +21,12 @@ import argparse
 import json
 from pathlib import Path
 
+from evaluator.access import check_access_logs
 from evaluator.compare import compare
 from evaluator.premise import RunDir, parse_data_usage
 from evaluator.samples import load_judgement_samples, load_premise_samples
 from evaluator.verdict import DEFAULT_DELTA, Expect, direction, question_verdict
+from panel_io import integrity
 from panel_io.tables import open_panel
 
 
@@ -78,6 +88,20 @@ def _cmd_compare(args: argparse.Namespace) -> int:
     cand = _run_dir(args.candidate, "candidate")
     ref = _run_dir(args.reference, "reference")
     expect = Expect(args.expect, delta=args.delta)
+    # 02§6 前提 2：清单齐全（不是开发档）或显式 --formal，缺记录就拒判；否则降为参考。
+    strict = args.formal or args.integrity.status != "development"
+    access = [
+        check_access_logs(
+            run,
+            meta,
+            side=side,
+            view=args.view,
+            key_path=args.key,
+            registry=args.registry,
+            strict=strict,
+        )
+        for run, side in ((cand, "candidate"), (ref, "reference"))
+    ]
     comp = compare(
         meta,
         source,
@@ -89,8 +113,10 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         n_boot=args.n_boot,
         seed=args.seed,
         diagnostic=args.diagnostic,
+        access=access,
     )
     payload = comp.to_json()
+    payload["integrity"] = args.integrity.to_json()
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "comparison.json").write_text(
@@ -100,6 +126,9 @@ def _cmd_compare(args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print(f"{comp.panel} / {comp.task} / {comp.view}  mode = {comp.mode}")
+        print(f"  · 00§5.1 哈希核对：{args.integrity.status}")
+        for r in comp.access:
+            print(f"  · 02§6 前提 2 读取记录（{r.side}）：{r.status}")
         for note in comp.notes:
             print(f"  · {note}")
         for f in comp.premise_failures:
@@ -128,9 +157,19 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--diagnostic", action="store_true", help="02 §2.3 排障口径，不登记")
     p_cmp.add_argument("--out", type=Path, default=None)
     p_cmp.add_argument("--json", action="store_true")
+    p_cmp.add_argument(
+        "--key", type=Path, default=None, help="启动器签名密钥文件（03§1.1 第 3 条），核对读取记录用"
+    )
+    p_cmp.add_argument(
+        "--registry", type=Path, default=None, help="启动器的登记目录，里面有读取记录副本"
+    )
+    p_cmp.add_argument(
+        "--formal", action="store_true", help="正式运行：缺少 00§5.1 的任一哈希清单即拒绝"
+    )
     p_cmp.set_defaults(fn=_cmd_compare)
 
     args = parser.parse_args(argv)
+    args.integrity = integrity.require("panel-eval", formal=getattr(args, "formal", False))
     return int(args.fn(args))
 
 

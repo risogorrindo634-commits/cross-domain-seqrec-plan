@@ -86,8 +86,8 @@ if npu is not None and callable(getattr(npu, "is_available", None)) and npu.is_a
     return torch.device("npu:0")
 ```
 
-文档侧：`contracts/03_runtime_contract.md:67` 把 torch_npu 列进依赖白名单，
-`contracts/06_engineering_reference.md:90` 要求单卡前反向冒烟同时检验 torch_npu 和 CANN，
+文档侧：`contracts/03_runtime_contract.md:80`（03§2）把 torch_npu 列进依赖白名单，
+`contracts/07_engineering_reference.md:98`（07§1.9，原 06 工程参考）要求单卡前反向冒烟同时检验 torch_npu 和 CANN，
 但没有一处写「训练入口需要 import torch_npu」。
 
 **不改的后果**

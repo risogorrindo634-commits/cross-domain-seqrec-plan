@@ -6,6 +6,7 @@ import math
 
 from adapters.layout import LAYOUTS
 from rsi.run import ARMS, atomic, digest, read
+from panel_io import integrity
 
 
 def summarize(roots):
@@ -73,6 +74,7 @@ def summarize(roots):
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.audit")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs", nargs="+", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)

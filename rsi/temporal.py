@@ -9,6 +9,7 @@ from panel_io.tables import canonical_user_digest
 from panel_io.views import verify_view
 from rsi.activity import SEEDS
 from rsi.run import TASK, atomic, read
+from panel_io import integrity
 
 
 def reference(train, panel):
@@ -122,6 +123,7 @@ def validate(models, panel, recipes, scale=False, residual=False):
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.temporal")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     parser = argparse.ArgumentParser()
     parser.add_argument("--panel", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)

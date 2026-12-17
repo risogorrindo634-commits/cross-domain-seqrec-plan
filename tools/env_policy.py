@@ -45,7 +45,7 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(d.import_name for d in DEPENDENCIES)
 
 #: 本仓自己的顶层包。03 §5：不 import 包外代码。
 OWN_PACKAGES: frozenset[str] = frozenset(
-    {"panel_io", "evaluator", "tools", "adapters", "model", "gbdt", "ledger", "rsi"}
+    {"panel_io", "evaluator", "tools", "adapters", "model", "gbdt", "ledger", "rsi", "launcher"}
     #: 两个入口是顶层模块，不是包。`tools/selftest.py` import 它们，白名单检查要认。
     | {m.removesuffix(".py") for m in ("train.py", "predict.py")}
 )
@@ -56,6 +56,7 @@ ENTRY_MODULES: tuple[str, ...] = ("train.py", "predict.py")
 
 #: 业务代码所在的目录，静态扫描只看这些（tests/ 和 tools/ 另有规矩）。
 BUSINESS_PACKAGES: tuple[str, ...] = (
+    "launcher",
     "panel_io",
     "evaluator",
     "adapters",
@@ -67,16 +68,22 @@ BUSINESS_PACKAGES: tuple[str, ...] = (
 
 # ---------------------------------------------------------------- 路径策略
 
-#: 任何代码都不写这些目录（05 §3：RSI 代理对 contracts/ 只读；本仓把它推到全仓）。
+#: 任何代码都不写这些目录（00§7：RSI 代理对 contracts/ 只读；本仓把它推到全仓）。
 READONLY_DIRS: tuple[str, ...] = ("contracts",)
+
+#: 允许在代码里写出只读目录名的业务文件（相对仓库根）。它们必须只读不写：
+#: `panel_io/integrity.py` 要按 00§5.1 读 `contracts/SHA256SUMS` 核对契约集。
+#: `tests/test_integrity.py` 静态检查这些文件里没有任何写文件的调用，豁免只针对「提到」不针对「写」。
+READONLY_READERS: tuple[str, ...] = ("panel_io/integrity.py",)
 
 #: 可写白名单。除了命令行 `--out` 指定的目录，运行期只写这几处（03 §1）。
 #: 其余路径一律只读。注意：这是"相对仓库根"的名字，部署时由挂载决定实际位置。
 WRITABLE_DIRS: tuple[str, ...] = ("out", "runs", "ledger", "tmp")
 
-#: 交付进内网的目录（05 §2）。rsi/ 不随包走。两个入口是顶层文件，见 ENTRY_MODULES。
+#: 交付进内网的目录（00§6）。rsi/ 不随包走。两个入口是顶层文件，见 ENTRY_MODULES。
 DELIVERED_DIRS: tuple[str, ...] = (
     "contracts",
+    "launcher",
     "panel_io",
     "adapters",
     "model",

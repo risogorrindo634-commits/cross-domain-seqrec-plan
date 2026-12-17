@@ -8,6 +8,7 @@ from adapters.layout import JOINT_ANCHORS
 from model.config import load_recipe
 from panel_io.meta import PanelMeta, meta_fingerprint
 from panel_io.views import verify_view, view_digest
+from panel_io import integrity
 
 TASK = "drop_50"
 AUX_LAGS = {"silent_1w": 1, "drop_days_50": 4, "drop_75": 4}
@@ -93,6 +94,7 @@ def check(candidate, reference, panel, recipe):
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.joint")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     parser = argparse.ArgumentParser()
     for option in ("candidate", "reference", "panel", "recipe"):
         parser.add_argument("--" + option, type=Path, required=True)

@@ -152,7 +152,7 @@ class Budget:
                 or not log.is_file()
                 or stamp != [file_hash(plan_file), file_hash(log)]
             ):
-                raise RuntimeError("03 §4.2、06 §3：批次记录与轮次摘要不符，请核查中断或文件变化")
+                raise RuntimeError("03 §4.2、07§3：批次记录与轮次摘要不符，请核查中断或文件变化")
             plan = read(plan_file)
             if plan.get("round") != digest(self.plan) or plan.get("batch") != name:
                 raise ValueError("03 §4.2：批次与轮次计划不匹配")
@@ -188,7 +188,7 @@ class Budget:
             safe(folder, "plan.json", "trials.json", "trials.tmp")
             plan_file, log = folder / "plan.json", folder / "trials.json"
             if read(plan_file) != plan:
-                raise RuntimeError("06 §3：执行期间批次计划被修改")
+                raise RuntimeError("07§3：执行期间批次计划被修改")
             if self.batch not in records and log.exists():
                 raise RuntimeError("03 §4.2：已有调用未登记，拒绝重新计费")
             records[self.batch] = (events, plan["timeout"])

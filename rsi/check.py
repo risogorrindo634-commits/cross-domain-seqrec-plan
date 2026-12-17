@@ -8,6 +8,7 @@ from adapters.layout import LAYOUTS
 from model.config import load_recipe
 from panel_io.meta import PanelMeta
 from rsi.run import TASK, SEEDS, read, atomic, digest, file_hash, recipes, verify_trial, exclusive
+from panel_io import integrity
 
 
 def guard(report, seed, scale, task=TASK):
@@ -59,7 +60,7 @@ def preflight(root, panel):
         or plan["expect"] != "更高"
         or plan["recipes"] != recipes(scale)
     ):
-        raise ValueError("06 §3：登记的种子、任务、配方或判定口径已变动")
+        raise ValueError("07§3：登记的种子、任务、配方或判定口径已变动")
     if (
         len(trials) != plan["max_runs"]
         or any(not 0 < t["seconds"] <= plan["budget_seconds"] for t in trials)
@@ -78,7 +79,7 @@ def preflight(root, panel):
             path = root / arm / f"seed_{seed}"
             matches = [t for t in trials if t["id"] == digest([plan, arm, seed])]
             if len(matches) != 1:
-                raise ValueError("06 §3：执行回执缺失或重复")
+                raise ValueError("07§3：执行回执缺失或重复")
             verify_trial(matches[0], plan, arm, seed, path)
             report = read(path / "train_report.json")
             guard(report, seed, scale)
@@ -137,10 +138,10 @@ def check(root, panel, out):
         if result_path.exists():
             prior = read(result_path)
             if prior != feedback(read(comp_path), plan, trials, file_hash(comp_path)):
-                raise ValueError("06 §3：回执或评测结果已变动")
+                raise ValueError("07§3：回执或评测结果已变动")
             return prior
         if comp_path.exists():
-            raise ValueError("06 §3：评测已运行但缺回执，先人工检查")
+            raise ValueError("07§3：评测已运行但缺回执，先人工检查")
         proc = subprocess.run(
             [
                 sys.executable,
@@ -176,6 +177,7 @@ def check(root, panel, out):
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.check")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     p = argparse.ArgumentParser()
     for key in ("root", "panel", "out"):
         p.add_argument("--" + key, type=Path, required=True)

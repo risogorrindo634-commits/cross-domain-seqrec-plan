@@ -15,15 +15,18 @@
 3. [`README.md`](./README.md)：目录职责和四条常用命令。
 4. 你要改的那个包里的模块 docstring。写代码时的判断理由多半写在那里，不在这个文件里。
 
-六份契约分别是：01 数据、02 评测、03 运行时、04 教训、05 边界、06 工程参照。
+契约 1.0 共八份：00 宪法，01 数据、02 评测、03 运行、04 科研、05 迁移五份正式契约，06 经验库与 07 工程实践两份参考资料。旧编号的对照见 [`contracts/README.md`](./contracts/README.md)。
 
 ## 二、三条红线
 
 这三条做错了，产出的数字就是废的，而且往往看不出来：
 
 1. **`contracts/` 只读。** 任何情况下不改、不生成、不「顺手修个错字」。契约要改，是在内网改原文、
-   重走导出审批，再逐字节复制过来。按要求 1 这里不做哈希核对，所以这一条靠你自觉，加 `doctor`
-   的只读检查兜一层。
+   重走导出审批，再逐字节复制过来。契约 1.0 取消了本仓原先「不做哈希核对」的例外：00§5.1 要求
+   评测器、启动器和 RSI 驱动每次启动都核对 `contracts/SHA256SUMS` 和 `PROTECTED_SHA256SUMS`，
+   任何一份不一致就拒绝运行。这两份清单和 `ENV_LOCK` 由发布方随发布包提供，本仓不自己生成。
+   核对由 `panel_io/integrity.py` 实现。清单到位之前，本仓达不到 `contracts/README.md` 的启用条件，
+   产出的数字只作开发用途；这期间这一条靠你自觉，加 `doctor` 的只读检查兜一层。
 2. **训练代码不读 `split == 'test'` 的标签**（01 §8 规则 2）。这是 `UsageLedger` 存在的理由。
    不要为了「看一眼效果」临时绕开它，哪怕只是本地跑一次——`train_report.json` 里那份
    `data_usage` 是之后所有判定的前提。
@@ -47,7 +50,11 @@
 | 权重走 safetensors，不许 pickle | 03 §1 | `model/net.py`；测试查没有 `.pt` / `.pkl` |
 | 三套哈希盐互不相同 | 审视（三） | `panel_io/hashing.py` |
 | 配方是 JSON，没有 yaml | 03 §2 白名单里没有 yaml | `model/config.py` 的 `load_recipe` 直接拒 |
-| 不做早停、不按测试集挑 epoch | 04 §3.2，审视（二） | `use` 枚举里没有 `early_stop`，`recipe` 里没有 `patience`，两者都会报错 |
+| 不做早停、不按测试集挑 epoch | 06§3#2，审视（二） | `use` 枚举里没有 `early_stop`，`recipe` 里没有 `patience`，两者都会报错 |
+| 两份哈希清单和 `ENV_LOCK` 存在就必须一致，缺了只作开发用途 | 00§5.1、03§2 | `panel_io/integrity.py`，评测器和 RSI 驱动启动时调用，`doctor` 报告；`tests/test_integrity.py` 有反例 |
+| 判定只认经启动器产生、签名有效的产物 | 03§1.1 | `launcher/`；`tests/test_launcher.py` 有换权重、换预测、改记录、断父链、直接运行产物等反例 |
+| 判定前核对读取记录：签名、绑定、推理未挂标签、与自报对照 | 02§6 前提 2 | `evaluator/access.py`，`compare` 里并入前提检查；`tests/test_access_log.py` 有换预测、改记录、换密钥、断父链、推理挂标签、挂载越界等反例 |
+| 没有签名读取记录的结论不可登记 | 02§6 前提 2、00§2#3 | `Comparison.registrable` 要求每份 `AccessReport` 都 `verified`；`tests/test_premise.py` 有反例 |
 
 ## 四、起环境
 
@@ -119,6 +126,14 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 
 - `ledger/` 仍兼有代码包和可写白名单项两种身份。两个执行器将运行账本写入显式输出目录的
   `trials.json`。白名单由 `tools/env_policy.py` 定义。
+- 00§5.1 的双清单核对和 03§2 的 `ENV_LOCK` 环境核对已在 `panel_io/integrity.py` 实现，但三个文件都还
+  未到位，所以每次运行都是 `development`。CANN 版本的探测有意未实现，
+  `ENV_LOCK` 到位后在昇腾机器上会报「无法确认」并拒绝运行，要由维护者在卡上补。
+- 启动器在 `launcher/`（03§1.1），评测器已按 02§6 前提 2 核对 `access_log.json`（`evaluator/access.py`）：
+  签名密钥和登记目录只从 `panel-eval compare --key / --registry` 显式参数来，缺了就按两档处理——
+  哈希清单齐全或 `--formal` 时拒绝判定，开发阶段只记 note 并把 `registrable` 压成 False。
+  `rsi/` 的执行器还直接调用 `train.py` / `predict.py`，没有改走启动器，所以它的产物现在都进不了正式判定。
+  真正的只读挂载、账号隔离和断网要靠部署。
 - 03 §4.1 的上限仍待填。CPU 的 `memory.peak_bytes` 为 `null`，不能据此通过单卡验收。
 - `UsageLedger` 中的非常规读取需显式打开开关、写明理由并登记。训练禁止读取测试标签的红线不变。
 - 通用 `train.py` 拒绝预训练面板和非零预训练轮数。单独准备的物品特征也不能当成此入口已支持预训练。

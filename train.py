@@ -409,7 +409,7 @@ def main(argv: list[str] | None = None) -> int:
             "applied_after_epoch": history[-1].epoch,
         }
         report["early_stopping"]["note"] = (
-            "04 §3.2：固定训满所有轮次，在最后一次验证前写回参数平均，不按指标选择权重"
+            "06§3#2：固定训满所有轮次，在最后一次验证前写回参数平均，不按指标选择权重"
         )
     if cache_report is not None:
         report["memory"]["device_cache"] = cache_report

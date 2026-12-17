@@ -262,7 +262,7 @@ def test_history_integrity(job, item, monkeypatch):
         atomic(job.budget_plan, policy(1000))
     elif item == "path":
         (job.out / "batches/more").symlink_to(job.budget_plan.parent)
-    with pytest.raises((RuntimeError, ValueError), match="03 §|06 §"):
+    with pytest.raises((RuntimeError, ValueError), match="03 §|07§"):
         parallel.run(job)
 
 

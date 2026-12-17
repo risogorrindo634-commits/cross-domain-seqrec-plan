@@ -95,7 +95,7 @@ class ModelConfig:
     enc_layers: int = 2
     #: 输入层：`columns`（两条轴）或 `projection`（段 1 的一次投影对照）
     input_layer: str = "columns"
-    #: 线性捷径（04 §2.3 那条不经过混合的通路）
+    #: 线性捷径（06§2#3 那条不经过混合的通路）
     use_shortcut: bool = True
     activity: str = "off"
     window_encoder: bool = False

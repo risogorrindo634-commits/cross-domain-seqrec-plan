@@ -101,7 +101,17 @@ def parse_data_usage(entries: Iterable[Mapping[str, Any]], *, _from: str | None 
 class PremiseFailure:
     """一条前提不满足。`kind` 决定后果：候选越界拒判，对照越界只出参考结果。"""
 
-    kind: Literal["missing_usage", "out_of_bounds", "bad_use", "incomparable_cutoff"]
+    kind: Literal[
+        "missing_usage",
+        "out_of_bounds",
+        "bad_use",
+        "incomparable_cutoff",
+        # 以下四种来自读取记录的核对（02§6 前提 2，见 `evaluator/access.py`）
+        "no_access_log",
+        "bad_access_log",
+        "label_in_inference",
+        "self_report_mismatch",
+    ]
     side: Literal["candidate", "reference"]
     detail: str
 

@@ -371,7 +371,7 @@ def train_epochs(
     """训满 `cfg.epochs` 个 epoch，取最后的权重。
 
     没有「挑最好的 epoch」这一步：验证集来自同一个锚点的 train 用户，按它挑 epoch 就是
-    内部口径的选模（审视（二）、04 §3.2）。
+    内部口径的选模（审视（二）、06§3#2）。
     """
     optimizer = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     ema = _ParameterEMA(model, cfg.ema_samples) if cfg.ema_samples else None

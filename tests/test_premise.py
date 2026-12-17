@@ -17,10 +17,12 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from evaluator.access import AccessReport
 from evaluator.compare import compare
 from evaluator.predictions import PredictionError, PredictionSet, load_predictions
 from evaluator.premise import (
     PremiseError,
+    PremiseFailure,
     RunDir,
     check_cutoffs,
     parse_data_usage,
@@ -514,3 +516,125 @@ def test_eval_users_digest_must_match_meta() -> None:
             candidate_predictions=[_preds(panel, users, strength=0.8, seed=71, name="c")],
             reference_predictions=[_preds(panel, users, strength=0.4, seed=72, name="r")],
         )
+
+
+# --------------------------------------------------------------------------- #
+# 02 §6 前提 2 的读取记录一侧（核对本身在 tests/test_access_log.py）
+# --------------------------------------------------------------------------- #
+
+
+def _judged(panel, users, *, access=()):
+    return compare(
+        panel.meta(),
+        panel.source(),
+        _run("cand", _ok_usage()),
+        _run("ref", _ok_usage()),
+        task=TASK,
+        expect=Expect("更高"),
+        candidate_predictions=[_preds(panel, users, strength=0.8, seed=81, name="c")],
+        reference_predictions=[_preds(panel, users, strength=0.4, seed=82, name="r")],
+        access=access,
+    )
+
+
+def test_absent_access_log_keeps_the_numbers_but_blocks_registration() -> None:
+    """开发档拿不到读取记录：照常出数，但结论不可登记（02§6 前提 2、00§2#3）。"""
+    panel = _panel()
+    users = _eval_users(panel)
+    comp = _judged(
+        panel,
+        users,
+        access=[
+            AccessReport(side="candidate", status="absent", notes=["没有 --key"]),
+            AccessReport(side="reference", status="absent"),
+        ],
+    )
+    assert comp.mode == "judged"
+    assert comp.judgement is not None
+    assert comp.registrable is False, "没有签名记录的结论不能用于晋级"
+    assert "没有 --key" in comp.notes
+    assert "只作参考" in comp.summary()
+    assert comp.to_json()["access"][0]["status"] == "absent"
+
+
+def test_failed_access_log_on_candidate_refuses_to_judge() -> None:
+    """候选的读取记录核对不过 → 和越界一样拒判，没有指标、没有结论。"""
+    panel = _panel()
+    users = _eval_users(panel)
+    comp = _judged(
+        panel,
+        users,
+        access=[
+            AccessReport(
+                side="candidate",
+                status="failed",
+                failures=(PremiseFailure("bad_access_log", "candidate", "签名不符"),),
+            ),
+            AccessReport(side="reference", status="verified"),
+        ],
+    )
+    assert comp.mode == "refused"
+    assert comp.candidate_metrics == () and comp.judgement is None
+    assert [f.kind for f in comp.premise_failures] == ["bad_access_log"]
+
+
+def test_failed_access_log_on_reference_only_yields_reference_numbers() -> None:
+    panel = _panel()
+    users = _eval_users(panel)
+    comp = _judged(
+        panel,
+        users,
+        access=[
+            AccessReport(side="candidate", status="verified"),
+            AccessReport(
+                side="reference",
+                status="failed",
+                failures=(PremiseFailure("label_in_inference", "reference", "推理挂了标签"),),
+            ),
+        ],
+    )
+    assert comp.mode == "reference_only"
+    assert comp.registrable is False
+    assert comp.reference_metrics != ()
+
+
+def test_verified_access_log_registers_and_waives_missing_data_usage() -> None:
+    """读取记录通过核对时，预测目录里没有 train_report.json 不再算缺项（截止期以记录为准）。"""
+    panel = _panel()
+    users = _eval_users(panel)
+    empty = RunDir(name="cand", seeds=(0,), usage=())
+    comp = compare(
+        panel.meta(),
+        panel.source(),
+        empty,
+        _run("ref", _ok_usage()),
+        task=TASK,
+        expect=Expect("更高"),
+        candidate_predictions=[_preds(panel, users, strength=0.8, seed=91, name="c")],
+        reference_predictions=[_preds(panel, users, strength=0.4, seed=92, name="r")],
+        access=[
+            AccessReport(side="candidate", status="verified"),
+            AccessReport(side="reference", status="verified"),
+        ],
+    )
+    assert comp.mode == "judged" and comp.registrable is True
+    assert [f.kind for f in comp.premise_failures] == []
+
+
+def test_missing_data_usage_still_refuses_without_a_verified_log() -> None:
+    """反过来：没有读取记录兜底时，缺 data_usage 仍按 02§6 拒判。"""
+    panel = _panel()
+    users = _eval_users(panel)
+    comp = compare(
+        panel.meta(),
+        panel.source(),
+        RunDir(name="cand", seeds=(0,), usage=()),
+        _run("ref", _ok_usage()),
+        task=TASK,
+        expect=Expect("更高"),
+        candidate_predictions=[_preds(panel, users, strength=0.8, seed=93, name="c")],
+        reference_predictions=[_preds(panel, users, strength=0.4, seed=94, name="r")],
+        access=[AccessReport(side="candidate", status="absent")],
+    )
+    assert comp.mode == "refused"
+    assert "missing_usage" in {f.kind for f in comp.premise_failures}

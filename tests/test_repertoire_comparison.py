@@ -115,7 +115,7 @@ def test_paired(fitted, monkeypatch, tmp_path):
     root, tree, batch, net = fitted
     args = (root / "development/A02", tree, batch, "TH")
     out = tmp_path / "result"
-    with pytest.raises(RuntimeError, match="06 §3"):
+    with pytest.raises(RuntimeError, match="07§3"):
         audit.compare(*args, out)
     assert not out.exists()
     # CPU 没有昇腾调度记录。独立隔离已在 test_parallel 覆盖的队列校验，仍跑真实网络、树和评估器。
@@ -138,11 +138,11 @@ def test_paired(fitted, monkeypatch, tmp_path):
         audit.compare(root / "train/R15", tree, batch, "TH", tmp_path / "bad")
     changed = tmp_path / "changed"
     shutil.copytree(tree, changed)
-    with pytest.raises(ValueError, match="06 §3"):
+    with pytest.raises(ValueError, match="07§3"):
         audit.compare(args[0], changed, batch, "../TH", tmp_path / "invalid")
     with (changed / trees.TREE_FILE).open("ab") as f:
         f.write(b"changed")
-    with pytest.raises(ValueError, match="06 §3"):
+    with pytest.raises(ValueError, match="07§3"):
         audit.compare(args[0], changed, batch, "TH", tmp_path / "bad")
 
 

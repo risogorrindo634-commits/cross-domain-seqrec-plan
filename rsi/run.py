@@ -15,6 +15,7 @@ import time
 
 from adapters.layout import LAYOUTS, VK, check_clusters
 from model.config import CONFIG_FILE, TRAIN_REPORT_FILE, WEIGHTS_FILE
+from panel_io import integrity
 
 TASK = "drop_50"
 TRAIN_FILES = ("recipe.json", TRAIN_REPORT_FILE, CONFIG_FILE, WEIGHTS_FILE)
@@ -73,7 +74,7 @@ def recipes(scale):
 def freeze(directory, plan):
     path = directory / "plan.json"
     if path.exists() and read(path) != plan:
-        raise ValueError("06 §3：计划已冻结，拒绝更改")
+        raise ValueError("07§3：计划已冻结，拒绝更改")
     if not path.exists():
         atomic(path, plan)
 
@@ -97,7 +98,7 @@ def verify_trial(event, plan, arm, seed, path):
         or any(file_hash(path / k) != event["files"][k] for k in ARTIFACTS)
         or read(path / "recipe.json") != plan["recipes"][arm]
     ):
-        raise RuntimeError("06 §3：执行记录、配方或文件不匹配，拒绝自动重试")
+        raise RuntimeError("07§3：执行记录、配方或文件不匹配，拒绝自动重试")
 
 
 def train_pair(args):
@@ -156,7 +157,7 @@ def execute(args):
             old = [e for e in events if e["id"] == action]
             if old:
                 if len(old) != 1:
-                    raise RuntimeError("06 §3：同一配置与种子重复记账")
+                    raise RuntimeError("07§3：同一配置与种子重复记账")
                 verify_trial(old[0], plan, arm, seed, dest)
                 continue
             if args.pilot and (events or pending):
@@ -266,6 +267,7 @@ def prepare_event(args, plan, arm, seed):
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.run")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     p = argparse.ArgumentParser()
     for key in ("train", "predict", "out"):
         p.add_argument("--" + key, type=Path, required=True)

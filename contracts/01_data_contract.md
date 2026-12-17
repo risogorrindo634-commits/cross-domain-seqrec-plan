@@ -1,21 +1,6 @@
 # 01 数据契约：通用用户面板
 
-版本 0.4 · 2026-12-10 · 只读（改动要重新走导出审批）
-
-0.4 的改动：
-
-- 周期数值列增加“回填列”规则和验收反例；
-- 应评用户清单允许两种来源（统一了与 02 的冲突），要求在查看候选预测前固定。
-
-0.3 的改动：
-
-- 数值列、枚举列、历史标签在用户缺席时的取值分别定义；
-- 增加三个适配器验收样例。
-
-0.2 的改动：
-
-- 增加数据集周期号，以及特征、标签、历史标签各自的可用期，校验器据此拒绝时间泄漏；
-- 增加应评用户清单。
+版本 1.0 · 2026-12-17 · 契约集 · 代理只读
 
 ## 1. 目的
 
@@ -23,7 +8,7 @@
 
 适用于日、周、月三种周期单位。
 
-## 2. 规模范围（内部数据的实际范围，桥数据集要覆盖）
+## 2. 规模范围（内部数据的实际范围，用多种数据或合成样例联合覆盖，范围只作容量规划）
 
 | 项 | 范围 |
 | --- | --- |
@@ -34,6 +19,14 @@
 | 每个锚点的用户数 | 10 万–500 万 |
 | 正例率 | 3%–50% |
 | 一个任务的锚点数 | 1–6 |
+
+内部任务的锚点数可能少于判定所需（02 第 5.3 节）。这类任务只能出参考结果，不能用于晋级或入网。
+
+### 2.1 桥数据集的锚点要求
+
+- 训练锚点允许密集、重叠。按用户固定训练内验证分组，记录行数、去重用户数、窗口权重和更新步数。训练任何一项监督的可用期不得晚于首个判定锚点。
+- 开发锚点可密集设置。判定与锁定要求见 02§5。备用期按可用数据预留，启用前与锁定期同样隔离。
+- 例：12 周历史、未来 4 周、无延迟时，第 11、13、15 周训练可用于第 19 周末预测。若末窗有一周额外揭晓延迟，则最早可在第 20 周末评测。
 
 ## 3. 数据集周期号
 
@@ -70,17 +63,23 @@
   meta.json
   features/part-00000.parquet ...
   static.parquet            可选
-  labels.parquet            无标签的面板（只用于预训练）可以没有
+  labels.parquet            只含 train 用户；无标签的面板（只用于预训练）可以没有
   eval_users/<task>.parquet 应评用户清单，每个任务一份
+
+<label_vault>/<dataset>/<anchor>/
+  test_labels.parquet       test 用户的标签，只有受保护组件能读
 ```
 
-一个锚点一个目录，目录之间互不引用。
+- 一个锚点一个目录，目录之间互不引用。
+- `<panel_root>` 和 `<label_vault>` 是两个独立的位置。被评测的代码（训练、推理）运行时的账号对 `<label_vault>` 没有读权限；只有评测器、`panel_io validate` 的标签库校验和适配器能读（00§5.1）。
+- 锁定锚点（02 第 5.2 节）的整个面板也放在代理不可读的位置，由锁定锚点保管人管理。
 
 ## 5. meta.json
 
 ```json
 {
-  "contract_version": "0.4",
+  "contract_version": "1.0",
+  "schema_version": "panel-2",
   "dataset": "yambda_500m",
   "anchor": "A03",
   "period_unit": "week",
@@ -102,11 +101,14 @@
     {"name": "churn", "label_start": 32, "label_end": 35, "available_at": 35,
      "n_population": 812345, "positive_rate": 0.071,
      "eval_users": {"file": "eval_users/churn.parquet", "source": "all_test_labeled",
-                    "n": 81234, "excluded": 0, "excluded_positives": 0, "sha256": "…"}}
+                    "n": 81234, "excluded": 0, "excluded_positives": 0, "sha256": "…"},
+     "test_labels": {"n": 81234, "sha256": "…"}}
   ]
 }
 ```
 
+- 完整 meta 仅供受保护的数据构建和评测环节使用。模型只见启动器投影的 meta，白名单为版本、面板标识、周期范围、列定义、静态列定义、已批准的变换来源、任务名及其时间边界。禁止传入真实正例率、人群未来统计、标签摘要、排除正例数和其他评测统计。模型可从已授权的训练行自行估计先验。
+- `contract_version` 记录生成依据。按 `schema_version` 和受保护的兼容清单校验。老面板须重建标签隔离视图、复核来源和截止期并重验，不能仅改版本号。
 - `feature_start` / `feature_end`：特征窗口在数据集周期号上的首尾，满足 `feature_end − feature_start + 1 = n_periods`。`feature_end` 就是锚点周期 e。
 - 锚点之间的先后、间隔，一律按 `feature_end` 比较。
 - 列名是不透明编号（`c_` 周期数值列、`h_` 历史标签列、`s_` 静态列）。适配器保留编号到原始字段的对照表，对照表不进新仓。
@@ -116,6 +118,7 @@
   - `hist_label`：过去各周期的标签，作为输入，数据方已二值化（原值 ≥ 1 记为 1）。挂在周期 g 名下的取值，描述的是 g 之后 `window` 个周期内发生的事，可用期是 `g + reveal_lag`，且 `reveal_lag ≥ window`。
 - 静态列的 `available_at`：该列取值的可用期（例如注册类属性记为 0，某个月度画像记为该月结束的周期号）。
 - 任务的 `label_start` / `label_end`：标签窗口的首尾周期号，满足 `label_start > feature_end`。`available_at`：标签可用期，满足 `available_at ≥ label_end`，标签需要延迟揭晓时再往后推。
+- 任务的 `test_labels`：标签库里该任务 test 标签的人数和 sha256（按字符串 ID 升序对非空的 [ID,整数标签] 逐行编码为无多余空格的 UTF-8 JSON，保留非 ASCII 字符，每行以 LF 结束，计算整个字节流的 SHA-256）。meta 只登记，不含标签本身。
 
 ## 6. features
 
@@ -163,25 +166,30 @@
 
 ## 8. labels 与应评用户清单
 
-labels.parquet：
+切分由数据方决定：适配器按数据方给出的 train / test 切分，把标签写成两个文件。内网靠这一条保证新模型和现网基线用的是同一批用户、同一种切分。
+
+面板里的 `labels.parquet`（只含 train 用户）：
 
 | 列 | 类型 | 说明 |
 | --- | --- | --- |
 | `user_id` | string | 与 features 一致 |
-| `split` | string | `train` 或 `test`，由数据方给出 |
+| `split` | string | 只能是 `train` |
 | `<task>` | Int8 | 1 为正例，0 为负例，空表示不在该任务人群内 |
+
+标签库里的 `test_labels.parquet`（只含 test 用户），列与上表相同，`split` 只能是 `test`。
 
 规则：
 
-1. **切分由数据方决定。** 模型代码只读 `split`，不得自己重新切 train / test。内网靠这一条保证新模型和现网基线用的是同一批用户、同一种切分。
-2. 模型可以在 `train` 里按 `user_id` 的确定性哈希再切出一份验证集，用于早停和调参。**不得读取 `test` 的标签。**
+1. **test 标签与被评测的代码在物理上隔离。** 它不在面板目录里，训练和推理的运行账号没有读权限。只靠代码“约定不读”不满足本条。
+2. 模型不得自己重新切 train / test。可以在 `train` 里按 `user_id` 的确定性哈希再切出一份验证集，用于早停和调参。
 3. 一个任务的人群可以只是 features 用户的一部分（特征是全量、标签只覆盖一个子人群）。
-4. 一个用户在同一锚点、同一任务里只出现一次。
+4. 一个用户在同一锚点、同一任务里只出现一次；同一个用户不能同时出现在两个标签文件里。
+5. 内部诊断时训练只读同锚点 train 监督，独立评测器读取同锚点 test 标签。训练内验证与内部测试分开报告。
 
 `eval_users/<task>.parquet` 是应评用户清单，只有 `user_id` 一列：
 
-- 由适配器在生成面板时一次性确定。来源只有两种，登记在 meta 的 `source` 里：
-  - `all_test_labeled`：该锚点 `split = test` 且该任务标签非空的全部用户。这是默认来源。
+- 由适配器在生成面板时一次性确定，须核对入组资格在预测时可知。因未来行为决定的人群不得用作正式预测清单。来源只有两种，登记在 meta 的 `source` 里：
+  - `all_test_labeled`：该锚点 `test_labels.parquet` 中该任务标签非空的全部用户。这是默认来源。
   - `reference_covered`：上面那批用户中，现网对照的推理结果覆盖到的用户。只能在内网第一次比较时使用，而且只在现网对照本身覆盖不全时使用。meta 里要同时登记被排除的人数 `excluded` 和其中的正例人数 `excluded_positives`。
 - 现网有 padding、`drop_last`、目标人群过滤等情况时，在生成清单这一步统一处理，之后不再变。
 - **清单必须在查看任何候选预测之前生成并固定**：人数和 sha256 登记进 meta，之后任何一轮评测都不得修改，换来源也不行。用 `reference_covered` 时，只能依据对照的预测文件确定清单，不能参考任何候选的预测。
@@ -201,24 +209,35 @@ labels.parquet：
 - **时间外口径**：所有截止期都 ≤ e。
 - **内部口径**：允许使用 e 这个锚点自己 `train` 用户的标签；除此之外，所有截止期都 ≤ e。
 
+跨域时各域使用自己的周期号。预登记每个源域的冻结快照和 `source_dev_anchor_end`，按源域上限核对全部继承记录。源域数据与目标域有关联时还须证明按共同时间线可用，并排查重叠用户和同源数据版本。缺失来源或无法核实时拒绝正式判定。单域模型选择所用的历史反馈也须在最终锁定预测时可用。
+
 预训练语料越过锚点，在两种口径下都算违规。例如：预训练读到 e+1 周期的特征，而 e+1 落在该任务的标签窗口里，即使评测的是内部口径也不允许。
 
 ## 10. 校验
 
-新仓提供 `panel_io validate <dir>`，至少检查以下几项。任何一项失败都直接报错，不做修补：
+新仓提供 `panel_io validate <dir> [--label-vault <dir>]`，它是受保护组件（00§5.1）。不带 `--label-vault` 时只做面板校验，任何账号都可以运行；带上时追加标签库校验，只能由评测器或适配器的账号运行。下列各项任何一项失败都直接报错，不做修补。
+
+面板校验（无监督面板跳过监督标签与应评清单检查，禁止挂载监督文件）：
 
 - meta 中的列与 parquet 的列一一对应，类型正确；
 - 每个用户正好有 P 行，`period` 连续，`feature_end − feature_start + 1 = n_periods`；
 - `numeric` 列全部有限，`present = 0` 的行全为 0；
-- `enum` 列不为空；`present = 0` 的行等于 `n_values`，`present = 1` 的行在 0 … `n_values` 之间；
+- `enum` 列不为空；`present = 0` 的行等于 `n_values`，`present = 1` 的行取 0 … `n_values`，两端都包含（取 `n_values` 表示源数据有记录但该值为空，见第 6 节）；
 - `hist_label` 只取 0、1 或空；满足 `g + reveal_lag > feature_end` 的取值全部为空；`reveal_lag ≥ window`；`negatives` 已填写；
 - `hist_label` 的取值不得由 `present` 推出：校验器只检查格式，第 6 节三个样例的验收由适配器的测试负责；
 - 静态列的 `available_at ≤ feature_end`；
 - 每个任务满足 `feature_end < label_start ≤ label_end ≤ available_at`；
-- labels 里的用户都在 features 里，`split` 只有两种取值，每个任务的 train 和 test 都同时有正例和负例；
-- 应评用户清单按 meta 登记的 `source` 核对：
-  - `all_test_labeled`：清单与“`split = test` 且标签非空”的用户完全一致，`excluded = 0`；
-  - `reference_covered`：清单是这批用户的子集，被排除的人数和其中的正例人数与 meta 一致；
-  - 两种来源都要求人数和 sha256 与 meta 一致；
+- 有监督面板的 labels 里的用户都在 features 里，`split` 只有 `train`，每个任务的 train 都同时有正例和负例；
+- 面板目录里不存在任何含 test 用户标签的文件；
+- 应评用户清单的人数和 sha256 与 meta 一致，清单用户都在 features 里、都不在 labels 里；
 - meta 里已填写 `backfilled`（没有回填列时为空列表）。校验器看不到源数据，替换得对不对，由 3.1 节的验收反例负责；
 - `enum` 列都是整数。
+
+标签库校验（仅适用于有监督面板，带 `--label-vault`）：
+
+- `test_labels.parquet` 的用户都在 features 里，与 labels 不重叠，`split` 只有 `test`；
+- 每个任务的 test 都同时有正例和负例，人数和 sha256 与 meta 的 `test_labels` 一致；
+- 应评用户清单按 meta 登记的 `source` 核对：
+  - `all_test_labeled`：清单与“test 且该任务标签非空”的用户完全一致，`excluded = 0`；
+  - `reference_covered`：清单是这批用户的子集，被排除的人数和其中的正例人数与 meta 一致；
+- 标签库目录对训练、推理的运行账号不可读（检查文件权限）。

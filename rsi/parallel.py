@@ -22,31 +22,32 @@ from panel_io.views import verify_view
 from rsi.budget import Budget
 from rsi.run import TRAIN_FILES, atomic, digest, exclusive, file_hash, freeze, read
 from tools.env_policy import BUSINESS_PACKAGES, ENTRY_MODULES
+from panel_io import integrity
 
 FILES = (*TRAIN_FILES, "train.log")
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 
 
 def source_manifest():
-    """06 §3：仅记录入口及业务源码。路径相对安装根目录，换工作目录不影响计划。"""
+    """07§3：仅记录入口及业务源码。路径相对安装根目录，换工作目录不影响计划。"""
     files = [SOURCE_ROOT / name for name in (*ENTRY_MODULES, "tools/env_policy.py")]
     for name in BUSINESS_PACKAGES:
         package = SOURCE_ROOT / name
         if package.is_symlink() or not (package / "__init__.py").is_file():
-            raise ValueError(f"06 §3：找不到可核对的业务代码包 {name}")
+            raise ValueError(f"07§3：找不到可核对的业务代码包 {name}")
         for path in package.rglob("*"):
             if path.is_symlink() and (path.is_dir() or path.suffix == ".py"):
-                raise ValueError("06 §3：源码目录或 Python 文件不能使用符号链接")
+                raise ValueError("07§3：源码目录或 Python 文件不能使用符号链接")
             if path.suffix == ".py":
                 files.append(path)
     if any(f.is_symlink() or not f.is_file() for f in files):
-        raise ValueError("06 §3：源码缺失或指向符号链接")
+        raise ValueError("07§3：源码缺失或指向符号链接")
     return {f.relative_to(SOURCE_ROOT).as_posix(): file_hash(f) for f in sorted(files)}
 
 
 def _check_code(plan):
     if plan.get("source") != source_manifest():
-        raise ValueError("03 §3、06 §3：运行源码与冻结计划不一致")
+        raise ValueError("03 §3、07§3：运行源码与冻结计划不一致")
 
 
 def _usage(metas, tasks):
@@ -146,7 +147,7 @@ def plan_for(args):
         if {"labels:" + t for t in cfg.model.tasks} - {row["reads"] for row in usage}:
             raise ValueError("01 §9：有辅助任务在所有锚点都缺失或未到可用期")
         if any(cfg.sha256 == other["config"]["sha256"] for other in recipes.values()):
-            raise ValueError("06 §3：同一配方内容不能重复登记为不同短名")
+            raise ValueError("07§3：同一配方内容不能重复登记为不同短名")
         config = cfg.to_json()
         # 没有显式名字时，load_recipe 按文件名命名。子进程读的是冻结副本，原 JSON 与摘要均保留。
         if "name" not in cfg.raw:
@@ -244,7 +245,7 @@ def _failure_files(folder):
     """只允许续发未启动的项。封存完整的失败现场，不删除或覆盖失败目录。"""
     files = {}
     if not folder.is_dir() or folder.is_symlink():
-        raise ValueError("06 §3：失败目录缺失或指向符号链接")
+        raise ValueError("07§3：失败目录缺失或指向符号链接")
     for p in folder.rglob("*"):
         if p.is_symlink() or not (p.is_dir() or p.is_file()):
             raise ValueError("03 §1：失败目录中存在无法核对的文件")
@@ -261,7 +262,7 @@ def _retained(folder, event, plan, arm):
         or not event["files"]["train.log"]
         or read(folder / "recipe.json") != plan["recipes"][arm]["raw"]
     ):
-        raise RuntimeError("06 §3：失败证据不全或发生变化，不得继续发放")
+        raise RuntimeError("07§3：失败证据不全或发生变化，不得继续发放")
 
 
 def pending_jobs(out, plan, events, *, continue_pending=False):
@@ -271,7 +272,7 @@ def pending_jobs(out, plan, events, *, continue_pending=False):
     if not isinstance(events, list) or plan["jobs"][: len(events)] != [
         [event["arm"], event["seed"]] for event in events
     ]:
-        raise ValueError("06 §3：运行记录含未知、重复或乱序的作业")
+        raise ValueError("07§3：运行记录含未知、重复或乱序的作业")
     for i, (arm, seed) in enumerate(plan["jobs"]):
         folder = out / arm / f"seed_{seed}"
         if folder.parent.is_symlink() or folder.is_symlink():
@@ -292,12 +293,12 @@ def pending_jobs(out, plan, events, *, continue_pending=False):
                     event.get("launched", True) is not True or event["files"] != check_result(folder, plan, arm, seed)
                 ))
             ):
-                raise RuntimeError("03 §4.2、06 §3：已有调用未完成或产物变化，请核对原记录")
+                raise RuntimeError("03 §4.2、07§3：已有调用未完成或产物变化，请核对原记录")
             _check_assignment(folder, event)
             if event["state"] == "failed":
                 _retained(folder, event, plan, arm)
         elif folder.exists():
-            raise RuntimeError("06 §3：发现没有运行记录的作业目录")
+            raise RuntimeError("07§3：发现没有运行记录的作业目录")
         else:
             pending.append((arm, seed))
     return pending
@@ -308,7 +309,7 @@ def _check_inputs(args, plan):
     # 训练端会核对文件和回执。还要防止排队期间整份视图被另一份合法视图替换。
     for path, key in zip(args.panel, plan["panels"], strict=True):
         if file_hash(path / "receipt.json") != plan["views"][key]:
-            raise ValueError("01 §8、06 §3：排队期间训练视图的回执发生变化")
+            raise ValueError("01 §8、07§3：排队期间训练视图的回执发生变化")
 
 
 def launch(args, folder, slot, seed):
@@ -439,7 +440,7 @@ def run(args):
                     _check_assignment(folder, event)
                     result = {"state": "done", "files": check_result(folder, plan, arm, seed)}
                 except BaseException as exc:
-                    # 06 §2：单个子进程异常只退出该卡。计划、输入或回执异常会阻止整个队列继续发放。
+                    # 07§2：单个子进程异常只退出该卡。计划、输入或回执异常会阻止整个队列继续发放。
                     process = isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired))
                     if not process:
                         stop.set()
@@ -485,8 +486,9 @@ def parser():
 
 
 if __name__ == "__main__":
+    integrity.require("rsi.parallel")  # 00§5.1：RSI 驱动每次启动核对两份哈希清单
     results = run(parser().parse_args())
     failures = sum(e["state"] == "failed" for e in results)
     print("已复核", len(results), "次训练，卡时", round(sum(e["card_hours"] for e in results), 5))
     if failures:
-        raise SystemExit(f"06 §3：保留 {failures} 项失败记录，批次不完整，不得用于完整评估")
+        raise SystemExit(f"07§3：保留 {failures} 项失败记录，批次不完整，不得用于完整评估")
