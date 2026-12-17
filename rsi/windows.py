@@ -10,16 +10,18 @@ from rsi.schema import Blocked, canonical, digest, read, require
 
 
 # 以第 0 周为首个完整周。末窗监督可用期与首次预测时点相等是合法边界。
-_PROFILES = {"five": (11, 13, 15, 17, 19), "three": (11, 13, 15)}
+_PROFILES = {"five": ((11, 13, 15, 17, 19), (23, 27)),
+             "three": ((11, 13, 15), (19, 23)),
+             "historical": ((11, 13, 15), (19, 27))}
 
 
 def schedule(profile: str) -> dict:
-    """预先固定两个相邻的四周判定窗，避免根据评测结果或缺失周平移既定问题。"""
+    """预先固定两个判定窗。M9 §10 沿用的 A02、A03 有间隔，与缩短的三窗问题分开。"""
     require(isinstance(profile, str) and profile in _PROFILES, "02§5：未登记的首轮排布")
-    ends = _PROFILES[profile]
+    ends, judgements = _PROFILES[profile]
     return {"dataset": "yambda_5b", "task": "drop_50", "profile": profile,
-            "training_ends": list(ends), "judgement_ends": [ends[-1]+4, ends[-1]+8],
-            "history_weeks": 12, "target_weeks": 4, "required_weeks": ends[-1]+13}
+            "training_ends": list(ends), "judgement_ends": list(judgements),
+            "history_weeks": 12, "target_weeks": 4, "required_weeks": judgements[-1]+5}
 
 
 def verify(evidence: dict, *, profile: str = "five") -> dict:
