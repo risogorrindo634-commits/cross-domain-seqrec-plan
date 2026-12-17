@@ -4,7 +4,7 @@
 
 这三条在没有卡的机器上都验不了，所以写成一个脚本，内网上跑一条命令：
 
-    python -m tools.ascend_check --limit-gb <这张卡的显存>
+    python -m tools.ascend_check --limit-gb <单卡显存容量，单位 GiB>
 
 查四件事：
 
@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import math
 import sys
 import tempfile
 import time
@@ -314,12 +315,20 @@ def measure_once(panel: Path, *, chunks: int, recompute: bool, batch_size: int) 
 
 
 def _gb(n: int | None) -> str:
-    return "—" if n is None else f"{n / 2**30:.2f} GB"
+    return "—" if n is None else f"{n / 2**30:.2f} GiB"
 
 
 #: 03 §4.1：单卡显存峰值的上限是所用 NPU 单卡显存容量的 90%（契约 1.0 给的默认值）。
 #: `--limit-gb` 传的是容量，不是上限；二者分开，免得填的人自己先打一个折。
 MEMORY_CAP_FRACTION = 0.9
+
+
+def _capacity_gib(value: str) -> float:
+    """03 §4.1：阻止无效容量在训练结束后才触发换算错误。"""
+    capacity = float(value)
+    if not math.isfinite(capacity * 2**30) or capacity <= 0:
+        raise argparse.ArgumentTypeError("03 §4.1 要求单卡显存容量为有限正数，单位 GiB")
+    return capacity
 
 
 def _check_memory(runs: list[dict[str, Any]], limit_gb: float | None) -> Result:
@@ -332,6 +341,11 @@ def _check_memory(runs: list[dict[str, Any]], limit_gb: float | None) -> Result:
             f"{r['seconds'] * 1000:.0f} ms"
         )
     chunked = [r for r in runs if r["column_chunks"] > 1]
+    if not chunked or any(str(r["device"]).split(":")[0] != "npu" for r in chunked):
+        return Result(
+            "700 列下分块后显存在卡内", None,
+            "03 §4.1 需要昇腾单卡分块实测，其他设备只报告数据", tuple(lines),
+        )
     best = min(chunked, key=lambda r: r["peak_bytes"] or r["host_peak_bytes"] or 0)
     peak = best["peak_bytes"]
     if peak is None:
@@ -355,7 +369,7 @@ def _check_memory(runs: list[dict[str, Any]], limit_gb: float | None) -> Result:
     return Result(
         "700 列下分块后显存在卡内",
         ok,
-        f"最省的一档峰值 {_gb(peak)}，上限 {_gb(limit)}（卡容量 {limit_gb:.0f} GB 的 90%，03 §4.1）"
+        f"最省的一档峰值 {_gb(peak)}，上限 {_gb(limit)}（卡容量 {limit_gb:g} GiB 的 90%，03 §4.1）"
         + ("" if ok else "——放不下。先加 column_chunks，再开 recompute_chunks，最后降 batch_size"),
         tuple(lines),
     )
@@ -418,7 +432,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="M4 的三条验收（昇腾机器上跑）")
     ap.add_argument("--panel", type=Path, default=None, help="锚点目录；不给就造一个 700 列合成宽面板")
     ap.add_argument("--recipe", type=Path, default=None, help=f"默认 recipes/{DEFAULT_RECIPE}")
-    ap.add_argument("--limit-gb", type=float, default=None, help="这张卡的显存容量（GB），第三条按其 90%% 判（03 §4.1）")
+    ap.add_argument("--limit-gb", type=_capacity_gib, default=None,
+                    help="单卡显存容量（字节数除以 2**30，单位 GiB），第三条按其 90%% 判（03 §4.1）")
     ap.add_argument("--batch-size", type=int, default=64, help="量显存用的批大小；卡上调到真实值")
     ap.add_argument("--chunks", type=int, default=8, help="列轴分几块")
     ap.add_argument("--users", type=int, default=WIDE_USERS, help="合成宽面板的用户数")
@@ -431,6 +446,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--recompute", action="store_true", help="内部用：这一档开 recompute_chunks")
     args = ap.parse_args(argv)
+    # 不分块的子进程必须保留 chunks=1，以便与分块的峰值和耗时对照。
+    if args.chunks < (1 if args.measure_only else 2):
+        ap.error("03 §4.1 的验收需要至少分为 2 块，单档测量允许 1 块")
 
     if args.measure_only:
         if args.panel is None:
