@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "panel-lab"
 version = "0.1.0"
-description = "通用用户面板：校验器、评测器与训练入口（契约 01-06）"
+description = "通用用户面板校验、评测与训练（契约集 1.0）"
 requires-python = ">=3.11"
 
 # 依赖白名单 = 03 §2。加任何一项都要先改契约并重走导出审批。
@@ -31,10 +31,15 @@ ascend-check = "tools.ascend_check:main"
 panel-train = "train:main"
 panel-predict = "predict:main"
 panel-launch = "launcher.cli:main"
+panel-rsi = "rsi.cli:main"
 
 [tool.setuptools]
-packages = ["panel_io", "evaluator", "ledger", "model", "tools", "adapters", "rsi", "gbdt", "launcher"]
+packages = ["panel_io", "evaluator", "ledger", "model", "tools", "adapters", "rsi", "gbdt", "launcher", "m8_replay"]
 py-modules = ["train", "predict"]
+
+[tool.setuptools.package-data]
+rsi = ["policy.example.json"]
+m8_replay = ["vk_q6.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

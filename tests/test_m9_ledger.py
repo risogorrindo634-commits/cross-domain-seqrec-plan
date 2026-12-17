@@ -1,0 +1,289 @@
+"""03§4.2、07§2.4：整卡预留、失败结算、跨轮谱系、拒绝重领及停机门禁。"""
+
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from rsi import artifact_check, guard, plan, policy, runner, schema, views
+from rsi.dag_ledger import Journal, ancestors, halt_reason, plan_hash, totals, validate
+
+
+ROOT = Path(__file__).resolve().parents[1]
+JOBS = [(a, seed) for a in ("reference", "candidate") for seed in policy.SEEDS]
+
+
+def _journal(tmp_path, *, version="v1", name="demo", trials=12, npu=False, hours=1):
+    settings = schema.read(ROOT / "rsi/policy.example.json")
+    settings["round_id"] = name
+    settings["budget"]["max_trials"] = trials
+    if npu:
+        settings.update(backend="npu", slots=[0, 1])
+        settings["budget"]["max_card_hours"] = hours
+        settings["limits"]["memory_bytes"] = 1 << 30
+    policy.check(settings)
+    report = {"status": "development", "protected": {"version": None}}
+    runtime = guard.Runtime(ROOT, tmp_path / "work", tmp_path / "records", report, schema.digest(version), version, None)
+    return Journal(runtime, settings)
+
+
+def _plan(journal, card="C0", parents=(), fingerprint=None):
+    q = {"question_id": "Q" + card, "judge_anchors": ["synth/A01", "synth/A02"]}
+    data = {"card_id": card, "lineage_id": "synth", "question_id": q["question_id"], "question": q,
+            "question_sha256": schema.digest(q), "card_sha256": schema.digest(card), "parents": list(parents),
+            "train": [], "evaluation": [], "recipe_sha256": schema.digest({"trial": card}),
+            "control_sha256": schema.digest({}), "fingerprint": fingerprint or schema.digest(["fingerprint", card]),
+            "manifest": {"seeds": policy.SEEDS, "candidate": {"trial": card}, "reference": {},
+                         "policy_sha256": schema.digest(journal.policy)}}
+    data["plan_sha256"] = plan_hash(data)
+    return journal.freeze(data)
+
+
+def _green(journal):
+    checks = {"case": "测试"}
+    journal.log("canary", code="DONE", ok=True, checks=checks, checks_sha256=schema.digest(checks))
+
+
+def _settle(journal, card, t, *, code="DONE", launched=True, cost=0.0, uncertain=False):
+    identity = {k: t[k] for k in ("trial_id", "seed", "arm")}
+    identity["card_id"] = card
+    if launched:
+        journal.log("started", **identity, slot=None)
+    return journal.log("settled", **identity, code=code, launched=launched, card_hours=cost, uncertain=uncertain)
+
+
+def _complete(journal, frozen):
+    jobs = journal.reserve(frozen, JOBS)["trials"]
+    for t in jobs:
+        _settle(journal, frozen["card_id"], t)
+    for panel in frozen["question"]["judge_anchors"]:
+        data = {"card_id": frozen["card_id"], "question_sha256": frozen["question_sha256"], "panel": panel}
+        journal.log("query", **data)
+        journal.log("comparison", **data)
+    journal.log("receipt", card_id=frozen["card_id"], run_id=frozen["run_id"], code="DONE")
+
+
+def test_canary_and_exact_reservation_required(tmp_path):
+    j = _journal(tmp_path.resolve())
+    f = _plan(j)
+    with pytest.raises(schema.Blocked):
+        j.reserve(f, JOBS)
+    _green(j)
+    for jobs in ([], JOBS[1:], JOBS + JOBS[:1], JOBS[::-1]):
+        with pytest.raises(schema.Blocked):
+            j.reserve(f, jobs)
+    assert not totals(j.snapshot())["reserved_trials"]
+
+
+@pytest.mark.parametrize("kwargs", [{"trials": 5}, {"npu": True, "hours": 0.49}])
+def test_entire_card_must_fit_before_any_launch(tmp_path, kwargs):
+    j = _journal(tmp_path.resolve(), **kwargs)
+    _green(j)
+    with pytest.raises(schema.Blocked) as caught:
+        j.reserve(_plan(j), JOBS)
+    assert caught.value.code == "BUDGET_EXCEEDED"
+    assert not any(r["event"] == "reserved" for r in j.snapshot())
+
+
+def test_concurrent_claim_is_once_only_and_idempotent_before_reserve(tmp_path):
+    base = tmp_path.resolve()
+    j = _journal(base)
+    _green(j)
+    frozen = _plan(j)
+    assert _plan(j) == frozen
+
+    def claim(_):
+        try:
+            return _journal(base).reserve(frozen, JOBS)["event"]
+        except schema.Blocked as exc:
+            assert exc.run_id == frozen["run_id"]
+            return exc.code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(claim, range(4)))
+    assert sorted(results) == ["DUPLICATE"] * 3 + ["reserved"]
+    assert views.summary(j.snapshot(), j.policy)["state"] == "reconcile"
+    assert totals(_journal(base).snapshot())["reserved_trials"] == 6
+    for card in ("C0", "C1"):
+        with pytest.raises(schema.Blocked) as caught:
+            _plan(j, card, fingerprint=frozen["fingerprint"])
+        assert caught.value.code == "DUPLICATE" and caught.value.run_id == frozen["run_id"]
+
+
+@pytest.mark.parametrize("damage", ["truncated", "replaced", "missing_head", "missing_ledger", "wrong_tail"])
+def test_truncation_or_rewrite_is_not_a_new_round(tmp_path, damage):
+    j = _journal(tmp_path.resolve())
+    _green(j)
+    _plan(j)
+    original = j.events.read_bytes()
+    if damage == "truncated":
+        j.events.write_bytes(original[:-2])
+    elif damage == "replaced":
+        j.events.write_bytes(original.replace(b'"C0"', b'"C1"'))
+    elif damage == "missing_head":
+        j.head.unlink()
+    elif damage == "missing_ledger":
+        j.events.unlink()
+    else:
+        j.events.write_bytes(original.splitlines()[0] + b"\n")
+    with pytest.raises(schema.Blocked) as caught:
+        j.snapshot()
+    assert caught.value.code == "PREMISE_FAILED"
+
+
+def test_code_may_change_across_rounds_policy_may_not_change_within_round(tmp_path):
+    base = tmp_path.resolve()
+    j = _journal(base)
+    _green(j)
+    _complete(j, _plan(j, "a"))
+    with pytest.raises(schema.Blocked):
+        _journal(base, trials=18).snapshot()
+    k = _journal(base, version="v2", name="followup")
+    child = _plan(k, "b", ["a"])
+    with pytest.raises(schema.Blocked):
+        k.reserve(child, JOBS)
+    _green(k)
+    _complete(k, child)
+    rows = k.snapshot()
+    assert ancestors(rows, "b") == {"a", "b"}
+    assert totals(rows, cards=ancestors(rows, "b"))["launched_trials"] == 12
+    assert totals(rows, round_id="followup")["launched_trials"] == 6
+    assert totals(rows)["queries"] == 4
+
+
+def test_multi_parent_ancestor_only_counted_once():
+    rows = [{"event": "plan", "card_id": c, "parents": parents} for c, parents in
+            [("a", []), ("b", ["a"]), ("c", ["a"]), ("d", ["b", "c"]), ("unused", [])]]
+    assert ancestors(rows, "d") == {"a", "b", "c", "d"}
+    with pytest.raises(schema.Blocked):
+        ancestors(rows, "missing")
+
+
+def test_replay_checks_dag_even_if_entry_is_rehashed(tmp_path):
+    j = _journal(tmp_path.resolve())
+    _plan(j)
+    with pytest.raises(schema.Blocked):
+        _plan(j, "cycle", ["cycle"])
+    with pytest.raises(schema.Blocked):
+        _plan(j, "unknown", ["none"])
+    rows = j.snapshot()
+    rows[-1]["manifest"]["seeds"] = [17]
+    rows[-1]["sha256"] = schema.digest({k: v for k, v in rows[-1].items() if k != "sha256"})
+    with pytest.raises(schema.Blocked):
+        validate(rows)
+
+
+def test_failure_costs_credit_only_unused_reservations(tmp_path):
+    j = _journal(tmp_path.resolve(), npu=True)
+    _green(j)
+    frozen = _plan(j)
+    jobs = j.reserve(frozen, JOBS)["trials"]
+    assert totals(j.snapshot())["reserved_hours"] == pytest.approx(0.5)
+    codes = ["OOM", "TIMEOUT", "DIVERGED", "INFRA_ERROR", "PREMISE_FAILED", "REPRO_DRIFT"]
+    for job, code in zip(jobs, codes, strict=True):
+        _settle(j, "C0", job, code=code, cost=0.01)
+    assert totals(j.snapshot()) == {"launched_trials": 6, "reserved_trials": 0, "card_hours": 0.06,
+                                    "queries": 0, "reserved_hours": 0}
+    with pytest.raises(schema.Blocked):
+        _settle(j, "C0", jobs[0], launched=False, code="INFRA_ERROR")
+    with pytest.raises(schema.Blocked):
+        j.ready(j.snapshot())
+
+
+def test_unlaunched_failure_zero_cost_and_unknown_status_stops(tmp_path):
+    j = _journal(tmp_path.resolve())
+    _green(j)
+    jobs = j.reserve(_plan(j), JOBS)["trials"]
+    with pytest.raises(schema.Blocked):
+        _settle(j, "C0", jobs[0], launched=False, cost=0.2, code="INFRA_ERROR")
+    _settle(j, "C0", jobs[0], launched=False, code="INFRA_ERROR")
+    assert totals(j.snapshot())["launched_trials"] == 0
+    assert not halt_reason(j.snapshot(), j.policy)
+    _settle(j, "C0", jobs[1], launched=False, code="INFRA_ERROR", uncertain=True)
+    assert halt_reason(j.snapshot(), j.policy) == "INFRA_ERROR"
+
+
+def test_seed_substitution_and_early_query_are_blocked(tmp_path):
+    j = _journal(tmp_path.resolve())
+    _green(j)
+    f = _plan(j)
+    jobs = j.reserve(f, JOBS)["trials"]
+    with pytest.raises(schema.Blocked):
+        _settle(j, "C0", dict(jobs[0], seed=123))
+    with pytest.raises(schema.Blocked):
+        j.log("query", card_id="C0", panel="synth/A01", question_sha256=f["question_sha256"])
+    for job in jobs:
+        _settle(j, "C0", job)
+    assert views.summary(j.snapshot(), j.policy)["state"] == "reconcile"
+    with pytest.raises(schema.Blocked):
+        j.reserve(_plan(j, "C1"), JOBS)
+    with pytest.raises(schema.Blocked):
+        j.log("receipt", card_id="C0", run_id=f["run_id"], code="DONE")
+    query = dict(card_id="C0", panel="synth/A01", question_sha256=f["question_sha256"])
+    with pytest.raises(schema.Blocked):
+        j.log("comparison", **query)
+    j.log("query", **query)
+    with pytest.raises(schema.Blocked):
+        j.log("query", **query)
+
+
+def test_failure_rates_and_divergence_streak(tmp_path):
+    settings = _journal(tmp_path.resolve()).policy
+    infra = {"event": "settled", "code": "INFRA_ERROR", "launched": True}
+    oom = dict(infra, code="OOM")
+    assert not halt_reason([oom] * 43 + [infra] * 7, settings)
+    assert not halt_reason([oom] * 41 + [infra] * 8, settings)
+    assert halt_reason([oom] * 42 + [infra] * 8, settings) == "INFRA_ERROR"
+    row = {"event": "receipt", "divergence": True}
+    assert not halt_reason([row] * 2 + [dict(row, divergence=False)] + [row] * 2, settings)
+    assert halt_reason([row] * 3, settings)
+    for code in ("PREMISE_FAILED", "REPRO_DRIFT"):
+        assert halt_reason([dict(infra, code=code)], settings) == code
+
+
+@pytest.mark.parametrize("message,timeout,expected", [
+    ("NPU out of memory", False, "OOM"), ("loss=NaN", False, "DIVERGED"), ("", True, "TIMEOUT"),
+    ("signature 03§1.1", False, "PREMISE_FAILED"), ("设备连接失败", False, "INFRA_ERROR"),
+])
+def test_failure_classes(message, timeout, expected):
+    assert artifact_check.classify(message, timeout=timeout) == expected
+
+
+def test_same_seed_must_check_order_and_each_epoch():
+    baseline = {"order_fingerprint": "abc", "epochs": [{"val_auc": 0.7, "val_ap": 0.5, "val_loss": 0.6}]}
+    runner._same_trial(deepcopy(baseline), baseline, 1e-4)
+    for item in ("empty", "order", "metric"):
+        other = deepcopy(baseline)
+        if item == "empty":
+            other["epochs"].clear()
+        elif item == "order":
+            other["order_fingerprint"] = "changed"
+        else:
+            other["epochs"][0]["val_auc"] += 0.001
+        with pytest.raises(schema.Blocked) as caught:
+            runner._same_trial(other, baseline, 1e-4)
+        assert caught.value.code == "REPRO_DRIFT"
+
+
+def test_fingerprint_binds_backend_panel_and_initial_weights(tmp_path):
+    runtime = guard.Runtime(ROOT, tmp_path, tmp_path, {}, "abc", "v1", "env")
+    settings = schema.read(ROOT / "rsi/policy.example.json")
+
+    def key(backend="cpu", view="1234", init=None):
+        return plan.fingerprint(runtime, dict(settings, backend=backend), [{"hash": view}], [], {}, {},
+                                init_sha256=init)
+
+    assert len({key(), key(backend="npu"), key(view="123"), key(init="sha")}) == 4
+
+
+def test_cutoff_does_not_excuse_a_test_split_or_an_unsafe_path():
+    allowed = {"panel": "synth/A00", "reads": "labels:churn", "split": "train", "use": "finetune", "cutoff": 15}
+    valid = {"data_usage": [allowed], "ledger": {"unsafe_read": []}}
+    artifact_check.check_usage(valid)
+    for change in ({"unsafe_read": False}, {"ledger": {"unsafe_read": ["x"]}},
+                   {"data_usage": [dict(allowed, split="test")]}, {"data_usage": [dict(allowed, reads="private")]},
+                   {"data_usage": [{"use": "inherited", "data_usage": [dict(allowed, split="test")]}]}):
+        with pytest.raises(schema.Blocked) as caught:
+            artifact_check.check_usage({**valid, **change})
+        assert caught.value.code == "PREMISE_FAILED"
