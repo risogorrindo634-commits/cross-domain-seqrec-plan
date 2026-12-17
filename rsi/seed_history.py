@@ -200,9 +200,8 @@ def main(argv=None):
         guard.disjoint(manifest, out)
         schema.require(out.suffix == ".json" and out.name not in {"head.json", "comparison.json", "release.json"},
                        "03§5.1：先验只能使用独立的 JSON 文件", "POLICY_BLOCKED")
-        status = guard.integrity(code, formal=False)
+        status, version, env = guard.preflight(code)
         premise(status["status"] == "development", "历史回放只在开发区执行")
-        version, env = guard.installed(code)
         result = replay(root, manifest, args.manifest_sha256)
         controller = {p.name: schema.file_hash(p) for p in Path(__file__).resolve().parent.glob("*.py")}
         result["replayed_with"] = {"code_version": version, "environment": env, "source": guard.code_digest(code),
