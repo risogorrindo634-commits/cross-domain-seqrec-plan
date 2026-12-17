@@ -249,6 +249,29 @@ python3 -m rsi.study --round-id "$ROUND" --max-card-hours "$CAP" \
 
 每个推理请求只引用同种子、同模型的训练指纹。每项比较绑定两边的三对预测、判定期、应评清单和问题，两个时间窗复用同一权重。两棵树须经独立核验可以复用时，才可按表共用调参和推理产物。保护端在选参后分别登记两个问题。图中的任务是累计清单，不能重新发出已完成的调参任务。调度端还要核对独立发布、权限、范围摘要、问题登记、已执行任务及全部预算。该命令没有设备、签名、查询或执行权限。
 
+## 将整轮开发汇总写成可复核草稿
+
+`rsi.notes` 接收上节选树完成后的累计清单，以及受保护端在核验问题、启动器签名、所有父模型和逐期判定后导出的最小汇总。由独立渠道取得汇总**原始文件字节**的 SHA-256。以下命令只核对一致性，签名验证留在保护端。
+
+```bash
+python3 -m rsi.notes --graph "$STUDY" --packet "$FEEDBACK" \
+  --packet-sha256 "$APPROVED_DIGEST" --ledger-root "$RECORDS"
+python3 -m rsi.notes --graph "$STUDY" --packet "$FEEDBACK" \
+  --packet-sha256 "$APPROVED_DIGEST" --ledger-root "$RECORDS" --verify
+```
+
+汇总版本为 `m9-feedback-v1`，只接收 external 档的合成验收或开发反馈。每份汇总只覆盖一份任务清单。具体字段可参考[合成回传样例构造](tests/test_m9_feedback.py)。不可在汇总中加入原始标签、预测值、用户明细、路径、日志、私钥或锁定反馈。
+
+| 字段 | 来源与含义 |
+| --- | --- |
+| `scope`、`profile`、`written` | 分别为 synthetic 或 development、external、记录日期。另有 schema_version、env_id 和 protected_sha256 |
+| `graph_sha256`、`study_sha256`、`registration_sha256` | 完整任务清单、事前范围和独立登记的摘要 |
+| `jobs` | 按 fingerprint 与清单一一对应。给出本次 record_sha256、训练父记录 parent_sha256、退出码 exit_code 和 card_hours。首轮训练无父记录 |
+| `comparisons` | 按 request_sha256 对应每项问题和时期。result_sha256 引用完整判定。predictions 按 candidate、reference 及预先约定的同号种子顺序引用推理记录。judgement 保留评测器的原始未舍入标量、配对数、期望、方向和结论 |
+| `usage` | 包含训练、预测、查询总次数与训练和预测各自的卡时。清单外的复现等另给 other_ 前缀的分项，必须能同总数对账。pending 必须为零 |
+
+只对齐全、同一口径的成功记录生成六节草稿。失败、在途和未解决的异常应保存在原账本，不能从汇总中删除以获得通过。草稿在 `notes/`，逐项回传字段在 `comparisons/`，核对摘要最后写入 `views/`。重复调用只补齐同一快照缺少的文件，有内容冲突会拒绝覆盖。`--verify` 只读。源汇总、图和摘要仍需独立保存。这个操作不启动训练、不增加判定查询、不作晋级或达标结论。
+
 ## 训练侧的独立树对照
 
 按 02 §7 和 04 §2–3，树和单网各自经启动器运行。树配方仍然走原有的训练和推理入口，单次只拟合一组超参数。示例 [逐期历史](recipes/tree_history.json) 和 [历史加统计量](recipes/tree_statistics.json) 都接受按时间递增的多个训练窗。单窗须显式设 `joint=false`。示例参数只用于说明配置格式，选定强树需要训练侧的调参记录。
