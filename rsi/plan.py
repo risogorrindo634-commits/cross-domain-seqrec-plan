@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 
-from rsi import priors
+from rsi import priors, progress
 from rsi.dag_ledger import plan_hash
 from rsi.guard import SOURCE, argv, code_digest, panel_spec
 from rsi.policy import SEEDS
@@ -81,10 +81,11 @@ def prepare(runtime, policy, journal, *, card=None, chosen=None) -> dict:
     control = baseline(read(runtime.code / "recipes/smoke.json"))
     previous = [r for r in rows if r["event"] == "receipt" and r["code"] == "DONE"]
     if card is None:
-        card, chosen = propose(policy, control, previous)
+        card, chosen = propose(policy, control, previous, parent=progress.select_parent(rows, policy))
     validate(card, chosen, control, policy)
     require(set(card["parent_card_ids"]) <= {r["card_id"] for r in previous},
             "03§4.2：父卡未成功或不存在", "POLICY_BLOCKED")
+    progress.require_open(rows, policy, card["parent_card_ids"])
     root = plain(runtime.work / "inputs")
     if not root.exists():
         subprocess.run(argv("tools.m9_fixture", "--out", root), cwd=SOURCE, check=True, timeout=120,

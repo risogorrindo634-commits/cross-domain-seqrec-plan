@@ -12,7 +12,8 @@
   "seeds": [17, 29, 43],
   "budget": {"max_card_hours": 0, "max_trials": 12, "soft_fraction": 0.8},
   "limits": {"memory_bytes": null, "timeout_seconds": 300, "max_parallel": 2},
-  "gates": {"infra_window": 50, "infra_fraction": 0.15, "divergence_streak": 3, "repro_tolerance": 0.0001},
+  "gates": {"infra_window": 50, "infra_fraction": 0.15, "divergence_streak": 3, "repro_tolerance": 0.0001,
+            "no_progress_trials": 45},
   "n_boot": 1000,
   "bootstrap_seed": 0,
   "delta": 0.002

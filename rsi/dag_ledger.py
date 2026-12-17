@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import uuid
 
+from rsi import progress
 from rsi.schema import Blocked, canonical, decode, digest, number, plain, read, require, save
 
 
@@ -119,6 +120,13 @@ def _check(row, state: dict) -> None:
             if row["code"] == "DONE":
                 _sound(card not in state["failed"] and all((card, p) in state["compared"]
                         for p in plan["question"]["judge_anchors"]))
+            if "feedback" in row:
+                # 04§4：汇总必须引用实际判定。篡改回执不能伪造通过或影响下一轮提议。
+                outcomes = state["outcomes"].get(card, [])
+                _sound(row["feedback"] == [item[1] for item in outcomes])
+                if row["code"] == "DONE":
+                    _sound([item[0] for item in outcomes] == plan["question"]["judge_anchors"]
+                           and all(v in ("通过", "未通过", "证据不足") for v in row["feedback"]))
             state["done"].add(card)
         else:
             pair = (card, row["panel"])
@@ -130,6 +138,8 @@ def _check(row, state: dict) -> None:
             else:
                 _sound(pair in state["queries"] and pair not in state["compared"])
                 state["compared"].add(pair)
+                verdict = row.get("judgement", {}).get("verdict")
+                state["outcomes"].setdefault(card, []).append((row["panel"], verdict))
 
 
 def validate(rows: list[dict]) -> None:
@@ -137,7 +147,7 @@ def validate(rows: list[dict]) -> None:
     budgets, rounds = {}, {}
     state = {key: set() for key in ("nodes", "questions", "prints", "queue", "done", "runs", "queries",
                                     "compared", "failed", "billed")}
-    state.update(trials={}, plans={}, allocation={})
+    state.update(trials={}, plans={}, allocation={}, outcomes={})
     for i, row in enumerate(rows, start=1):
         _sound(row["seq"] == i and row["prev_sha256"] == previous)
         previous = digest({k: v for k, v in row.items() if k != "sha256"})
@@ -350,6 +360,7 @@ class Journal:
                     raise Blocked("07§3.6：与历史实验重复", "DUPLICATE", run_id=row["run_id"])
                 require(row["question_id"] != plan["question_id"] and row["card_id"] != plan["card_id"],
                         "02§6：已冻结的问题或卡片不可改写", "POLICY_BLOCKED")
+            progress.require_open(rows, self.policy, plan["parents"])
             return self._append(rows, "plan", run_id=uuid.uuid4().hex, **plan)
 
     def reserve(self, plan: dict, jobs: list[tuple[str, int]]):
@@ -368,6 +379,7 @@ class Journal:
             require(jobs == [(a, s) for a in ("reference", "candidate") for s in self.policy["seeds"]],
                     "03§4.2：须预留双臂全部配对种子")
             require(not outstanding(rows), "07§2.4：须核清上张卡的回执后再申请整卡预留", "DUPLICATE")
+            progress.require_open(rows, self.policy, plan["parents"])
             hours = self.capacity(rows)
             trials = [{"arm": arm, "seed": seed, "trial_id": uuid.uuid4().hex, "max_hours": hours}
                       for arm, seed in jobs]

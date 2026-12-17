@@ -43,7 +43,15 @@ def check(policy: dict) -> None:
         except (TypeError, ValueError):
             require(False, "03§4.2@1.1：常设预算的到期日须写成 YYYY-MM-DD")
     fields(limits, "memory_bytes timeout_seconds max_parallel")
-    fields(gates, "infra_window infra_fraction divergence_streak repro_tolerance")
+    # 旧合成演练的策略和摘要原样复验。新自治计划必须在只读策略中明确无进展上限。
+    progress = "no_progress_trials" in gates
+    fields(gates, "infra_window infra_fraction divergence_streak repro_tolerance" +
+           (" no_progress_trials" if progress else ""))
+    if progress:
+        number(gates["no_progress_trials"], integer=True, minimum=1)
+    else:
+        require(policy["mode"] == "supervised" and policy["scope"] == "synthetic" and policy["backend"] == "cpu",
+                "M9§7.2：缺少无跨期进展的谱系试验上限", "POLICY_BLOCKED")
     number(budget["max_trials"], integer=True, minimum=1)
     hours = number(budget["max_card_hours"])
     require(0 < number(budget["soft_fraction"]) <= 1, "03§4.2：预算预警线越界")
