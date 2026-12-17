@@ -22,7 +22,7 @@ def run(fixture):
         if row["arm"] == "slim-qualified_63":
             row["val_auc"] = 0.6
     graph = fs.complete(tune, reports)
-    return tune, reports, graph, packet(graph)
+    return tune, reports, graph, dict(packet(graph), registration_sha256="7"*64)
 
 
 def test_two_trees_same_seeds_different_inputs(run, fixture):

@@ -16,11 +16,20 @@ from rsi.schema import Blocked, canonical, digest, fields, plain, require, save
 
 def same_reference(parent, current):
     """核对完整的 24 次选参和入选树 6 次推理。新轮次的任务指纹和签名应单列。"""
-    require(parent["schema_version"] == "m9-study-v1" and current["schema_version"] == followup_study.SCHEMA
+    prior_vq = parent["schema_version"] == followup_study.VQ_SCHEMA
+    minimal = parent["matrix_sha256"] is None
+    target = followup_study.VQ_SCHEMA if minimal else followup_study.SCHEMA
+    require((prior_vq or parent["schema_version"] == "m9-study-v1") and current["schema_version"] == target
             and parent["graph_sha256"] == digest({k: v for k, v in parent.items() if k != "graph_sha256"})
-            and parent["round_id"] == current["proposal"]["prior_round"],
+            and parent["round_id"] == current["proposal"]["prior_round"]
+            and ("earlier" in current["proposal"]) == prior_vq,
             "03§5.1：冻结基准来源与后续计划不匹配")
     selected = parent["nomination"]["selection"]
+    if prior_vq:
+        # 04§3：不能在中间一轮悄悄换树，也不能丢弃原主问题的共享选优历史。
+        ref = {k: parent["proposal"][k] for k in ("prior_packet_sha256", "prior_round", "prior_usage")}
+        require(digest(current["proposal"]["earlier"]) == digest(ref), "03§4.2：最初一轮的证据或用量变化")
+        selected = selected["346"]
     complete = current["nomination"] is not None
     if complete:
         require(current["nomination"]["selection"]["346"] == selected,
@@ -70,6 +79,13 @@ def _identity(graph, packet, proof, arm):
     return actual
 
 
+def check_retraining(old, now):
+    """03§4.2：这里的两个清单都登记重训。复用原签名的计划须另列，不能重复报作新启动。"""
+    require(old["scope"] == now["scope"] and old["registration_sha256"] != now["registration_sha256"]
+            and {r["record_sha256"] for r in old["jobs"]}.isdisjoint(r["record_sha256"] for r in now["jobs"]),
+            "03§4.2：后续重训的范围不同或重复引用了原登记或已计费的启动")
+
+
 def verify(parent, current):
     """从两套独立回传核对冻结树。只输出摘要，不生成问题或计算判定指标。"""
     sources = []
@@ -81,12 +97,9 @@ def verify(parent, current):
         sources.append((graph, packet, notes._document(proof, proof_sha)))
     (prev, old, original), (graph, now, rebuilt) = sources
     spec = graph["proposal"]
-    require(parent[2] == spec["prior_packet_sha256"] and digest(old["usage"]) == digest(spec["prior_usage"])
-            and old["scope"] == now["scope"] and old["registration_sha256"] != now["registration_sha256"],
-            "04§4：父反馈来源或计数有变，或复用了同一登记")
-    # 这两份清单显式登记了重新拟合的次数。若复用签名，须按复用的清单结算，不能重复报作新启动。
-    require({r["record_sha256"] for r in old["jobs"]}.isdisjoint(r["record_sha256"] for r in now["jobs"]),
-            "03§4.2：两份重训清单引用了相同的已计费启动")
+    require(parent[2] == spec["prior_packet_sha256"] and digest(old["usage"]) == digest(spec["prior_usage"]),
+            "04§4：父反馈来源或计数有变")
+    check_retraining(old, now)
     selected = same_reference(prev, graph)
     a, b = _identity(prev, old, original, selected), _identity(graph, now, rebuilt, selected)
     nom = graph["nomination"]

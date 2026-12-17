@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 
-from rsi import decide, first_round, guard, notes, priors, space
+from rsi import decide, first_round, followup_study, guard, notes, priors, space
 from rsi.recorded import valid_hash
 from rsi.space import WEEK_TARGETS
 from rsi.schema import Blocked, canonical, digest, identifier, plain, recipe, require, save
@@ -50,7 +50,10 @@ def _experiments(matrix, route):
 def _parents(graph, matrix, expanded, code):
     """按原清单核对三个种子的配方，避免与同名但换过实现的历史臂拼接。"""
     if expanded:
-        require(graph["matrix_sha256"] == digest(matrix), "03§5.1：原消融与当前计划的任务或配方不一致")
+        # 分两轮完成时，外层摘要还绑定首次回传与运行顺序。只用其内已核对的原六臂模板作配方比对。
+        key = (graph["proposal"]["vq_matrix_sha256"] if graph["schema_version"] == followup_study.VQ_SCHEMA
+               else graph["matrix_sha256"])
+        require(key == digest(matrix), "03§5.1：原消融与当前计划的任务或配方不一致")
         expected = {name: item["recipe_sha256"] for name, item in matrix["arms"].items()}
     else:
         expected = first_round._network_pair(code / "recipes")
@@ -70,7 +73,8 @@ def propose(code, graph, packet, packet_sha256, ledger):
     code = plain(code)
     summary = notes.stamp(graph, packet, packet_sha256, ledger, check_only=True)
     study, receipt = notes._document(graph), notes._document(packet, packet_sha256)
-    require(study["schema_version"] == "m9-study-v1", "04§4：当前选择规则只接受首轮反馈")
+    continued = study["schema_version"] == followup_study.VQ_SCHEMA
+    require(continued or study["schema_version"] == "m9-study-v1", "04§4：当前选择规则只接受首轮或六臂反馈")
     rows = notes.verify(study, receipt)
     require(summary["graph_sha256"] == study["graph_sha256"] and
             summary["checked"] == digest([study["graph_sha256"], packet_sha256, rows]),
@@ -90,19 +94,19 @@ def propose(code, graph, packet, packet_sha256, ledger):
                   "item_ema": ["no-items-main", "no-items", "no-ema", "no-items-no-ema"]}
         order = start + [name for group in decision["order"] for name in groups[group]]
     else:
-        arms, edges = base["arms"], base["comparisons"]
+        arms, edges = base["arms"], space.vq_questions(base)
         for item in arms.values():
             item["columns"] = 346
-        order = sorted(arms, key=lambda name: (not name.endswith("-" + route), arms[name]["n_tasks"]))
-        for edge in edges:
-            edge["hypothesis"] = ("保持任务不变，专家路由是否有益？" if edge["factor"] == "moe"
-                                  else "保持路由不变，增加任务监督是否有益？")
+        order = space.vq_order(arms, route)
     decision["affected_candidates"] = {name: arm["recipe_sha256"] for name, arm in arms.items()}
     protocol = base["protocol"]
     source = dict(round_id=identifier(study["round_id"]), graph_sha256=study["graph_sha256"],
                   study_sha256=study["study_sha256"], packet_sha256=packet_sha256,
                   registration_sha256=receipt["registration_sha256"], note=summary["id"],
                   checked=summary["checked"], usage=summary["usage"], parent_candidates=parents)
+    if continued:
+        # 03§4.2：九臂使用中间六臂的反馈时，原先两个单网已经发生的查询也不能清零。
+        source["earlier"] = summary["parent"]
     revision = guard.code_digest(code)
     for edge in edges:
         pair = [arms[edge[k]]["recipe_sha256"] for k in ("candidate", "reference")]

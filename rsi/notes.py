@@ -42,6 +42,8 @@ def _jobs(graph, packet):
                 "npu_predict": 48 if expanded else 12}
     if graph["schema_version"] == followup_study.SCHEMA:
         expected = followup_study.COUNTS
+    if graph["schema_version"] == followup_study.VQ_SCHEMA:
+        expected = followup_study.VQ_COUNTS
     premise(graph["counts"] == expected and isinstance(receipts, list)
             and len(receipts) == len(jobs) == sum(expected.values()), "训练或推理回执数不符")
     ids = {}
@@ -125,7 +127,7 @@ def verify(graph, packet):
             "仅接收外网开发汇总，禁止传入锁定、入网和未声明的资料")
     for key in ("env_id", "protected_sha256", "registration_sha256"):
         valid_hash(packet[key])
-    follow = graph["schema_version"] == followup_study.SCHEMA
+    follow = graph["schema_version"] in (followup_study.SCHEMA, followup_study.VQ_SCHEMA)
     premise((follow or graph["schema_version"] == "m9-study-v1") and graph["state"] == "draft"
             and number(graph["max_card_hours"]) > 0
             and graph["training_authorized"] is graph["registrable"] is graph["promoted"] is False
@@ -180,13 +182,15 @@ def verify(graph, packet):
 def _writeup(study, receipt, rows, evidence):
     name = "study-" + evidence[:24]
     synthetic = receipt["scope"] == "synthetic"
+    vq = study["schema_version"] == followup_study.VQ_SCHEMA
     follow = study["schema_version"] == followup_study.SCHEMA
-    topic = "followup" if follow else "first-round"
+    topic = "vq-continuation" if vq else ("followup" if follow else "first-round")
     header = dict(id=name, lines=[topic], status="draft", written=receipt["written"], revised=None,
                   questions=sorted({topic + "/" + r["comparison_id"] for r in rows}),
                   records=[receipt["registration_sha256"], study["study_sha256"]],
                   checked=digest([study["graph_sha256"], evidence, rows]))
     lines = ["```json", canonical(header).decode(), "```", "", "## 问题", "",
+             "六个单网中监督与路由分别带来什么变化，十一任务专家相对两项强树的逐期结果如何？" if vq else
              "增加首周监督、曲目特征和参数平均各有什么影响？两种宽度的单网各自跟两项树对照相比如何？" if follow else
              "同一批冻结权重在两个开发窗相对两项树对照分别表现如何，专家路由是否有跨期支持？",
              "", "## 结论", "",
@@ -224,11 +228,14 @@ def _writeup(study, receipt, rows, evidence):
     view = dict(id=name, status="draft", scope=receipt["scope"], training_authorized=False,
                 registrable=False, promoted=False, graph_sha256=study["graph_sha256"], evidence_sha256=evidence,
                 comparisons=len(rows), usage=receipt["usage"], checked=header["checked"])
-    if follow:
-        # 03§4.2：这里只能看到直接相接的两轮。不能用这两份汇总替代跨分支、人工查询或谱系的总账。
+    if follow or vq:
+        # 03§4.2：接续六臂时再向前核对首次查询。可见的两轮或三轮仍不能替代跨分支、人工查询或谱系总账。
         plan = study["proposal"]
         view["parent"] = {k: plan[k] for k in ("prior_packet_sha256", "prior_round", "prior_usage")}
         view["observed_queries"] = plan["prior_usage"]["queries"] + receipt["usage"]["queries"]
+        if "earlier" in plan:
+            view["earlier"] = plan["earlier"]
+            view["observed_queries"] += plan["earlier"]["prior_usage"]["queries"]
         view["history_check"] = "review_required" if view["observed_queries"] > 50 else "check_all_branches"
     files["views/" + name + ".json"] = canonical(view) + b"\n"
     return files, view
