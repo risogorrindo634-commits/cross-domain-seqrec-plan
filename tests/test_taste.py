@@ -208,24 +208,19 @@ def test_ablation_and_save(arm, tmp_path):
     assert torch.equal(m(x), other(x))
 
 
-def test_comparison(example, tmp_path, monkeypatch):
+def test_comparison(example, tmp_path):
     import importlib.util
     if importlib.util.find_spec("lightgbm") is None:
         pytest.skip("03 §2：缺少独立树依赖")
-    from m8_replay import repertoire as audit
-    from test_repertoire_comparison import fit_pair
+    from test_repertoire_inputs import fit_pair, assert_inputs, assert_paired
 
-    root, tree, batch, net = fit_pair(example / "views", tmp_path, "BQ", augmented=True)
+    root, tree, net = fit_pair(example / "views", tmp_path, "BQ", augmented=True)
     record, report = [read(p / "train_report.json") for p in (tree, net)]
-    meta = PanelMeta.load(root / "development/A02")
     assert record["adapter_fitted"] == report["adapter_fitted"] == [read_record(example / "weekly.parquet")[0]]
-    with pytest.raises(ValueError, match="01 §"):
-        audit.validate_pair(report, record | {"adapter_fitted": []}, meta, read(batch / "plan.json"))
-    monkeypatch.setattr(audit, "pending_jobs", lambda *args: [])
-    audit.compare(root / "development/A02", tree, batch, "BQ", tmp_path / "scored", n_boot=10)
-    result = read(tmp_path / "scored/development.json")
-    assert result["taste"] == "quality" and result["tree_features"] == trees.feature_width(WIDTH, True)
+    with pytest.raises(AssertionError):
+        assert_inputs(root, record | {"adapter_fitted": []}, report, augmented=True)
+    cfg = assert_paired(root, tree, net, tmp_path, augmented=True)
+    assert cfg.taste == "quality" and record["features"] == trees.feature_width(WIDTH, True)
     assert all(u["cutoff"] <= 19 and u.get("split") != "test" for u in report["data_usage"])
-    assert result["evaluation_usage"][0]["cutoff"] == 23
     predict.main(["--model", str(net), "--panel", str(root / "inference/A02"), "--task", "drop_50",
                   "--out", str(tmp_path / "scores"), "--quiet"])

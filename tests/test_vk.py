@@ -10,10 +10,13 @@ pa = pytest.importorskip("pyarrow")
 import pyarrow.parquet as pq
 from adapters.vk import aggregate, cohort, FLAGS, durations, centers, summarize
 from adapters.panels import build, mask_monthly
-from adapters.layout import VK, check_clusters
+from adapters.layout import VK, LAYOUTS, check_clusters
+from panel_io.meta import PanelMeta
+from panel_io.views import verify_view
 from panel_io.validate import validate_panel
 from gbdt.yambda import read_matrix
-from m8_replay.check import guard
+from rsi.artifact_check import check_schedule
+from rsi.schema import file_hash
 
 
 def test_uint8_and_boundary(tmp_path):
@@ -153,6 +156,11 @@ def test_canary_survives_dataset_rename(vk_panel, tmp_path):
 
 
 def test_guard_uses_vk_cutoffs():
+    def guard(report, seed, scale):
+        layout = LAYOUTS[scale]
+        end = layout.ends[1]
+        check_schedule(report, [dict(panel=layout.panel(2), feature_end=end, available_at=end + 4)], "drop_50", seed)
+
     panel = VK.panel(2)
     r = dict(
         seed=17,
@@ -173,17 +181,19 @@ def test_guard_uses_vk_cutoffs():
 
 def test_holdout_does_not_fit_or_reuse_users(vk_panel, tmp_path, monkeypatch):
     from adapters import vk
-    from m8_replay.holdout import check_panel
-    from m8_replay.run import file_hash
 
     root = vk_panel.parent
     old = root / "weeks/clusters.json"
     with pytest.raises(ValueError, match="用户桶"):
         build(root / "weeks/weekly.parquet", tmp_path / "bad", "vk", old, holdout=True)
-    with pytest.raises(ValueError, match="未登记"):
-        check_panel(vk_panel / "inference/B03", dict(clusters=file_hash(old)))
-    with pytest.raises(ValueError, match="拟合|冻结"):
-        check_panel(vk_panel / "inference/B03", dict(clusters="bad"))
+    # 只通过业务视图和簇登记核对人群隔离。不能接触复核标签。
+    def cohort_ids(path):
+        assert verify_view(path, VK.panel(3), "inference")
+        ids = pd.concat([pd.read_parquet(p, columns=["user_id"]) for p in (path / "features").glob("*.parquet")])
+        assert ids.user_id.str.fullmatch(r"u[0-9]{10}").all()
+        return ids.user_id.str.slice(1).astype("uint32").unique()
+
+    assert not cohort(cohort_ids(vk_panel / "inference/B03"), 1).any()
     pool = np.arange(3200, dtype="uint32")
     new = pool[cohort(pool, 1)][:120]
     assert not cohort(new).any()
@@ -215,7 +225,14 @@ def test_holdout_does_not_fit_or_reuse_users(vk_panel, tmp_path, monkeypatch):
     out = tmp_path / "new"
     build(weeks / "weekly.parquet", out, "vk", weeks / "clusters.json", holdout=True)
     assert not (out / "train").exists()
-    assert check_panel(out / "inference/B03", dict(clusters=file_hash(old))).n > 0
+    path = out / "inference/B03"
+    check_clusters([vk_panel / "inference/B03", path])
+    meta = PanelMeta.load(path)
+    assert meta.feature_end == 21 and meta.tasks["drop_50"].available_at == 25
+    assert meta.tasks["drop_50"].eval_users.n > 0
+    assert meta.fitted[0].sha256 == file_hash(old) and meta.fitted[0].max_period == 11
+    people = cohort_ids(path)
+    assert len(people) and cohort(people, 1).all() and not set(people).intersection(before)
 
 
 def test_activity_requires_known_count_columns(vk_panel):

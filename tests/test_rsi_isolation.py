@@ -58,8 +58,26 @@ def test_orchestrator_imports_and_delivery():
     assert not (ROOT / "rsi/run.py").exists()
 
 
+def test_old_commands_and_package_cannot_reenter_the_main_checkout():
+    """M9§2.2：旧代码留在标签，打包、静态扫描与业务测试均无需它。"""
+    import tomllib
+    from tools.env_policy import OWN_PACKAGES, BUSINESS_PACKAGES
+
+    legacy = "m8_replay"
+    cfg = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
+    assert not (ROOT / legacy).exists()
+    assert legacy not in {*OWN_PACKAGES, *BUSINESS_PACKAGES, *cfg["packages"], *cfg["package-data"]}
+    for path in (ROOT / "tests").glob("test_*.py"):
+        for node in ast.walk(ast.parse(path.read_bytes())):
+            if isinstance(node, ast.ImportFrom):
+                assert (node.module or "").split(".")[0] != legacy, path
+            elif isinstance(node, ast.Import):
+                assert all(a.name.split(".")[0] != legacy for a in node.names), path
+
+
 @pytest.mark.parametrize("bad", [
     "import evaluator", "from panel_io import synth", "import train", "from os import getenv as read",
+    "from m8_replay import parallel", "import m8_replay.run",
     "from yaml import safe_load", "os.environ.copy()", "os.getenv('TAG')", "from torch import optim",
     "importlib.import_module('model')", "__import__('ledger')", "x='contracts'", "x='/fixed/input'",
 ])

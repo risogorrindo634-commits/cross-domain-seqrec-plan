@@ -268,11 +268,23 @@ def test_factorial_recipes():
 
 def test_comparison_guard_rejects_misalignment_and_crossing():
     from copy import deepcopy
-    from functools import partial
     from panel_io.meta import meta_fingerprint
-    from m8_replay.joint import guard as audit
+    from rsi.artifact_check import check_schedule, same_training_population, check_forecast
 
-    guard = partial(audit, inference_view="a" * 64)
+    def guard(left, right, forecast, meta, recipe, seed):
+        task = "drop_50"
+        view = dict(panel=meta.panel_id, feature_end=meta.feature_end, view_sha256="a" * 64,
+                    eval_users=meta.tasks[task].eval_users.sha256)
+        windows = [dict(panel=panel, feature_end=19, available_at=23, view_sha256="b" * 64)]
+        aux = dict(zip(recipe.model.tasks[1:], [20, 23, 23], strict=True))
+        check_schedule(left, [dict(windows[0], auxiliary=aux)], task, seed)
+        check_schedule(dict(right, panels=[panel]), windows, task, seed, normalization=False)
+        other = dict(right, model=dict(meta_fingerprint=right["meta_fingerprint"]),
+                     metrics=dict(n_train=right["train_rows"], n_val=right["n_val"]))
+        same_training_population(left, other, fingerprint=meta_fingerprint(meta), views=windows)
+        check_forecast(forecast, windows, task, view)
+        check_forecast(dict(forecast, view_sha256=right["view_sha256"]), windows, task, view)
+        assert right["pred_users"] == forecast["n_users"] == meta.tasks[task].eval_users.n
 
     meta = replace(_panel(16).meta(), dataset="yambda_500m", anchor="A03")
     recipe = load_recipe(Path(__file__).resolve().parents[1] / "recipes" / "joint_L.json",

@@ -10,7 +10,7 @@ from rsi.schema import digest, file_hash, read, require
 def _inputs(runtime, policy, plan, view, settled) -> dict:
     task = policy["task"]
     anchor = view["panel"].split("/")[1]
-    ids, features = {}, set()
+    ids, features, by_seed = {}, set(), {}
     for arm in ("candidate", "reference"):
         ids[arm] = []
         recipe = plan["manifest"][arm]
@@ -20,6 +20,11 @@ def _inputs(runtime, policy, plan, view, settled) -> dict:
             forecast = location(runtime, plan, arm, seed, anchor)
             train, report = audit.training(model, policy, plan, recipe, seed)
             features.add(report["model"]["meta_fingerprint"])
+            if seed in by_seed:
+                audit.same_training_population(by_seed[seed], report, fingerprint=report["model"]["meta_fingerprint"],
+                                               views=plan["train"])
+            else:
+                by_seed[seed] = report
             pred = audit.prediction(forecast, policy, plan, model, train, view)
             audit.premise(digest(train) == stamp["access_sha256"] and train["run_id"] == stamp["run_id"]
                           and stamp["predictions"][anchor] == {"run_id": pred["run_id"], "record_sha256": digest(pred)}

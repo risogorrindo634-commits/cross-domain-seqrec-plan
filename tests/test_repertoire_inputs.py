@@ -1,9 +1,9 @@
-"""用真实的合成面板验证三窗树、批次补位、冻结产物和训练侧成对评估。"""
+"""用真实的合成面板验证三窗树、输入隔离、冻结产物和训练侧成对评估。"""
 
 from copy import deepcopy
 from dataclasses import replace
 import importlib.util
-import shutil
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -26,8 +26,7 @@ from ledger.usage import UsageLedger
 from panel_io.meta import PanelMeta
 from panel_io.repertoire import INTERVAL_FIELDS, INTERVAL_WIDTH, TRAIN_ENDS, WIDTH
 from panel_io.views import verify_view
-from m8_replay import parallel, repertoire as audit
-from m8_replay.run import atomic, read
+from rsi.schema import read
 
 
 @pytest.fixture(scope="module")
@@ -89,81 +88,126 @@ def fitted(panels, tmp_path_factory):
 
 
 def fit_pair(root, tmp_path, arm, *, augmented=False):
-    path = root / "train"
-    tree = tmp_path / "baseline"
-    subprocess.run([sys.executable, "-m", "m8_replay.repertoire", "fit", "--train", str(path),
-                    "--out", str(tree), "--seed", "17", *(["--augmented"] if augmented else [])], check=True)
+    """直接测试两个业务入口。树在单独进程拟合，只交回训练报告和文本权重。"""
+    tree, net = tmp_path / "tree", tmp_path / "net"
+    script = """
+import json, sys
+from pathlib import Path
+from gbdt.repertoire import run
+train, out = map(Path, sys.argv[1:3])
+result = run(train, out, 17, augmented=sys.argv[3] == "True")
+assert "torch" not in sys.modules
+(out/"train_report.json").write_text(json.dumps(result, allow_nan=False))
+"""
+    subprocess.run([sys.executable, "-c", script, str(root / "train"), str(tree), str(augmented)], check=True)
     assert {p.name for p in tree.iterdir()} == {trees.TREE_FILE, "train_report.json"}
-    args = [tok for a in TRAIN_ENDS for tok in ("--panel", str(path / a))]
-    batch = tmp_path / "batch"
-    net = batch / arm / "seed_17"
     recipe = tmp_path / "recipe.json"
     cfg = read(Path(__file__).parents[1] / "recipes" / f"joint_{arm}.json")
     cfg["train"].update(epochs=1, batch_size=64)
-    atomic(recipe, cfg)
-    plan = parallel.plan_for(parallel.parser().parse_args([
-        *args, "--task", "drop_50", "--seeds", "17", "--slots", "0", "--out", str(batch),
-        "--recipe", f"{arm}={recipe}", "--version", "三窗核对",
-    ]))
+    recipe.write_text(json.dumps(cfg))
+    args = [tok for a in TRAIN_ENDS for tok in ("--panel", str(root / "train" / a))]
     train.main([*args, "--seed", "17", "--task", "drop_50", "--recipe", str(recipe), "--out", str(net), "--quiet"])
-    atomic(batch / "plan.json", plan)
-    atomic(batch / "trials.json", [])
-    return root, tree, batch, net
+    return root, tree, net
 
 
-def test_paired(fitted, monkeypatch, tmp_path):
-    root, tree, batch, net = fitted
-    args = (root / "development/A02", tree, batch, "TH")
-    out = tmp_path / "result"
-    with pytest.raises(RuntimeError, match="07§3"):
-        audit.compare(*args, out)
-    assert not out.exists()
-    # CPU 没有昇腾调度记录。独立隔离已在 test_parallel 覆盖的队列校验，仍跑真实网络、树和评估器。
-    monkeypatch.setattr(audit, "pending_jobs", lambda *args: [])
-    audit.compare(*args, out, n_boot=10)
-    data = read(out / "development.json")
-    assert set(data["metrics"]) == {"network", "150", "300", "900"}
-    assert all(row["n"] == data["n"] and row["seed_a"] == row["seed_b"] == 17 for row in data["pairs"].values())
-    assert [u["cutoff"] for u in data["evaluation_usage"]] == [23]
-    assert max(r["cutoff"] for r in data["network_usage"]) == 19
-    assert all(r["split"] == "train" for r in read(tree / "train_report.json")["data_usage"])
-    assert {p.name for p in out.iterdir()} == {"development.json"}
-    with pytest.raises(FileExistsError):
-        audit.compare(*args, out, n_boot=10)
-    with pytest.raises(ValueError, match="03 §1"):
-        audit.compare(*args, tree / "bad")
-    with pytest.raises(ValueError, match="01 §8|01 §10"):
-        audit.compare(root / "inference/A02", tree, batch, "TH", tmp_path / "bad")
-    with pytest.raises(ValueError, match="01 §8"):
-        audit.compare(root / "train/R15", tree, batch, "TH", tmp_path / "bad")
-    changed = tmp_path / "changed"
-    shutil.copytree(tree, changed)
-    with pytest.raises(ValueError, match="07§3"):
-        audit.compare(args[0], changed, batch, "../TH", tmp_path / "invalid")
-    with (changed / trees.TREE_FILE).open("ab") as f:
-        f.write(b"changed")
-    with pytest.raises(ValueError, match="07§3"):
-        audit.compare(args[0], changed, batch, "TH", tmp_path / "bad")
+def assert_inputs(root, tree, report, *, augmented):
+    # 01§8、§9：从各自的训练视图重取摘要，防止两份报告一同写错。
+    from panel_io.meta import meta_fingerprint
+    from panel_io.views import view_digest
+    from rsi.artifact_check import check_schedule
+    from rsi.schema import file_hash
+
+    metas = [PanelMeta.load(root / "train" / a) for a in TRAIN_ENDS]
+    meta = PanelMeta.load(root / "development/A02")
+    panels = [m.panel_id for m in metas]
+    assert tree["augmented"] is augmented
+    assert tree["features"] == trees.feature_width(len(meta.columns), augmented)
+    assert tree["rounds"] == list(trees.ROUNDS)
+    assert tree["views"] == {m.panel_id: file_hash(root / "train" / m.anchor / "receipt.json") for m in metas}
+    assert tree["val_split"] == trees.SPLIT
+    assert all(report["val_split"][k] == v for k, v in trees.SPLIT.items())
+    assert tree["train_users"] == report["train_users"]
+    assert tree["train_rows"] == report["metrics"]["n_train"]
+    assert tree["meta_fingerprint"] == report["model"]["meta_fingerprint"] == meta_fingerprint(meta)
+    assert tree["adapter_fitted"] == report.get("adapter_fitted", []) == [
+        dict(name=f.name, max_period=f.max_period, sha256=f.sha256) for f in meta.fitted
+    ]
+    windows = []
+    for m, a, b in zip(metas, tree["anchors"], report["anchors"], strict=True):
+        assert all(a[k] == b[k] for k in ("panel", "cutoff", "n_train", "sha256"))
+        assert a["panel"] == m.panel_id and a["cutoff"] == m.tasks["drop_50"].available_at
+        assert b["view_sha256"] == view_digest(root / "train" / m.anchor)
+        windows.append(dict(panel=m.panel_id, feature_end=m.feature_end, available_at=a["cutoff"]))
+    check_schedule(dict(tree, panels=panels), windows, "drop_50", 17, normalization=False)
+    assert report["seed"] == tree["seed"] and report["panels"] == panels
+    assert [u for u in report["data_usage"] if u["reads"] == "labels:drop_50"] == tree["data_usage"]
+    assert max(r["cutoff"] for r in report["data_usage"]) == 19
+    assert all(r.get("split") != "test" for r in report["data_usage"])
+
+
+def assert_paired(root, tree, net, tmp_path, *, augmented=False):
+    """只在合成开发面板的 train 人群上调用已有评测器，不向模型暴露标签。"""
+    from evaluator.paired import paired_bootstrap
+    from model.batch import to_tensors
+    from model.columns import ColumnPlan
+    from model.config import load_model_config
+    from model.net import PanelNet, load_weights
+    from panel_io.meta import meta_fingerprint
+    import torch
+
+    data, report = (read(p / "train_report.json") for p in (tree, net))
+    assert_inputs(root, data, report, augmented=augmented)
+    ledger = UsageLedger()
+    meta = ledger.register(root / "development/A02")
+    reader = trees.open_split(ledger, meta, 17, development=True)
+    cfg = load_model_config(net)
+    model = PanelNet(cfg, meta_fingerprint(meta), plan=ColumnPlan.from_meta(meta))
+    load_weights(model, net)
+    model.eval()
+    # 这是小面板，同批次的输入分别给两个独立模型，标签单独传给评测器。
+    batch, = list(reader)
+    x = batch._replace(label=None)
+    n = batch.n_real
+    assert n == len(reader.selected_users) and set(batch.user_id[:n]) == reader.selected_users
+    with torch.no_grad():
+        score = model(to_tensors(x)).sigmoid()[:n].numpy()
+    features = trees.flatten(x, augmented=augmented)
+    assert features.shape == (n, data["features"])
+    features.tofile(tmp_path / "features")
+    output = tmp_path / "scores.npy"
+    subprocess.run([sys.executable, "-m", "gbdt.repertoire", "--features", str(tmp_path / "features"),
+                    "--model", str(tree / trees.TREE_FILE), "--out", str(output),
+                    "--width", str(data["features"])], check=True)
+    values = np.load(output, allow_pickle=False)
+    assert values.shape == (len(trees.ROUNDS), n) and np.isfinite(values).all()
+    for row in values:
+        result = paired_bootstrap(batch.label[:n], score, row, user_id=batch.user_id[:n], n_boot=10,
+                                  seed_a=report["seed"], seed_b=data["seed"])
+        assert result.n == n and result.seed_a == result.seed_b == 17
+    assert [u["cutoff"] for u in ledger.to_json()] == [23]
+    return cfg
+
+
+def test_paired(fitted, tmp_path):
+    assert_paired(*fitted, tmp_path)
 
 
 def test_mismatches(fitted):
-    root, tree, batch, net = fitted
+    root, tree, net = fitted
     base = read(tree / "train_report.json")
     report = read(net / "train_report.json")
-    plan = read(batch / "plan.json")
-    meta = PanelMeta.load(root / "development/A02")
-    audit.validate_pair(report, base, meta, plan)
-    for field in ("seed", "data_usage", "features", "val_split", "source", "views", "rounds", "train_rows"):
-        with pytest.raises(ValueError, match="01 §"):
-            audit.validate_pair(report, dict(base, **{field: None}), meta, plan)
+    assert_inputs(root, base, report, augmented=False)
+    for field in ("seed", "data_usage", "features", "val_split", "views", "rounds", "train_rows"):
+        with pytest.raises((AssertionError, ValueError)):
+            assert_inputs(root, dict(base, **{field: None}), report, augmented=False)
     for key in ("n_train", "cutoff", "sha256"):
         other = deepcopy(base)
         other["anchors"][1][key] = None
-        with pytest.raises(ValueError, match="01 §8"):
-            audit.validate_pair(report, other, meta, plan)
+        with pytest.raises(AssertionError):
+            assert_inputs(root, other, report, augmented=False)
     report["data_usage"][-1]["cutoff"] = 20
-    with pytest.raises(ValueError, match="§9"):
-        audit.validate_pair(report, base, meta, plan)
+    with pytest.raises(AssertionError):
+        assert_inputs(root, base, report, augmented=False)
 
 
 def test_reject_overreach(panels, tmp_path):
@@ -181,7 +225,7 @@ def test_reject_overreach(panels, tmp_path):
 
 def test_runtime_isolation():
     # 即使完整套件已导入 torch，树进程也不能连带载入另一个运行时。
-    script = "import sys, m8_replay.repertoire, gbdt.repertoire; assert 'torch' not in sys.modules"
+    script = "import sys, gbdt.repertoire; assert 'torch' not in sys.modules"
     subprocess.run([sys.executable, "-c", script], check=True)
 
 
@@ -244,21 +288,12 @@ def test_interval_late(interval_panels, tmp_path):
         build(path, tmp_path / "mismatch", "5b", detail="interval", joint=True)
 
 
-def test_interval_pair(interval_panels, tmp_path, monkeypatch):
-    root, tree, batch, net = fit_pair(interval_panels / "5b", tmp_path, "DF", augmented=True)
-    record = read(tree / "train_report.json")
-    report = read(net / "train_report.json")
-    meta = PanelMeta.load(root / "development/A02")
+def test_interval_pair(interval_panels, tmp_path):
+    root, tree, net = fit_pair(interval_panels / "5b", tmp_path, "DF", augmented=True)
+    record, report = (read(p / "train_report.json") for p in (tree, net))
     for wrong in (dict(augmented=False), dict(augmented=1), dict(features=trees.FEATURES)):
-        with pytest.raises(ValueError, match="01 §"):
-            audit.validate_pair(report, record | wrong, meta, read(batch / "plan.json"))
-    # 与上面的 CPU 用例同样隔离调度器。两端均经过真实训练、落盘、重载和用户核对。
-    monkeypatch.setattr(audit, "pending_jobs", lambda *args: [])
-    out = tmp_path / "scored"
-    audit.compare(root / "development/A02", tree, batch, "DF", out, n_boot=10)
-    data = read(out / "development.json")
-    assert data["augmented"] and data["direct"] == "fine"
-    assert data["tree_features"] == trees.feature_width(INTERVAL_WIDTH, True)
-    assert data["evaluation_usage"][0]["cutoff"] == 23
-    assert max(r["cutoff"] for r in data["network_usage"]) == 19
-    assert set(data["metrics"]) == {"network", "150", "300", "900"}
+        with pytest.raises(AssertionError):
+            assert_inputs(root, record | wrong, report, augmented=True)
+    cfg = assert_paired(root, tree, net, tmp_path, augmented=True)
+    assert cfg.direct == "fine"
+    assert record["features"] == trees.feature_width(INTERVAL_WIDTH, True)

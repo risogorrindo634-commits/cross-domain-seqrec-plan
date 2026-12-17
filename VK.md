@@ -1,6 +1,6 @@
 # M7 · VK 单域试验
 
-> 本文记录 M8 历史开发流程。仅用于复现，输出不进入契约 1.0 的正式判定。新入口见 [M9 启动说明](M9-START.md)。
+> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/blob/m8-original/VK.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
 
 本入口复用 [Yambda 试验](YAMBDA.md) 的单卡执行器和评测器。两域分别冻结问题、账本和模型。本次只验证 VK 的单域效果。无跨域初始化或自动晋级。
 
@@ -27,19 +27,19 @@ VK 样本的纯数值特征按整人分片校验和读取，用户索引、读�
 
 ```bash
 python -m gbdt.yambda --scale vk --train "$TRAIN" --inference "$INFER" --out "$BASE"
-python -m m8_replay.run --scale vk --train "$FIT" --predict "$INFER" --out "$RUN" \
+python -m rsi.run --scale vk --train "$FIT" --predict "$INFER" --out "$RUN" \
   --version "$REV" --image "$IMAGE" --budget "$BUDGET"
 ```
 
 评测单独挂载 full/B03 为 EVAL，训练结果只读。额外报告两种神经网络相对 GBDT 以及各自平均秩融合的表现。补充项不改变主判定。各问题分开汇总成本。
 
 ```bash
-python -m m8_replay.check --root "$RUN" --panel "$EVAL" --out "$REPORT"
-python -m m8_replay.audit --runs "$RUN" --out "$COSTS"
+python -m rsi.check --root "$RUN" --panel "$EVAL" --out "$REPORT"
+python -m rsi.audit --runs "$RUN" --out "$COSTS"
 ```
 
 ### 多卡并发
 
-在同一 Linux 容器中只暴露分配给本次试验的卡。多卡执行前先核验每个 ASCEND_RT_VISIBLE_DEVICES 编号对应单独的可见设备。向 m8_replay.run 传入 `--slots 4` 可同时跑四个独立单卡作业。每个进程使用自己的逻辑 0 号卡，批大小与优化步数不变。默认串行。如先用 --pilot 跑完第一趟，移除 --pilot 并加 --slots 4 即可分两批完成剩余五趟。
+在同一 Linux 容器中只暴露分配给本次试验的卡。多卡执行前先核验每个 ASCEND_RT_VISIBLE_DEVICES 编号对应单独的可见设备。向 rsi.run 传入 `--slots 4` 可同时跑四个独立单卡作业。每个进程使用自己的逻辑 0 号卡，批大小与优化步数不变。默认串行。如先用 --pilot 跑完第一趟，移除 --pilot 并加 --slots 4 即可分两批完成剩余五趟。
 
 执行器按未完成的作业数均分剩余卡秒，下一批按实际耗时重新计算。任一作业失败，同批作业结算后停止。外层独占运行目录，线程间串行更新账本。运行计划里的 version 对应冻结的训练代码，试验中途更新调度器时另记 runner_sha256。并行缩短的是等待时间，预算按各个作业的卡秒累加。单个模型的分布式训练不在此选项范围内。

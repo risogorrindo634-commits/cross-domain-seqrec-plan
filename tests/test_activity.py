@@ -2,10 +2,15 @@
 
 import pytest
 
-from m8_replay.activity import SEEDS, choose
+from rsi.artifact_check import check_schedule
+from rsi.policy import SEEDS
+from rsi.recorded import training_choice
 
 
 def test_choose_complete_and_paired():
+    def choose(values):
+        return training_choice(values, candidates=tuple("ABCD"), seeds=SEEDS)
+
     rows = {k: dict.fromkeys(SEEDS, 0.7) for k in "DCBA"}
     assert choose(rows) == "A"
     rows["C"][29] = 0.8
@@ -25,7 +30,6 @@ def test_forecast_configuration_and_cutoff(tmp_path):
     import json
     from adapters.layout import VK
     from model.config import ConfigError, load_recipe
-    from m8_replay.temporal import check_source
 
     path = tmp_path / "config.json"
     for w in (-1, 2, "0.1", 0.1):
@@ -55,9 +59,10 @@ def test_forecast_configuration_and_cutoff(tmp_path):
             },
         ],
     }
-    check_source(report, 17, recipe)
+    windows = [dict(panel=VK.panel(1), feature_end=VK.ends[0], available_at=VK.ends[0] + 4)]
+    check_schedule(report, windows, "drop_50", 17)
     with pytest.raises(ValueError):
-        check_source(report, 29, recipe)
+        check_schedule(report, windows, "drop_50", 29)
     report["data_usage"][1]["cutoff"] = 20
     with pytest.raises(ValueError):
-        check_source(report, 17, recipe)
+        check_schedule(report, windows, "drop_50", 17)
