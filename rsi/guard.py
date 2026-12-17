@@ -202,7 +202,10 @@ def panel_spec(root: Path, name: str, role: str, task: str) -> dict:
     meta = read(view / "meta.json")
     require(receipt["role"] == role and receipt["validated"] == name == f"{meta['dataset']}/{meta['anchor']}",
             "01§5：视图标识与角色不符", "PREMISE_FAILED")
-    names = {"meta.json", "static.parquet"}
+    require(isinstance(meta.get("static"), list), "01§7：静态列定义格式错误", "PREMISE_FAILED")
+    names = {"meta.json"}
+    if meta["static"]:
+        names.add("static.parquet")
     names.add("labels.parquet" if role == "train" else f"eval_users/{task}.parquet")
     actual = set()
     for p in view.rglob("*"):

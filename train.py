@@ -27,38 +27,22 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
-import torch
 
 from ledger.usage import UsageLedger
 from model.config import (
     CONFIG_FILE,
     TRAIN_REPORT_FILE,
     ConfigError,
-    load_recipe,
+    model_payload,
+    parse_recipe,
+    recipe_payload,
 )
-from model.loop import (
-    CachedBatches,
-    TrainError,
-    fit_normalizer,
-    meta_fingerprint,
-    iter_tensor_batches,
-    peak_memory,
-    resolve_device,
-    seed_everything,
-    train_epochs,
-)
-from model.columns import ColumnPlan
-from model.joint import AnchorBatches
+from model.errors import TrainError
+from model.backend import resolve_device, train_epochs
 from panel_io.tables import canonical_user_digest
-from model.activity import check_activity
-from model.repertoire import check_repertoire
-from model.ordinal import check_windows, POSITIONS
-from model.listens import check_listens
-from panel_io.session import check_session
-from model.net import PanelNet, load_init, save_model
 from panel_io.bridge import training_order
 from panel_io.hashing import SALTS
-from panel_io.meta import PanelMeta
+from panel_io.meta import PanelMeta, meta_fingerprint
 from panel_io.reader import UserFilter, training_population
 from panel_io.validate import validate_source
 from panel_io.views import verify_view, view_digest
@@ -146,9 +130,10 @@ def _check_anchors(metas, task, joint):
         raise TrainError("01 §9：历史面板的主任务晚于最末锚点的训练截止期")
 
 
-@torch.no_grad()
 def _routing(model, reader, device):
     """只汇总验证用户的专家权重，补位用户不参与统计。"""
+    from model.loop import iter_tensor_batches
+
     model.eval()
     values = []
     for batch in iter_tensor_batches(reader, device):
@@ -157,6 +142,58 @@ def _routing(model, reader, device):
     scores = np.concatenate(values)
     return dict(n_users=len(scores), mean=scores.mean(0).tolist(), std=scores.std(0).tolist(),
                 top_count=np.bincount(scores.argmax(1), minlength=scores.shape[1]).tolist())
+
+
+def _supervised(args, panels, ledger, validated, settings, *, auxiliary=(), column_chunks=1,
+                ordinal=False, shuffle=True):
+    """04 §3：树和单网共用主标签、训练人群与留出规则。树按分片顺序构造外存矩阵。"""
+    metas = [meta for meta, _ in panels]
+    primary = metas[-1]
+    # 2. 监督训练：读标签，截止期 = 该任务的 available_at（01 §9）。
+    #    split 只能是 'train'——账本对 'test' 直接抛错（01 §8 规则 2）。
+    #    验证集按 user_id 的确定性哈希从 train 里切（01 §8 规则 2 允许），用 val_split
+    #    这个盐，不与低资源阶梯共用（方案 审视（三））。
+    val_filter = UserFilter(fraction=settings.val_fraction, purpose="val_split")
+    train_filter = UserFilter(
+        fraction=settings.val_fraction, purpose="val_split", complement=True
+    )
+    readers, norm_readers, summaries = [], [], []
+    common = dict(batch_size=settings.batch_size, column_chunks=column_chunks)
+    for i, meta in enumerate(metas):
+        reader = ledger.open_labels(
+            meta, task=args.task, use="finetune", split="train", auxiliary=auxiliary,
+            user_filter=train_filter, seed=args.seed + i, shuffle=shuffle,
+            stream_order=training_order(meta, settings.stream_order) if shuffle else "default", **common,
+        )
+        if not reader.n_users:
+            raise TrainError(f"01 §8：面板 {meta.panel_id} 的训练人群切完验证集之后是空的")
+        if ordinal:
+            from model.ordinal import POSITIONS
+            reader.check_label_order(POSITIONS)
+        readers.append(reader)
+        # 只从本窗已过账本的主任务用户中拟合统计量，不能拿跨窗并集补进本窗。
+        fitting = UserFilter(eligible=reader.selected_users)
+        norm_readers.append(ledger.open_features(
+            meta, "norm_stats", user_filter=fitting, seed=args.seed, **common,
+        ))
+        summaries.append(dict(panel=meta.panel_id, n_train=reader.n_users,
+                              cutoff=meta.tasks[args.task].available_at,
+                              sha256=canonical_user_digest(reader.selected_users),
+                              auxiliary=list(reader.auxiliary)))
+        if validated[i]["prepared_view"]:
+            summaries[-1]["view_sha256"] = view_digest(panels[i][1])
+    if any(not any(name in r.auxiliary for r in readers) for name in auxiliary):
+        raise TrainError("01 §9：辅助任务在所有锚点均缺失或未到可用期")
+    val_reader = ledger.open_labels(
+        primary, task=args.task, use="finetune", split="train",
+        user_filter=val_filter, seed=args.seed, **common,
+    )
+    unique_users = frozenset().union(*(r.selected_users for r in readers))
+    if unique_users & val_reader.selected_users:
+        raise TrainError("01 §8：锚点间出现训练与验证用户交叉")
+
+    population = training_population(readers)
+    return readers, norm_readers, summaries, val_reader, unique_users, population
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -184,9 +221,38 @@ def main(argv: list[str] | None = None) -> int:
                 f"面板 {meta.panel_id}（{path}）没有任务 {args.task!r}；"
                 f" 有的是 {sorted(meta.tasks)}"
             )
-    validated = _validate_panels(panels + pretrain, ledger)
+    payload = recipe_payload(args.recipe)
+    if "estimator" in payload:
+        from gbdt.control import Control, train_control
 
-    recipe = load_recipe(args.recipe, tasks=(args.task,))
+        control = Control.parse(payload)
+        control.check_request(args, panels)
+        _check_anchors([m for m, _ in panels], args.task, control.joint)
+        validated = _validate_panels(panels, ledger)
+        readers, features, anchors, val, _, population = _supervised(
+            args, panels, ledger, validated, control, shuffle=False,
+        )
+        return train_control(
+            args, control, readers, features, val, ledger, anchors, population, validated,
+            contract=TARGET_CONTRACT_SET, started=started,
+        )
+
+    # 03 §2、04 §2：两个后端的线程运行库须在各自的子进程中加载。
+    import torch
+    from model.activity import check_activity
+    from model.columns import ColumnPlan
+    from model.joint import AnchorBatches
+    from model.listens import check_listens
+    from model.loop import CachedBatches, fit_normalizer, peak_memory, seed_everything
+    from model.net import PanelNet, load_init, save_model
+    from model.ordinal import check_windows
+    from model.repertoire import check_repertoire
+    from panel_io.session import check_session
+
+    if args.init is not None and (args.init / CONFIG_FILE).is_file() and "estimator" in model_payload(args.init):
+        raise TrainError("04 §2：单网不得继承树对照，训练和推理须隔离树产物")
+    validated = _validate_panels(panels + pretrain, ledger)
+    recipe = parse_recipe(payload, path=args.recipe, tasks=(args.task,))
     device = resolve_device(args.devices)
     if args.require_npu and device.type != "npu":
         raise TrainError("03 §3：本次要求昇腾设备，禁止自动回退到其他设备")
@@ -205,50 +271,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if pretrain or recipe.train.pretrain_epochs:
         raise TrainError("03 §1：尚未实现自监督目标，不接受预训练面板或预训练轮数")
-    # 2. 监督训练：读标签，截止期 = 该任务的 available_at（01 §9）。
-    #    split 只能是 'train'——账本对 'test' 直接抛错（01 §8 规则 2）。
-    #    验证集按 user_id 的确定性哈希从 train 里切（01 §8 规则 2 允许），用 val_split
-    #    这个盐，不与低资源阶梯共用（方案 审视（三））。
-    val_filter = UserFilter(fraction=recipe.train.val_fraction, purpose="val_split")
-    train_filter = UserFilter(
-        fraction=recipe.train.val_fraction, purpose="val_split", complement=True
+    readers, norm_readers, summaries, val_reader, unique_users, population = _supervised(
+        args, panels, ledger, validated, recipe.train, auxiliary=auxiliary,
+        column_chunks=recipe.model.column_chunks, ordinal=recipe.model.ordinal != "off",
     )
-    readers, norm_readers, summaries = [], [], []
-    common = dict(batch_size=recipe.train.batch_size, column_chunks=recipe.model.column_chunks)
-    for i, meta in enumerate(metas):
-        reader = ledger.open_labels(
-            meta, task=args.task, use="finetune", split="train", auxiliary=auxiliary,
-            user_filter=train_filter, seed=args.seed + i, shuffle=True,
-            stream_order=training_order(meta, recipe.train.stream_order), **common,
-        )
-        if not reader.n_users:
-            raise TrainError(f"01 §8：面板 {meta.panel_id} 的训练人群切完验证集之后是空的")
-        if recipe.model.ordinal != "off":
-            reader.check_label_order(POSITIONS)
-        readers.append(reader)
-        # 只从本窗已过账本的主任务用户中拟合统计量，不能拿跨窗并集补进本窗。
-        fitting = UserFilter(eligible=reader.selected_users)
-        norm_readers.append(ledger.open_features(
-            meta, "norm_stats", user_filter=fitting, seed=args.seed, **common,
-        ))
-        summaries.append(dict(panel=meta.panel_id, n_train=reader.n_users,
-                              cutoff=meta.tasks[args.task].available_at,
-                              sha256=canonical_user_digest(reader.selected_users),
-                              auxiliary=list(reader.auxiliary)))
-        if validated[i]["prepared_view"]:
-            summaries[-1]["view_sha256"] = view_digest(panels[i][1])
-    if any(not any(name in r.auxiliary for r in readers) for name in auxiliary):
-        raise TrainError("01 §9：辅助任务在所有锚点均缺失或未到可用期")
     train_reader = AnchorBatches(readers, args.seed) if recipe.train.joint else readers[0]
-    val_reader = ledger.open_labels(
-        primary, task=args.task, use="finetune", split="train",
-        user_filter=val_filter, seed=args.seed, **common,
-    )
-    unique_users = frozenset().union(*(r.selected_users for r in readers))
-    if unique_users & val_reader.selected_users:
-        raise TrainError("01 §8：锚点间出现训练与验证用户交叉")
-
-    population = training_population(readers)
 
     if recipe.model.hierarchy != "off":
         from panel_io.item_context import check_days, check_context
@@ -306,7 +333,8 @@ def main(argv: list[str] | None = None) -> int:
         history = train_epochs(
             model, train_reader=training, val_reader=validation, cfg=recipe.train, device=device,
         )
-        routing = _routing(model, validation, device) if model.moe is not None and validation is not None else None
+        with torch.no_grad():
+            routing = _routing(model, validation, device) if model.moe is not None and validation is not None else None
         del training, validation
 
     # 6. 落产物：权重（safetensors，不用 pickle）、config.json、train_report.json。
@@ -393,6 +421,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "val_split": {
             "fraction": recipe.train.val_fraction,
+            "sha256": canonical_user_digest(val_reader.selected_users),
             "purpose": "val_split",
             "salt": SALTS["val_split"],
             "n_train": train_reader.n_users,

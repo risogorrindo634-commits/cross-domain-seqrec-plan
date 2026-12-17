@@ -71,7 +71,13 @@ def _enough_seeds(pairs: Sequence[PairedResult], n_seeds_cand: int | None, n_see
         counts.append(n_seeds_cand)
     if n_seeds_ref is not None:
         counts.append(n_seeds_ref)
-    return min(counts) >= MIN_SEEDS
+    if len(pairs) < MIN_SEEDS or any(n != len(pairs) for n in counts):
+        return False
+    # 02 §8 的区间样例不携带编号。真实配对必须逐一同号，并且每个种子只出现一次。
+    if all(p.seed_a is None and p.seed_b is None for p in pairs):
+        return True
+    return (all(type(p.seed_a) is int and type(p.seed_b) is int and p.seed_a == p.seed_b for p in pairs)
+            and len({p.seed_a for p in pairs}) == len(pairs))
 
 
 def direction(
@@ -141,8 +147,8 @@ class Judgement:
     sigma0: float
     threshold: float
     delta: float
-    mean_d_auc: float
-    mean_d_ap: float
+    mean_d_auc: float | None
+    mean_d_ap: float | None
     n_pairs: int
     n_seeds_cand: int | None
     n_seeds_ref: int | None
@@ -180,12 +186,13 @@ def judge(
     verdict = question_verdict(
         expect, pairs, sigma0, n_seeds_cand=n_seeds_cand, n_seeds_ref=n_seeds_ref
     )
-    mean_auc = fmean(p.d_auc for p in pairs) if pairs else float("nan")
-    mean_ap = fmean(p.d_ap for p in pairs) if pairs else float("nan")
+    # 两组种子不一致时没有合法的配对均值。JSON 用 null，避免输出非数或伪造零差值。
+    mean_auc = fmean(p.d_auc for p in pairs) if pairs else None
+    mean_ap = fmean(p.d_ap for p in pairs) if pairs else None
 
     if not _enough_seeds(pairs, n_seeds_cand, n_seeds_ref):
         reason = (
-            f"02 §6.1：每个配置至少 3 个种子，现在候选 {n_seeds_cand or len(pairs)} 个、"
+            f"02 §6.1：两侧须使用相同的至少 3 个不同种子，现在候选 {n_seeds_cand or len(pairs)} 个、"
             f"对照 {n_seeds_ref or len(pairs)} 个、配对 {len(pairs)} 对"
         )
     elif dir_ == "更高":

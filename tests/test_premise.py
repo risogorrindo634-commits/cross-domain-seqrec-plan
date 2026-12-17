@@ -214,6 +214,11 @@ def test_all_premises_pass_gives_a_registrable_judgement() -> None:
         candidate_predictions=[_preds(panel, users, strength=0.9, seed=100 + i, name=f"c{i}") for i in range(3)],
         reference_predictions=[_preds(panel, users, strength=0.3, seed=200 + i, name=f"r{i}") for i in range(3)],
         n_boot=120,
+        access=[
+            AccessReport(side="candidate", status="verified"),
+            AccessReport(side="reference", status="verified"),
+        ],
+        integrity_status="verified",
     )
 
     assert comp.mode == "judged"
@@ -599,7 +604,7 @@ def test_failed_access_log_on_reference_only_yields_reference_numbers() -> None:
 
 
 def test_verified_access_log_registers_and_waives_missing_data_usage() -> None:
-    """读取记录通过核对时，预测目录里没有 train_report.json 不再算缺项（截止期以记录为准）。"""
+    """读取记录通过核对且完整性核对通过时，预测目录里没有 train_report.json 不再算缺项（截止期以记录为准）。"""
     panel = _panel()
     users = _eval_users(panel)
     empty = RunDir(name="cand", seeds=(0,), usage=())
@@ -607,7 +612,7 @@ def test_verified_access_log_registers_and_waives_missing_data_usage() -> None:
         panel.meta(),
         panel.source(),
         empty,
-        _run("ref", _ok_usage()),
+        _run("ref", _ok_usage(), n_seeds=1),
         task=TASK,
         expect=Expect("更高"),
         candidate_predictions=[_preds(panel, users, strength=0.8, seed=91, name="c")],
@@ -616,6 +621,7 @@ def test_verified_access_log_registers_and_waives_missing_data_usage() -> None:
             AccessReport(side="candidate", status="verified"),
             AccessReport(side="reference", status="verified"),
         ],
+        integrity_status="verified",
     )
     assert comp.mode == "judged" and comp.registrable is True
     assert [f.kind for f in comp.premise_failures] == []
@@ -638,3 +644,101 @@ def test_missing_data_usage_still_refuses_without_a_verified_log() -> None:
     )
     assert comp.mode == "refused"
     assert "missing_usage" in {f.kind for f in comp.premise_failures}
+
+
+def test_development_integrity_blocks_registration_even_with_verified_access_logs() -> None:
+    """00§5.1：开发核对状态下即使双侧读取记录都签名有效，也不得标为可登记。"""
+    panel = _panel()
+    users = _eval_users(panel)
+    comp = compare(
+        panel.meta(),
+        panel.source(),
+        _run("cand", _ok_usage()),
+        _run("ref", _ok_usage()),
+        task=TASK,
+        expect=Expect("更高"),
+        candidate_predictions=[_preds(panel, users, strength=0.8, seed=95, name="c")],
+        reference_predictions=[_preds(panel, users, strength=0.4, seed=96, name="r")],
+        access=[
+            AccessReport(side="candidate", status="verified"),
+            AccessReport(side="reference", status="verified"),
+        ],
+        integrity_status="development",
+    )
+    assert comp.mode == "judged"
+    assert comp.registrable is False
+    assert "开发核对状态" in comp.summary()
+
+
+@pytest.mark.parametrize(
+    "access",
+    [
+        (),
+        (AccessReport(side="candidate", status="verified"),),
+        (AccessReport(side="reference", status="verified"),),
+    ],
+)
+def test_empty_or_single_side_access_blocks_registration(access: tuple[AccessReport, ...]) -> None:
+    """02§6 前提 2/3：未传读取记录或只核对了一侧时，不得静默标为可登记。"""
+    panel = _panel()
+    users = _eval_users(panel)
+    comp = compare(
+        panel.meta(),
+        panel.source(),
+        _run("cand", _ok_usage()),
+        _run("ref", _ok_usage()),
+        task=TASK,
+        expect=Expect("更高"),
+        candidate_predictions=[_preds(panel, users, strength=0.8, seed=97, name="c")],
+        reference_predictions=[_preds(panel, users, strength=0.4, seed=98, name="r")],
+        access=access,
+        integrity_status="verified",
+    )
+    assert comp.mode == "judged"
+    assert comp.registrable is False
+
+
+def _seed_comparison(left, right, *, view="oot", extra=(), missing_last=False):
+    """02 §6.1：故意让两侧分数相差很大，错误配对也必须只得到证据不足。"""
+    panel = _panel()
+    users = _eval_users(panel)
+    usage = _run("cand", _ok_usage()).usage
+    a = [_preds(panel, users, strength=0.99, seed=100+i, name=f"a{i}") for i in left]
+    b = [_preds(panel, users, strength=0.02, seed=200+i, name=f"b{i}") for i in right]
+    if missing_last:
+        a[-1] = _preds(panel, users[:-1], strength=0.99, seed=119, name="incomplete")
+    return compare(panel.meta(), panel.source(), RunDir(name="c", seeds=left, usage=usage),
+                   RunDir(name="r", seeds=right, usage=usage), task=TASK, expect=Expect("更高"),
+                   view=view, candidate_predictions=a, reference_predictions=b, n_boot=45,
+                   access=(*extra, AccessReport(side="candidate", status="verified"),
+                           AccessReport(side="reference", status="verified")), integrity_status="verified")
+
+
+@pytest.mark.parametrize("left,right", [
+    ((17, 29, 43), (17, 29, 47)), ((17, 29, 43, 47), (17, 29, 43)),
+    ((17, 29, 29), (17, 29, 29)), ((17, 29, 43), (18, 30, 44)),
+])
+def test_seed_values_must_be_identical_and_distinct(left, right):
+    import json
+    comp = _seed_comparison(left, right)
+    assert comp.judgement.verdict == comp.judgement.direction == "证据不足"
+    assert comp.pairs == () and not comp.registrable
+    assert "种子" in comp.judgement.reason
+    json.dumps(comp.to_json(), allow_nan=False)
+
+
+def test_pairs_follow_seed_numbers_even_in_different_order():
+    comp = _seed_comparison((17, 29, 43), (29, 43, 17))
+    assert [(p.seed_a, p.seed_b) for p in comp.pairs] == [(17, 17), (29, 29), (43, 43)]
+    assert comp.registrable
+
+
+def test_all_seed_outputs_are_checked_for_coverage():
+    comp = _seed_comparison((17, 29, 43, 47), (17, 29, 43), missing_last=True)
+    assert comp.mode == "coverage_failed" and comp.judgement is None
+
+
+def test_duplicate_access_reports_and_internal_diagnosis_are_not_registrable():
+    seeds = (17, 29, 43)
+    assert not _seed_comparison(seeds, seeds, extra=(AccessReport(side="candidate", status="absent"),)).registrable
+    assert not _seed_comparison(seeds, seeds, view="internal").registrable

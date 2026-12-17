@@ -222,6 +222,11 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
     缺省值不是「随便填的」：它要能在合成面板上把 `selftest` 跑通，所以 epochs 和
     batch_size 都取小。真实训练的 recipe 放 `recipes/`，由命令行显式指定。
     """
+    return parse_recipe(recipe_payload(path), path=path, tasks=tasks)
+
+
+def recipe_payload(path: Path | None) -> dict[str, Any]:
+    """03 §1：先固定同一次读取的配方，单网和独立树对照分别校验自己的字段。"""
     if path is None:
         payload: dict[str, Any] = {"name": "default"}
     else:
@@ -241,6 +246,11 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
         if not isinstance(payload, dict):
             raise ConfigError(f"recipe {path.name} 的顶层必须是对象")
 
+    return payload
+
+
+def parse_recipe(payload: dict[str, Any], *, path: Path | None, tasks: Sequence[str] = ()) -> Recipe:
+    """单网不接受树对照字段，禁止把对照当作初始化或训练信号（04 §2）。"""
     known_top = {"name", "model", "train", "note"}
     unknown = sorted(set(payload) - known_top)
     if unknown:
@@ -376,10 +386,16 @@ def load_recipe(path: Path | None, *, tasks: Sequence[str] = ()) -> Recipe:
 
 def load_model_config(model_dir: Path) -> ModelConfig:
     """从 `--model` 目录读回结构参数（03 §1）。"""
+    payload = model_payload(model_dir)
+    return ModelConfig.from_json(payload.get("model", payload))
+
+
+def model_payload(model_dir: Path) -> dict[str, Any]:
+    """按模型产物自己的类型分派，预测时不再接收或重新选择配方（03 §1）。"""
     path = Path(model_dir) / CONFIG_FILE
     if not path.is_file():
         raise ConfigError(f"03 §1：{path} 不存在，重建不了模型")
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ConfigError(f"{path} 的顶层必须是对象")
-    return ModelConfig.from_json(payload.get("model", payload))
+    return payload

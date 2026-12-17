@@ -38,15 +38,12 @@ from model.config import (
     RESULT_FILE,
     TRAIN_REPORT_FILE,
     ConfigError,
-    load_model_config,
+    ModelConfig,
+    model_payload,
 )
-from model.loop import TrainError, meta_fingerprint, resolve_device, score_reader, seed_everything
-from model.columns import ColumnPlan
-from model.activity import check_activity
-from model.repertoire import check_repertoire
-from model.listens import check_listens
-from panel_io.session import check_session
-from model.net import ModelError, PanelNet, load_weights
+from model.backend import resolve_device
+from model.errors import ModelError, TrainError
+from panel_io.meta import meta_fingerprint
 
 #: 02 §1：分数保留 6 位小数。
 SCORE_DECIMALS = 6
@@ -83,25 +80,17 @@ def _model_data_usage(model_dir: Path) -> list[dict[str, Any]]:
     return usage
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    started = time.perf_counter()
+def _score_neural(args, cfg, ledger, meta, data_usage):
+    """04 §2：只加载单网参数，树对照的状态不进入单网计算。"""
+    from model.activity import check_activity
+    from model.columns import ColumnPlan
+    from model.listens import check_listens
+    from model.loop import score_reader, seed_everything
+    from model.net import PanelNet, load_weights
+    from model.repertoire import check_repertoire
+    from panel_io.session import check_session
 
     model_dir = Path(args.model)
-    cfg = load_model_config(model_dir)
-    data_usage = _model_data_usage(model_dir)
-    config_payload = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
-
-    ledger = UsageLedger()
-    meta = ledger.register(args.panel, role="--panel")
-    prepared = verify_view(Path(args.panel), meta.panel_id, "inference")
-    if args.task not in meta.tasks:
-        raise PredictError(
-            f"面板 {meta.panel_id} 没有任务 {args.task!r}；有的是 {sorted(meta.tasks)}"
-        )
-
-    if config_payload.get("task") != args.task or (cfg.tasks and cfg.tasks[0] != args.task):
-        raise PredictError("03 §1：预测仅使用主任务单头，请求任务与训练主任务不一致")
     if cfg.hierarchy != "off":
         from panel_io.item_context import check_days, check_context
         check_days(meta)
@@ -116,6 +105,43 @@ def main(argv: list[str] | None = None) -> int:
 
         if meta.feature_end != LAST_FEATURE or latest_cutoff_in(data_usage) != LAST_FEATURE:
             raise PredictError("01 §9：早期三窗复听模型只能在训练截止期对应的下一窗推理")
+    # 第二步只读取特征，碰不到标签表。
+    device = resolve_device(1)
+    if args.require_npu and device.type != "npu":
+        raise PredictError("03 §3：本次要求昇腾推理，禁止自动回退到其他设备")
+    seed_everything(0)
+    model = PanelNet(cfg, meta_fingerprint(meta), plan=ColumnPlan.from_meta(meta)).to(device)
+    load_weights(model, model_dir)
+
+    reader = ledger.open_features(
+        meta,
+        "inference",
+        batch_size=args.batch_size,
+        seed=0,
+        column_chunks=cfg.column_chunks,
+    )
+    scores = score_reader(model, reader, device)
+    return dict(zip(scores.user_id, scores.score)), str(device)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    started = time.perf_counter()
+
+    model_dir = Path(args.model)
+    config_payload = model_payload(model_dir)
+    data_usage = _model_data_usage(model_dir)
+
+    ledger = UsageLedger()
+    meta = ledger.register(args.panel, role="--panel")
+    prepared = verify_view(Path(args.panel), meta.panel_id, "inference")
+    if args.task not in meta.tasks:
+        raise PredictError(
+            f"面板 {meta.panel_id} 没有任务 {args.task!r}；有的是 {sorted(meta.tasks)}"
+        )
+
+    if config_payload.get("task") != args.task:
+        raise PredictError("03 §1：预测仅使用主任务单头，请求任务与训练主任务不一致")
     fingerprint = meta_fingerprint(meta)
     trained_on = config_payload.get("meta_fingerprint")
     if trained_on and trained_on != fingerprint:
@@ -128,23 +154,16 @@ def main(argv: list[str] | None = None) -> int:
     # 1. 清单先读、先核 sha256（02 §2.2、01 §8）。它决定了要给谁打分。
     eval_users = load_eval_users(meta, ledger.source_of(meta), args.task)
 
-    # 2. 打分。读特征，碰不到 labels 表。
-    device = resolve_device(1)
-    if args.require_npu and device.type != "npu":
-        raise PredictError("03 §3：本次要求昇腾推理，禁止自动回退到其他设备")
-    seed_everything(0)
-    model = PanelNet(cfg, fingerprint, plan=ColumnPlan.from_meta(meta)).to(device)
-    load_weights(model, model_dir)
+    if "estimator" in config_payload:
+        from gbdt.control import predict_control
 
-    reader = ledger.open_features(
-        meta,
-        "inference",
-        batch_size=args.batch_size,
-        seed=0,
-        column_chunks=cfg.column_chunks,
-    )
-    scores = score_reader(model, reader, device)
-    by_user = dict(zip(scores.user_id, scores.score))
+        by_user = predict_control(args, config_payload, ledger, meta, prepared, latest_cutoff_in(data_usage))
+        device = "cpu"
+    else:
+        cfg = ModelConfig.from_json(config_payload.get("model", config_payload))
+        if cfg.tasks and cfg.tasks[0] != args.task:
+            raise PredictError("03 §1：预测仅使用训练主任务")
+        by_user, device = _score_neural(args, cfg, ledger, meta, data_usage)
 
     # 3. 覆盖检查，**在写任何文件之前**（03 §1）。
     missing = [u for u in eval_users if u not in by_user]

@@ -356,7 +356,7 @@ _WRITE_ATTRS = {"write_text", "write_bytes", "unlink", "rename", "replace", "mkd
 
 
 def _write_calls(src: str) -> list[str]:
-    """源码里所有可能写文件的调用。只读模式的 `.open()` 放过，裸 `open()` 一律算。"""
+    """源码里所有可能写文件的调用。只读模式的 `.open()` 放过，裸 `open()` 和关键字写模式一律算。"""
     import ast
 
     bad: list[str] = []
@@ -368,9 +368,15 @@ def _write_calls(src: str) -> list[str]:
             if func.attr in _WRITE_ATTRS:
                 bad.append(f"{node.lineno}: {func.attr}")
             elif func.attr == "open":
+                if isinstance(func.value, ast.Name) and func.value.id == "os":
+                    bad.append(f"{node.lineno}: os.open")
+                    continue
                 modes = [a.value for a in node.args if isinstance(a, ast.Constant)]
+                modes += [kw.value.value for kw in node.keywords if kw.arg == "mode" and isinstance(kw.value, ast.Constant)]
                 if any(m not in ("r", "rb") for m in modes):
                     bad.append(f"{node.lineno}: open{tuple(modes)}")
+            elif isinstance(func.value, ast.Name) and func.value.id == "shutil":
+                bad.append(f"{node.lineno}: shutil.{func.attr}")
         elif isinstance(func, ast.Name) and func.id == "open":
             bad.append(f"{node.lineno}: open")
     return bad
@@ -389,6 +395,9 @@ def test_integrity_module_never_writes() -> None:
     [
         "Path('contracts/SHA256SUMS').write_text('x')\n",
         "p.open('w')\n",
+        "p.open(mode='w')\n",
+        "os.open('x', 0)\n",
+        "shutil.copy('a', 'b')\n",
         "open('contracts/ENV_LOCK', 'a')\n",
         "p.unlink()\n",
     ],
@@ -437,6 +446,37 @@ def test_package_names_are_normalized(repo: Path) -> None:
     _write(repo / "contracts" / ENV_LOCK, _lock_text(pins=pins))
     _contract_sums(repo)
     assert check(repo).status == "verified"
+
+
+def test_spaced_npu_device_name_is_parsed(repo: Path) -> None:
+    """部分环境下设备名含空格（如 Ascend 910B4），ENV_LOCK 应正常解析并逐字比对。"""
+    fields = {**LOCK_FIELDS, "npu": "Ascend 910B4"}
+    _write(repo / "contracts" / ENV_LOCK, _lock_text(fields=fields))
+    _contract_sums(repo)
+    assert check(repo, actual=_actual(npu="Ascend 910B4")).status == "verified"
+
+
+@pytest.mark.parametrize("target", ["contracts/SHA256SUMS", "PROTECTED_SHA256SUMS", "contracts/ENV_LOCK"])
+def test_symlinked_manifest_or_env_lock_is_refused(repo: Path, tmp_path: Path, target: str) -> None:
+    """清单文件或 ENV_LOCK 本身是符号链接时必须拒绝（00§5.1、03§2）。"""
+    path = repo / target
+    moved = tmp_path / ("moved_" + path.name)
+    moved.write_bytes(path.read_bytes())
+    path.unlink()
+    path.symlink_to(moved)
+    with pytest.raises(IntegrityError, match="符号链接"):
+        check(repo)
+
+
+def test_symlinked_protected_top_dir_is_refused(repo: Path, tmp_path: Path) -> None:
+    """受保护包顶层目录本身是符号链接时必须拒绝（00§5.1）。"""
+    import shutil
+
+    moved = tmp_path / "moved_adapters"
+    shutil.move(str(repo / "adapters"), str(moved))
+    (repo / "adapters").symlink_to(moved)
+    with pytest.raises(IntegrityError, match="符号链接"):
+        check(repo)
 
 
 @pytest.mark.parametrize(

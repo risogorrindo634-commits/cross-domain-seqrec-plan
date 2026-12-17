@@ -213,6 +213,8 @@ def test_compare_runs_end_to_end_from_disk(tmp_path: Path) -> None:
     y = _labels_for(source, users)
     assert len(users) >= 150, "应评人群要够大，否则区间宽到什么也判不出来"
 
+    from evaluator.access import AccessReport
+
     comp = compare(
         meta,
         source,
@@ -231,6 +233,11 @@ def test_compare_runs_end_to_end_from_disk(tmp_path: Path) -> None:
         task=TASK,
         expect=Expect("更高"),
         n_boot=200,
+        access=[
+            AccessReport(side="candidate", status="verified"),
+            AccessReport(side="reference", status="verified"),
+        ],
+        integrity_status="verified",
     )
 
     assert comp.mode == "judged"
