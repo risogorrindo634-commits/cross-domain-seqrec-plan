@@ -32,6 +32,7 @@ from model.errors import TrainError
 from model.batch import TensorBatch, to_tensors
 from model.config import TrainConfig
 from model.joint import AnchorBatches, joint_loss
+from model.first_week import objective as first_week_loss
 from model.ordinal import objective as ordinal_loss
 from model.net import PanelNet
 from panel_io.meta import meta_fingerprint
@@ -383,12 +384,18 @@ def train_epochs(
         for batch in iter_tensor_batches(train_reader, device):
             optimizer.zero_grad(set_to_none=True)
             if cfg.aux_weight:
-                logits = model(batch._replace(label=None), all_tasks=True)
-                if model.cfg.ordinal != "off":
-                    loss, n = ordinal_loss(logits, batch.label, batch.pad_mask,
-                                           model.cfg.ordinal, cfg.aux_weight)
+                history_only = batch._replace(label=None)
+                if model.cfg.first_week != "off":
+                    logits, terms = model(history_only, all_tasks=True, week_terms=True)
+                    loss, n = first_week_loss(logits, terms, batch.label, batch.pad_mask,
+                                              model.cfg.first_week, cfg.aux_weight)
                 else:
-                    loss, n = joint_loss(logits, batch.label, batch.pad_mask, cfg.aux_weight)
+                    logits = model(history_only, all_tasks=True)
+                    if model.cfg.ordinal != "off":
+                        loss, n = ordinal_loss(logits, batch.label, batch.pad_mask,
+                                               model.cfg.ordinal, cfg.aux_weight)
+                    else:
+                        loss, n = joint_loss(logits, batch.label, batch.pad_mask, cfg.aux_weight)
                 # 沿用同一次前向的主头，不改变梯度和随机数序列。总目标还可能包含区间监督。
                 main, n_main = masked_bce(logits[:, 0].detach(), batch)
                 if n_main != n:

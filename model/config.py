@@ -44,7 +44,7 @@ PARAM_GROUPS: dict[str, tuple[str, ...]] = {
         "repertoire.", "listen_values.", "direct.", "taste.",
     ),
     "body": ("body.", "readout.", "residual.", "moe."),  # 共享
-    "head": ("head.", "aux_head.", "cuts.", "skip.", "activity.", "window."),  # 按任务
+    "head": ("head.", "aux_head.", "cuts.", "skip.", "activity.", "window.", "first_week."),  # 按任务
     "norm": ("norm.",),  # 永远重拟合，不继承
 }
 
@@ -115,6 +115,8 @@ class ModelConfig:
     tasks: tuple[str, ...] = ()
     #: M9 §10：显式登记监督训练末周，区分三窗、五窗和原版固定下一窗协议。
     repertoire_train_ends: tuple[int, ...] = ()
+    #: 04 §2：首周档位只在训练时提供监督，预测时对未知档位边际化。
+    first_week: str = "off"
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
@@ -123,6 +125,9 @@ class ModelConfig:
             out["repertoire_train_ends"] = list(self.repertoire_train_ends)
         else:
             out.pop("repertoire_train_ends")
+        if self.first_week == "off":
+            # 旧配方、省略此字段的权重继续沿用原先摘要。
+            out.pop("first_week")
         return out
 
     @classmethod
@@ -144,7 +149,18 @@ class ModelConfig:
                     or len(set(payload["tasks"])) != len(payload["tasks"])):
                 raise ConfigError("01 §8：任务头必须是互异的非空任务名列表")
             payload["tasks"] = tuple(payload["tasks"])
-        return cls(**payload)
+        result = cls(**payload)
+        if result.first_week != "off" or (result.repertoire != "off" and result.repertoire_train_ends):
+            from model.repertoire_layout import WEEK_MODES, WEEK_TASKS, WEEK_THRESHOLDS
+
+            if result.first_week == "off":
+                if set(result.tasks).intersection(WEEK_THRESHOLDS):
+                    raise ConfigError("01 §8：关闭首周分支时不得声明它的档位标签")
+            elif (result.first_week not in WEEK_MODES or not result.repertoire_train_ends
+                    or result.tasks != WEEK_TASKS or result.ordinal != "mass" or result.repertoire != "observed"
+                    or result.direct != "fine" or result.taste == "off"):
+                raise ConfigError("01 §8、§9：首周分支要求已登记的复听窗口、完整曲目布局和十九项有序监督")
+        return result
 
 
 @dataclass(frozen=True)
@@ -325,7 +341,7 @@ def parse_recipe(payload: dict[str, Any], *, path: Path | None, tasks: Sequence[
     if model.repertoire != "off" or model.ordinal != "off":
         from panel_io.repertoire import TASKS
 
-        ordinal = model.ordinal in ("control", "mass") and model.tasks == TASKS
+        ordinal = (model.ordinal in ("control", "mass") and model.tasks == TASKS) or model.first_week != "off"
         # 单头不建辅助层，四头直接用联合损失。不得靠补零或丢列伪装十一项监督。
         plain = scheduled and model.ordinal == "off" and model.tasks in (TASKS[:1], TASKS[:4])
         if (

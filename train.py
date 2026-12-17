@@ -145,7 +145,7 @@ def _routing(model, reader, device):
 
 
 def _supervised(args, panels, ledger, validated, settings, *, auxiliary=(), column_chunks=1,
-                ordinal=False, shuffle=True):
+                ordinal=False, first_week=False, shuffle=True):
     """04 §3：树和单网共用主标签、训练人群与留出规则。树按分片顺序构造外存矩阵。"""
     metas = [meta for meta, _ in panels]
     primary = metas[-1]
@@ -170,6 +170,9 @@ def _supervised(args, panels, ledger, validated, settings, *, auxiliary=(), colu
         if ordinal:
             from model.ordinal import POSITIONS
             reader.check_label_order(POSITIONS)
+        if first_week:
+            from model.repertoire_layout import check_week_order
+            check_week_order(reader)
         readers.append(reader)
         # 只从本窗已过账本的主任务用户中拟合统计量，不能拿跨窗并集补进本窗。
         fitting = UserFilter(eligible=reader.selected_users)
@@ -274,6 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     readers, norm_readers, summaries, val_reader, unique_users, population = _supervised(
         args, panels, ledger, validated, recipe.train, auxiliary=auxiliary,
         column_chunks=recipe.model.column_chunks, ordinal=recipe.model.ordinal != "off",
+        first_week=recipe.model.first_week != "off",
     )
     train_reader = AnchorBatches(readers, args.seed) if recipe.train.joint else readers[0]
 

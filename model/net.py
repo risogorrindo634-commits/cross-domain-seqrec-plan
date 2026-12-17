@@ -57,6 +57,7 @@ from model.listens import ListenEncoder
 from model.mixer import ColumnMixer, SingleProjection, mix_columns
 from model.norm import PerPositionNormalizer
 from model.ordinal import ordered
+from model.first_week import FirstWeek, threshold_logits
 from model.repertoire import Repertoire
 from model.direct import Direct
 from model.taste import Taste
@@ -336,6 +337,11 @@ class PanelNet(nn.Module):
         if cfg.taste not in ("off", "masked"):
             with torch.random.fork_rng(devices=[]):
                 self.taste = Taste(cfg.d_model, cfg.taste)
+        self.first_week = None
+        if cfg.first_week != "off":
+            # 保持三组与原版相同的主干初值和后续随机序列。
+            with torch.random.fork_rng(devices=[]):
+                self.first_week = FirstWeek(cfg.d_model, cfg.first_week)
 
     # ------------------------------------------------------------------ 前向
 
@@ -422,10 +428,14 @@ class PanelNet(nn.Module):
             state = self.moe(state, batch.numeric, batch.present)
         return self.act(state)
 
-    def forward(self, batch: TensorBatch, *, all_tasks: bool = False) -> torch.Tensor:
-        """预测始终只输出主头 (B,)，训练显式请求时才附加辅助头。"""
+    def forward(self, batch: TensorBatch, *, all_tasks: bool = False, week_terms: bool = False):
+        """预测只输出主头。首周训练直接取档位参数，避免先算阈值再反解概率。"""
+        if week_terms and (not all_tasks or self.first_week is None):
+            raise ModelError("03 §1：只有启用首周分支的联合训练可取档位参数")
         state = self.representation(batch)
         logit = self.head(state).squeeze(-1) + self.shortcut(batch)
+        if self.first_week is not None:
+            logit, terms = self.first_week(state, logit)
         if all_tasks:
             if self.aux_head is None:
                 raise ModelError("03 §1：未配置辅助任务头")
@@ -434,6 +444,10 @@ class PanelNet(nn.Module):
                 scores = torch.cat((scores, self.cuts(state)), 1)
                 if self.cfg.ordinal == "mass":
                     scores = ordered(scores)
+            if self.first_week is not None:
+                if week_terms:
+                    return scores, terms
+                return torch.cat((scores, threshold_logits(terms[0])), dim=1)
             return scores
         return logit
 
