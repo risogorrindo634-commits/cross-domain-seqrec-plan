@@ -91,6 +91,12 @@ def _files(data):
 def verify(base, path, profile):
     """从基线独立重建。核对全部文件和字节，不相信目录内自报的摘要。"""
     base, data = _input(base, path, profile)
+    return verify_matrix(base, data)
+
+
+def verify_matrix(base, data, *, incomplete=False):
+    """03§5.1：后续假设与首轮消融共用同一文件白名单。data 由调用者从原始证据重建。"""
+    base = plain(base)
     expected = _files(data)
     require(base.is_dir(), "03§1：消融工作区不存在")
     seen = set()
@@ -104,6 +110,9 @@ def verify(base, path, profile):
                 and p.read_bytes() == canonical(expected[rel]) + b"\n",
                 "03§5.1：消融矩阵或配方已改变")
         seen.add(rel)
+    if incomplete:
+        require("matrix.json" not in seen, "03§5.1：已经提交的矩阵不允许修复")
+        return None
     require(seen == set(expected), "03§5.1：消融矩阵或配方缺失")
     return dict(arms=len(data["arms"]), comparisons=len(data["comparisons"]),
                 matrix_sha256=digest(data), training_authorized=False, registrable=False)

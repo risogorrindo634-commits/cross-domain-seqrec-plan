@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from rsi import first_round, guard, notes, study
+from rsi import first_round, followup, guard, notes, study
 from rsi.dag_ledger import CODES
 from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, file_hash, identifier, number, plain, require, save
@@ -117,13 +117,16 @@ def _bind_records(tune, trials, packet):
 
 
 def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path, catalog: Path,
-            views: Path, ledger: Path) -> dict:
+            views: Path, ledger: Path, next_out: Path | None = None) -> dict:
     """检查服务给出的额度快照与范围。缺响应时返回在等的那一项，不阻塞、不自行执行。"""
     code, trust, inbox, work, evidence, catalog, views, ledger = map(
         plain, (code, trust, inbox, work, evidence, catalog, views, ledger))
     for path in (code, trust, inbox, guard.SOURCE, evidence, catalog, views):
         guard.disjoint(plain(path), work, ledger)
     guard.disjoint(code, trust, inbox, views)
+    if next_out is not None:
+        for path in (code, trust, inbox, work, ledger, guard.SOURCE, evidence, catalog, views):
+            guard.disjoint(plain(path), plain(next_out))
     release = _external(code, trust)
     _policy(inbox.is_dir(), "独立投递位置必须为目录")
     _immutable(inbox)
@@ -164,6 +167,9 @@ def advance(*, code: Path, trust: Path, inbox: Path, work: Path, evidence: Path,
     result = notes.stamp(work / "graph.json", work / "packet.json", key, ledger)
     check = notes.stamp(work / "graph.json", work / "packet.json", key, ledger, check_only=True)
     _policy(check == result and result["status"] == "draft", "证据复核失败")
+    if next_out is not None:
+        # 新计划仅为假设草案。工作目录和授权投递目录都不能充当下一轮输出。
+        summary["followup"] = followup.prepare(code, work / "graph.json", work / "packet.json", key, ledger, next_out)
     return dict(summary, state="draft_checked", graph_sha256=graph["graph_sha256"],
                 packet_sha256=key, draft_id=result["id"], usage=result["usage"])
 
@@ -172,10 +178,11 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("code-root", "trust-root", "inbox", "work-root", "evidence", "catalog", "views", "ledger-root"):
         p.add_argument("--" + name, type=Path, required=True)
+    p.add_argument("--next-out", type=Path, help="整轮复核后自动输出后续假设，不执行或继承额度")
     a = p.parse_args(argv)
     try:
         value = advance(code=a.code_root, trust=a.trust_root, inbox=a.inbox, work=a.work_root,
-                        evidence=a.evidence, catalog=a.catalog, views=a.views, ledger=a.ledger_root)
+                        evidence=a.evidence, catalog=a.catalog, views=a.views, ledger=a.ledger_root, next_out=a.next_out)
     except (KeyError, IndexError, TypeError, ValueError, OSError, AttributeError, RuntimeError,
             subprocess.SubprocessError) as exc:
         code = exc.code if isinstance(exc, Blocked) else "PREMISE_FAILED"

@@ -1,7 +1,44 @@
 """04§4：将评测器结果写入开发回执，不合并判定、不自行晋级或请求锁定数据。"""
 
 from rsi.dag_ledger import ancestors, totals
+from rsi.recorded import valid_hash
 from rsi.schema import digest, require
+
+
+def research_order(rows, comparisons, expanded):
+    """04§4：用已核对的逐期反馈安排下一项假设。只选择消融顺序，不合并期别或替换基线。"""
+    index = {r["request_sha256"]: r for r in comparisons}
+    seen = {}
+    for row in comparisons:
+        roster = valid_hash(row["eval_users_sha256"])
+        require(seen.setdefault(row["panel"], roster) == roster, "02§6：同期开出的应评人群不一致")
+    uses = []
+
+    def supported(candidate, reference, factor):
+        selected = [r for r in rows if (r["candidate"], r["reference"], r["factor"]) ==
+                    (candidate, reference, factor)]
+        require(len(selected) == len(seen) == 2 and {r["panel"] for r in selected} == set(seen)
+                and len({r["comparison_id"] for r in selected}) == 1,
+                "02§6：改变后续方向需要同一问题的两个开发期回执")
+        for row in sorted(selected, key=lambda r: r["panel"]):
+            record = index[row["request_sha256"]]
+            uses.append(dict(panel=row["panel"], eval_users_sha256=record["eval_users_sha256"],
+                             comparison_id=row["comparison_id"], request_sha256=row["request_sha256"],
+                             result_sha256=row["result_sha256"], candidate=candidate, reference=reference,
+                             factor=factor, verdict=row["judgement"]["verdict"]))
+        return all(r["judgement"]["verdict"] == "通过" for r in selected)
+
+    # 不能用主标签上的路由结果替代十一任务的直接对照。没有双期支持时先检验较简单的方案，
+    # 这不构成其优于或不低于另一方案的结论，也不按最大增益挑某个时期。
+    experts = (supported("tasks11-experts", "tasks11-shared", "moe") if expanded
+               else supported("joint_E", "joint_J", "moe"))
+    route = "experts" if experts else "shared"
+    order = ["vq"]
+    if expanded:
+        supervision = supported("tasks11-" + route, "tasks1-" + route, "supervision")
+        order = ["seven_day", "item_ema"] if supervision else ["item_ema", "seven_day"]
+    return dict(rule="m9-feedback-order-v1", recipient="rsi.followup", routing=route, order=order, used=uses,
+                promoted=False, changed_baseline=False)
 
 
 def finish(journal, plan, card, *, failure=None):
