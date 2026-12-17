@@ -29,6 +29,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -37,7 +38,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Sequence
 
 from panel_io import integrity
 from panel_io.meta import PanelMeta
@@ -49,14 +50,69 @@ TRIALS_FILE = "trials.jsonl"
 LOG_FORMAT = 1
 
 #: 子进程能 import 的代码。代码摘要覆盖它们，加上两个入口（03§1.1 第 5 条：代码摘要）。
-CODE_DIRS: tuple[str, ...] = ("model", "ledger", "panel_io", "adapters")
+#: `predict.py` 会 import `evaluator.predictions.load_eval_users`，因此把 `evaluator` 一并纳入。
+CODE_DIRS: tuple[str, ...] = ("model", "ledger", "panel_io", "adapters", "evaluator")
 ENTRY_FILES: tuple[str, ...] = ("train.py", "predict.py")
 
 Role = Literal["train", "predict"]
 
+#: 允许经 `--` 转发给入口的运行期选项白名单（03§1.1）。
+#: 只放行不影响输入面板、父模型、配方、种子、卡数、输出路径和账本开关的参数，防止后置参数覆盖启动器校验。
+_EXTRA_BOOL_FLAGS: dict[Role, frozenset[str]] = {
+    "train": frozenset({"--quiet", "--require-npu"}),
+    "predict": frozenset({"--quiet", "--require-npu"}),
+}
+_EXTRA_INT_FLAGS: dict[Role, dict[str, int]] = {
+    "train": {"--device-cache-mib": 0},
+    "predict": {"--batch-size": 1},
+}
+_RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
 
 class LaunchError(RuntimeError):
     """启动前的检查不过或读取记录核对失败。报错引契约章节，不做修补（00§2#7）。"""
+
+
+def normalize_extra_args(role: Role, extra_args: Sequence[str]) -> list[str]:
+    """按角色白名单校验并规范化 `--` 转发参数（03§1.1）。
+
+    绝不允许任意透传参数：`argparse` 中后出现的 `--panel` / `--init` / `--model` / `--recipe` /
+    `--seed` / `--devices` / `--out` / `--unsafe-read` 会覆盖或追加启动器已核验的输入。
+    """
+    allowed_bool = _EXTRA_BOOL_FLAGS[role]
+    allowed_int = _EXTRA_INT_FLAGS[role]
+    out: list[str] = []
+    items = list(extra_args)
+    i = 0
+    while i < len(items):
+        token = items[i]
+        if not isinstance(token, str):
+            raise LaunchError(f"03§1.1：转发参数必须是字符串，收到 {token!r}")
+        if token in allowed_bool:
+            out.append(token)
+            i += 1
+            continue
+        flag, eq, raw_val = token.partition("=")
+        if flag in allowed_int:
+            if not eq:
+                if i + 1 >= len(items):
+                    raise LaunchError(f"03§1.1：转发参数 {flag} 缺少整数值")
+                raw_val = items[i + 1]
+                i += 2
+            else:
+                i += 1
+            if not isinstance(raw_val, str) or not re.fullmatch(r"[0-9]+", raw_val):
+                raise LaunchError(f"03§1.1：转发参数 {flag} 只接受非负整数，收到 {raw_val!r}")
+            val = int(raw_val)
+            if val < allowed_int[flag]:
+                raise LaunchError(f"03§1.1：转发参数 {flag} 不能小于 {allowed_int[flag]}，收到 {val}")
+            out.extend([flag, str(val)])
+            continue
+        raise LaunchError(
+            f"03§1.1：禁止通过转发参数传入 {token!r}；仅允许白名单运行选项"
+            f" {sorted(allowed_bool | allowed_int.keys())}"
+        )
+    return out
 
 
 # ------------------------------------------------------------------ 签名与摘要
@@ -167,9 +223,15 @@ def panel_mounts(view: Path, role: Literal["train", "inference"], *, task: str |
 # ------------------------------------------------------------------ 父记录
 
 
+def _safe_run_id(value: Any) -> str:
+    if not isinstance(value, str) or not _RUN_ID_RE.fullmatch(value):
+        raise LaunchError(f"03§1.1：非法的 run_id {value!r}")
+    return value
+
+
 def load_log(run_dir: Path) -> dict[str, Any]:
     path = run_dir / ACCESS_LOG
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise LaunchError(f"03§1.1：{run_dir} 没有 {ACCESS_LOG}，不是经启动器产生的产物")
     return json.loads(path.read_text(encoding="utf-8"))
 
@@ -181,16 +243,18 @@ def verify_record(log: dict[str, Any], key: bytes, registry: Path, *, _depth: in
     sig = log.get("signature")
     if not isinstance(sig, str) or not hmac.compare_digest(sig, sign(log, key)):
         raise LaunchError("03§1.1：读取记录签名不符")
-    copy = registry / RUNS_DIR / f"{log.get('run_id')}.json"
-    if not copy.is_file() or json.loads(copy.read_text(encoding="utf-8")) != log:
+    rid = _safe_run_id(log.get("run_id"))
+    copy = registry / RUNS_DIR / f"{rid}.json"
+    if copy.is_symlink() or not copy.is_file() or json.loads(copy.read_text(encoding="utf-8")) != log:
         raise LaunchError("03§1.1：读取记录与登记目录里的副本不一致或副本缺失")
     for parent in log.get("parents", []):
-        pcopy = registry / RUNS_DIR / f"{parent['run_id']}.json"
-        if not pcopy.is_file():
-            raise LaunchError(f"03§1.1：父记录 {parent['run_id']} 缺失")
+        pid = _safe_run_id(parent.get("run_id"))
+        pcopy = registry / RUNS_DIR / f"{pid}.json"
+        if pcopy.is_symlink() or not pcopy.is_file():
+            raise LaunchError(f"03§1.1：父记录 {pid} 缺失")
         plog = json.loads(pcopy.read_text(encoding="utf-8"))
         if record_digest(plog) != parent["record_sha256"]:
-            raise LaunchError(f"03§1.1：父记录 {parent['run_id']} 已变动")
+            raise LaunchError(f"03§1.1：父记录 {pid} 已变动")
         verify_record(plog, key, registry, _depth=_depth + 1)
 
 
@@ -219,6 +283,11 @@ def _inherit(parent_dir: Path, key: bytes, registry: Path) -> tuple[dict, list[d
 # ------------------------------------------------------------------ 自报对照
 
 
+def _sort_key(item: tuple[Any, ...]) -> tuple[tuple[str, str], ...]:
+    """类型安全的排序键：防止自报里含 None 或混杂类型在排序时抛 TypeError。"""
+    return tuple((type(v).__name__, "" if v is None else str(v)) for v in item)
+
+
 def compare_self_report(mounts: list[dict], data_usage: list[dict]) -> dict[str, list]:
     """把训练代码自填的 data_usage 与挂载清单逐项比（03§1.1 末段）。
 
@@ -232,8 +301,8 @@ def compare_self_report(mounts: list[dict], data_usage: list[dict]) -> dict[str,
         if isinstance(u, dict) and u.get("use") != "inherited"
     }
     return {
-        "undeclared": sorted(list(k) for k in mounted - declared),
-        "not_mounted": sorted(list(k) for k in declared - mounted),
+        "undeclared": [list(k) for k in sorted(mounted - declared, key=_sort_key)],
+        "not_mounted": [list(k) for k in sorted(declared - mounted, key=_sort_key)],
     }
 
 
@@ -275,9 +344,9 @@ def _check_paths(req: LaunchRequest) -> None:
                 raise LaunchError(f"00§5.1：{secret} 位于子进程可见的 {p} 之内")
 
 
-def _command(req: LaunchRequest, root: Path) -> list[str]:
-    """子进程命令：只带显式参数。`-E -s` 不读 PYTHON* 环境变量和用户 site（07§1.8）。"""
-    cmd = [sys.executable, "-E", "-s", str(root / f"{req.role}.py")]
+def _command(req: LaunchRequest, root: Path, extra_args: Sequence[str]) -> list[str]:
+    """子进程命令：只带显式参数。`-E -s -B` 不读 PYTHON* 环境变量、用户 site 且不写字节码（07§1.8）。"""
+    cmd = [sys.executable, "-E", "-s", "-B", str(root / f"{req.role}.py")]
     if req.role == "train":
         for p in req.panels:
             cmd += ["--panel", str(p)]
@@ -290,7 +359,7 @@ def _command(req: LaunchRequest, root: Path) -> list[str]:
             cmd += ["--recipe", str(req.recipe)]
     else:
         cmd += ["--model", str(req.model), "--panel", str(req.panels[0]), "--task", req.task, "--out", str(req.out)]
-    return cmd + list(req.extra_args)
+    return cmd + list(extra_args)
 
 
 def _record_trial(registry: Path, entry: dict[str, Any]) -> None:
@@ -328,6 +397,9 @@ def launch(req: LaunchRequest, *, root: Path | None = None) -> dict[str, Any]:
         raise LaunchError("03§1：predict 需要 --model 和一个 --panel")
     if req.devices < 1:
         raise LaunchError("03§1：--devices 至少为 1")
+    extra_args = normalize_extra_args(req.role, req.extra_args)
+    if req.recipe is not None and (req.recipe.is_symlink() or not req.recipe.is_file()):
+        raise LaunchError(f"03§1：--recipe 必须是存在的普通文件：{req.recipe}")
     _check_paths(req)
     (req.registry / RUNS_DIR).mkdir(parents=True, exist_ok=True)
 
@@ -343,54 +415,80 @@ def launch(req: LaunchRequest, *, root: Path | None = None) -> dict[str, Any]:
         ref, chain = _inherit(parent_dir, key, req.registry)
         parents, inherited = [ref], chain
 
+    # 启动前先对代码和配方取摘要，退出后复核运行期间未被篡改（03§1.1 第 5 条）。
+    code_before = code_digest(root)
+    recipe_before = integrity.sha256_file(req.recipe) if req.recipe else None
+
     run_id = uuid.uuid4().hex
     req.out.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     t0 = time.monotonic()
-    proc = subprocess.run(_command(req, root), cwd=req.out, check=False)
+    proc = subprocess.run(_command(req, root, extra_args), cwd=req.out, check=False)
     wall = time.monotonic() - t0
-    card_hours = req.devices * wall / 3600.0
+    card_hours = round(req.devices * wall / 3600.0, 6)
 
-    artifacts = tree_digests(req.out)
-    self_report: dict[str, Any] = {"checked": False}
-    report_file = req.out / "train_report.json"
-    if req.role == "train" and proc.returncode == 0 and report_file.is_file():
-        usage = json.loads(report_file.read_text(encoding="utf-8")).get("data_usage", [])
-        self_report = {"checked": True, **compare_self_report(mounts, usage)}
-    _seal(req.out)
+    # 03§4.2：只要启动过 train，不论产物校验是否异常，都必须在登记目录记下本次试验和卡时。
+    trial_recorded = False
+    try:
+        if code_digest(root) != code_before:
+            raise LaunchError("03§1.1：运行期间业务代码发生变化")
+        if req.recipe is not None:
+            if req.recipe.is_symlink() or not req.recipe.is_file() or integrity.sha256_file(req.recipe) != recipe_before:
+                raise LaunchError("03§1.1：运行期间配方文件发生变化")
 
-    log: dict[str, Any] = {
-        "format": LOG_FORMAT,
-        "run_id": run_id,
-        "role": req.role,
-        "question_id": req.question_id,
-        "task": req.task,
-        "seed": req.seed,
-        "devices": req.devices,
-        "code_sha256": code_digest(root),
-        "recipe_sha256": integrity.sha256_file(req.recipe) if req.recipe else None,
-        "env_id": report.env.env_id,
-        "integrity": report.status,
-        "mounts": mounts,
-        "parents": parents,
-        "inherited": inherited,
-        "started_at": started,
-        "wall_seconds": round(wall, 3),
-        "card_hours": round(card_hours, 6),
-        "exit_code": proc.returncode,
-        "artifacts": artifacts,
-        "self_report": self_report,
-    }
-    log["signature"] = sign(log, key)
-    text = json.dumps(log, ensure_ascii=False, indent=2, sort_keys=True)
-    (req.registry / RUNS_DIR / f"{run_id}.json").write_text(text, encoding="utf-8")
-    (req.out / ACCESS_LOG).write_text(text, encoding="utf-8")
-    (req.out / ACCESS_LOG).chmod(0o444)
-    if req.role == "train":
-        _record_trial(
-            req.registry,
-            {"run_id": run_id, "question_id": req.question_id, "exit_code": proc.returncode,
-             "card_hours": log["card_hours"], "started_at": started,
-             "parent": parents[0]["run_id"] if parents else None},
-        )
-    return log
+        _seal(req.out)
+        artifacts = tree_digests(req.out)
+        self_report: dict[str, Any] = {"checked": False}
+        report_file = req.out / "train_report.json"
+        if req.role == "train" and proc.returncode == 0 and report_file.is_file() and not report_file.is_symlink():
+            try:
+                payload = json.loads(report_file.read_text(encoding="utf-8"))
+                usage = payload.get("data_usage") if isinstance(payload, dict) else None
+                if isinstance(usage, list):
+                    self_report = {"checked": True, **compare_self_report(mounts, usage)}
+            except (ValueError, OSError):
+                self_report = {"checked": False}
+
+        log: dict[str, Any] = {
+            "format": LOG_FORMAT,
+            "run_id": run_id,
+            "role": req.role,
+            "question_id": req.question_id,
+            "task": req.task,
+            "seed": req.seed,
+            "devices": req.devices,
+            "extra_args": extra_args,
+            "code_sha256": code_before,
+            "recipe_sha256": recipe_before,
+            "env_id": report.env.env_id,
+            "integrity": report.status,
+            "mounts": mounts,
+            "parents": parents,
+            "inherited": inherited,
+            "started_at": started,
+            "wall_seconds": round(wall, 3),
+            "card_hours": card_hours,
+            "exit_code": proc.returncode,
+            "artifacts": artifacts,
+            "self_report": self_report,
+        }
+        log["signature"] = sign(log, key)
+        text = json.dumps(log, ensure_ascii=False, indent=2, sort_keys=True)
+        (req.registry / RUNS_DIR / f"{run_id}.json").write_text(text, encoding="utf-8")
+        (req.out / ACCESS_LOG).write_text(text, encoding="utf-8")
+        (req.out / ACCESS_LOG).chmod(0o444)
+        return log
+    finally:
+        if req.role == "train" and not trial_recorded:
+            _record_trial(
+                req.registry,
+                {
+                    "run_id": run_id,
+                    "question_id": req.question_id,
+                    "exit_code": proc.returncode,
+                    "card_hours": card_hours,
+                    "started_at": started,
+                    "parent": parents[0]["run_id"] if parents else None,
+                },
+            )
+            trial_recorded = True

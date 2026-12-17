@@ -66,10 +66,12 @@ def world(tmp_path_factory) -> dict:
     )
 
 
-def _run_dir(world: dict, *dirs: Path, usage: list[dict] | None = None) -> RunDir:
+def _run_dir(world: dict, *dirs: Path, seeds: tuple[int, ...] | None = None, usage: list[dict] | None = None) -> RunDir:
+    if seeds is None:
+        seeds = (11,) if len(dirs) == 1 else tuple(range(len(dirs)))
     return RunDir(
         name="x",
-        seeds=tuple(range(len(dirs))),
+        seeds=seeds,
         usage=tuple(parse_data_usage(usage or [])),
         prediction_paths=tuple(dirs),
     )
@@ -323,3 +325,175 @@ def test_no_key_follows_the_same_two_tiers(world: dict, strict: bool, expect: st
 def test_no_run_dirs_is_absent(world: dict) -> None:
     rep = _check(world, _run_dir(world))
     assert rep.status == "absent" and rep.verified is False
+
+
+# ------------------------------------------------------------------ 反例：角色、退出码、任务、锚点、种子去重、正式完整性与跨域
+
+
+def test_train_dir_cannot_pass_as_prediction_dir(world: dict) -> None:
+    """02§1：判定只认经启动器运行 predict 的产物，直接传入 train 目录必须拒绝。"""
+    rep = _check(world, _run_dir(world, world["model"], seeds=(11,)))
+    assert rep.status == "failed"
+    assert any(f.kind == "bad_access_log" and "predict" in f.detail for f in rep.failures)
+
+
+def test_nonzero_exit_code_predict_is_refused(world: dict, tmp_path: Path) -> None:
+    """03§5.1#2：失败的 predict 运行即使签名有效也不得通过核对。"""
+    dst = _forge(world, world["pred"], tmp_path / "failed_pred", lambda log: log.__setitem__("exit_code", 1))
+    rep = _check(world, _run_dir(world, dst))
+    assert rep.status == "failed"
+    assert any(f.kind == "bad_access_log" and "exit_code=1" in f.detail for f in rep.failures)
+
+
+def test_wrong_task_is_refused(world: dict) -> None:
+    """02§1：推理记录的任务名与评测任务不一致时拒绝。"""
+    rep = check_access_logs(
+        _run_dir(world, world["pred"]),
+        world["anchor"],
+        side="candidate",
+        view="internal",
+        key_path=world["key_path"],
+        registry=world["reg"],
+        strict=True,
+        task="other_task",
+    )
+    assert rep.status == "failed"
+    assert any(f.kind == "bad_access_log" and "other_task" in f.detail for f in rep.failures)
+
+
+def test_wrong_anchor_panel_is_refused_even_when_earlier(world: dict, tmp_path: Path) -> None:
+    """02§1、03§1.1：更早锚点上的合法推理结果不能冒充目标评测锚点的预测。"""
+    later_cfg = SynthConfig(
+        n_users=600, n_periods=6, n_numeric=3, tasks=(TASK,), anchor="A09", feature_start=10, seed=0
+    )
+    later_anchor = make_panel(later_cfg).meta()
+    rep = check_access_logs(
+        _run_dir(world, world["pred"]),
+        later_anchor,
+        side="candidate",
+        view="oot",
+        key_path=world["key_path"],
+        registry=world["reg"],
+        strict=True,
+        task=TASK,
+    )
+    assert rep.status == "failed"
+    assert any(f.kind == "bad_access_log" and later_anchor.panel_id in f.detail for f in rep.failures)
+
+
+def test_mismatched_seed_directory_is_refused(world: dict) -> None:
+    """02§6.1、07§2.2：目录标注的种子与父训练记录种子不一致时拒绝。"""
+    rep = _check(world, _run_dir(world, world["pred"], seeds=(99,)))
+    assert rep.status == "failed"
+    assert any(f.kind == "bad_access_log" and "种子" in f.detail for f in rep.failures)
+
+
+def test_duplicated_predict_or_parent_model_across_seeds_is_refused(world: dict, tmp_path: Path) -> None:
+    """02§6.1：同一份推理目录复制多份，或同一单种子模型多次推理，都不能冒充多种子。"""
+    # 1. 复制同一推理产物
+    rep_same = _check(world, _run_dir(world, world["pred"], world["pred"], seeds=(11, 11)))
+    assert rep_same.status == "failed"
+    assert any("同一份推理运行" in f.detail for f in rep_same.failures)
+
+    # 2. 对同一个训练模型再跑一次独立推理（不同 predict run_id，相同 parent_run_id）
+    pred2 = tmp_path / "pred2"
+    launch(LaunchRequest(
+        role="predict", out=pred2, key=world["key_path"], registry=world["reg"], task=TASK,
+        panels=[world["root"] / "inf_view"], model=world["model"], extra_args=["--quiet"],
+    ))
+    rep_parent = _check(world, _run_dir(world, world["pred"], pred2, seeds=(11, 11)))
+    assert rep_parent.status == "failed"
+    assert any("同一个父训练模型" in f.detail for f in rep_parent.failures)
+
+
+def test_formal_mode_refuses_development_integrity_artifacts(world: dict) -> None:
+    """00§5.1、contracts/README.md：正式判定必须拒绝开发态产物与缺失/不匹配的 env_id。"""
+    rep = check_access_logs(
+        _run_dir(world, world["pred"]),
+        world["anchor"],
+        side="candidate",
+        view="internal",
+        key_path=world["key_path"],
+        registry=world["reg"],
+        strict=True,
+        require_verified_integrity=True,
+        expected_env_id="a" * 64,
+    )
+    assert rep.status == "failed"
+    assert any("开发态产物" in f.detail for f in rep.failures)
+    assert any("env_id" in f.detail for f in rep.failures)
+
+
+def test_cross_domain_cutoff_ignores_self_report_and_uses_protected_source_cutoffs(
+    world: dict, tmp_path: Path
+) -> None:
+    """00§2#3、01§9：跨域源域截止期不得采信自报 train_report.json，只认受保护 source_cutoffs。"""
+    def mutate(log: dict) -> None:
+        log["inherited"][0]["mounts"].append({
+            "panel": "other_ds/S01",
+            "dataset": "other_ds",
+            "view_sha256": "x",
+            "reads": "features",
+            "cutoff": 12,
+        })
+
+    dst = _forge(world, world["pred"], tmp_path / "xdom", mutate)
+    # 故意在自报里塞一个极大的 source_dev_anchor_end，必须被忽略并判为 incomparable_cutoff
+    inflated_self_report = [{
+        "panel": "other_ds/S01",
+        "use": "pretrain",
+        "reads": "features",
+        "cutoff": 12,
+        "dataset": "other_ds",
+        "source_dev_anchor_end": 99999,
+    }]
+    rep_untrusted = check_access_logs(
+        _run_dir(world, dst, usage=inflated_self_report),
+        world["anchor"],
+        side="candidate",
+        view="internal",
+        key_path=world["key_path"],
+        registry=world["reg"],
+        strict=True,
+    )
+    assert rep_untrusted.status == "failed"
+    assert "incomparable_cutoff" in {f.kind for f in rep_untrusted.failures}
+
+    # 从受保护参数显式传入源域上限：<= 15 通过，10 则越界拒绝
+    rep_ok = check_access_logs(
+        _run_dir(world, dst),
+        world["anchor"],
+        side="candidate",
+        view="internal",
+        key_path=world["key_path"],
+        registry=world["reg"],
+        strict=True,
+        source_cutoffs={"other_ds": 15},
+    )
+    assert rep_ok.status == "verified"
+
+    rep_oob = check_access_logs(
+        _run_dir(world, dst),
+        world["anchor"],
+        side="candidate",
+        view="internal",
+        key_path=world["key_path"],
+        registry=world["reg"],
+        strict=True,
+        source_cutoffs={"other_ds": 10},
+    )
+    assert rep_oob.status == "failed"
+    assert "out_of_bounds" in {f.kind for f in rep_oob.failures}
+
+
+def test_missing_log_in_one_seed_does_not_hide_tampered_log_in_another(world: dict, tmp_path: Path) -> None:
+    """开发档下另一个种子缺 access_log.json 时，仍须核对已存在的记录，不得放过篡改。"""
+    tampered = tmp_path / "tampered"
+    shutil.copytree(world["pred"], tampered)
+    _unlock(tampered)
+    (tampered / "result_0.csv").write_text("USER_ID,churn\nu0,0.500000\n", encoding="utf-8")
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    rep = _check(world, _run_dir(world, tampered, plain, seeds=(11, 22)), strict=False)
+    assert rep.status == "failed"
+    assert any(f.kind == "bad_access_log" for f in rep.failures)

@@ -86,6 +86,8 @@ class Comparison:
     premise_failures: tuple[PremiseFailure, ...] = ()
     #: 读取记录的核对结果（候选、对照各一份）。空元组表示这次比较根本没做这项核对。
     access: tuple[AccessReport, ...] = ()
+    #: 00§5.1、03§2 的完整性核对状态。只有 `"verified"` 且双侧读取记录都 `verified` 才能登记。
+    integrity_status: str = "development"
     candidate_metrics: tuple[PointMetrics, ...] = ()
     reference_metrics: tuple[PointMetrics, ...] = ()
     pairs: tuple[PairedResult, ...] = ()
@@ -96,10 +98,11 @@ class Comparison:
 
     @property
     def registrable(self) -> bool:
-        """只有 `judged`，且读取记录核对通过，才能登记、才能用于晋级（02 §2.3、§6）。"""
-        if self.mode != "judged":
+        """只有 `judged`、00§5.1 核对通过，且候选与对照双侧读取记录均 `verified`，才能登记（02 §2.3、§6、00§5.1）。"""
+        if self.mode != "judged" or self.integrity_status != "verified":
             return False
-        return all(r.verified for r in self.access)
+        sides = {r.side: r.verified for r in self.access}
+        return sides.get("candidate") is True and sides.get("reference") is True
 
     @property
     def reference_is_informational(self) -> bool:
@@ -139,7 +142,10 @@ class Comparison:
         assert self.judgement is not None
         line = f"方向结论：{self.judgement.direction}；问题结论：{self.judgement.verdict}（{self.judgement.reason}）"
         if not self.registrable:
-            line += "；读取记录未核对，结论只作参考，不可登记（02§6 前提 2）"
+            if self.integrity_status != "verified":
+                line += "；当前为开发核对状态，结论只作参考，不可登记（00§5.1）"
+            else:
+                line += "；读取记录未核对，结论只作参考，不可登记（02§6 前提 2）"
         return line
 
 
@@ -188,6 +194,7 @@ def compare(
     candidate_predictions: Sequence[PredictionSet] | None = None,
     reference_predictions: Sequence[PredictionSet] | None = None,
     access: Sequence[AccessReport] = (),
+    integrity_status: str = "development",
 ) -> Comparison:
     """跑一次完整比较。`candidate_predictions` 给了就不再从磁盘读（给测试用）。"""
     comp = Comparison(
@@ -198,6 +205,7 @@ def compare(
         n_seeds_candidate=candidate.n_seeds,
         n_seeds_reference=reference.n_seeds,
         access=tuple(access),
+        integrity_status=integrity_status,
     )
     labels = load_labels(meta, source, task)
     if labels.n_dropped:
