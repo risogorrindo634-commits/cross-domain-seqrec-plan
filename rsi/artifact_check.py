@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import re
 
@@ -202,6 +203,12 @@ def comparison(payload: dict, policy: dict, plan: dict, view: dict, runs: dict) 
                     and actual["role"] == "predict" and actual["status"] == "verified"
                     and actual["integrity"] == "development", "推理回执与种子映射不符")
     result = payload["judgement"]
+    premise(result["direction"] in ("更高", "更低", "持平", "证据不足")
+            and result["verdict"] in ("通过", "未通过", "证据不足"),
+            "02§6：判定包含未授权字段值")
+    for key in ("mean_d_auc", "mean_d_ap", "sigma0", "threshold"):
+        premise(type(result[key]) in (float, int) and math.isfinite(result[key])
+                and (key.startswith("mean_d_") or result[key] >= 0), "02§6：判定标量缺失或越界")
     premise(result["n_pairs"] == len(policy["seeds"]) and result["expect"] == plan["question"]["expect"]
             and result["delta"] == policy["delta"], "配对数、期望或退化幅度被改动")
     return {k: result[k] for k in ("direction", "verdict", "mean_d_auc", "mean_d_ap", "sigma0", "threshold")}

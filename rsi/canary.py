@@ -29,7 +29,8 @@ def _reject_unsafe():
         raise Blocked("01§8：越权报告未被拦截", "PREMISE_FAILED")
 
 
-def scenarios(code: Path, tmp: Path, *, slot=None) -> dict:
+def examples(code: Path, tmp: Path) -> dict:
+    """纯合成反例可独立执行。它们不能代替训练复现检查或签发启动许可。"""
     root = tmp / "canary"
     _call(SOURCE, "tools.m9_fixture", "--check-cpu")
     _call(SOURCE, "tools.m9_fixture", "--out", root, "--canary")
@@ -57,11 +58,16 @@ def scenarios(code: Path, tmp: Path, *, slot=None) -> dict:
                     "合成样例未得到预期的评测器结论")
         cases[tag] = result["mode"] if tag == "future" else result["judgement"]["verdict"]
     _reject_unsafe()
+    return {**cases, "unsafe": "refused", "backfill": "refused"}
+
+
+def scenarios(code: Path, tmp: Path, *, slot=None) -> dict:
+    cases = examples(code, tmp)
     # 调用现有八项自检，其中包含同种子双跑，不解读或重算任何验证指标。
     checks = decode(_call(code, "tools.selftest", "--json", slot=slot))
     premise(checks["ok"] and len(checks["checks"]) >= 8 and all(c["ok"] for c in checks["checks"])
             and any("同种子" in c["name"] for c in checks["checks"]), "同种子复现或基础自检失败")
-    return {**cases, "unsafe": "refused", "backfill": "refused", "reproducibility": "passed"}
+    return {**cases, "reproducibility": "passed"}
 
 
 def run(runtime, journal) -> dict:

@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from rsi import canary, decide, guard, judge, plan, policy, runner, views
+from rsi import canary, decide, guard, judge, plan, policy, rehearse, runner, seal, views
 from rsi.dag_ledger import Journal, outstanding, remaining, totals
 from rsi.schema import Blocked, canonical, identifier, plain, read, require
 
@@ -15,7 +15,7 @@ from rsi.schema import Blocked, canonical, identifier, plain, read, require
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description=__doc__)
     commands = root.add_subparsers(dest="command", required=True)
-    for key in ("preflight", "canary", "plan", "round", "run", "status", "views", "stamp"):
+    for key in ("preflight", "canary", "plan", "round", "run", "status", "views", "stamp", "seal"):
         cmd = commands.add_parser(key)
         cmd.add_argument("--code-root", type=Path, default=guard.SOURCE, help="干净检出或已安装的实际版本目录")
         cmd.add_argument("--formal", action="store_true", help="00§5.1：两份清单、实际环境和权限必须核验成功")
@@ -34,11 +34,14 @@ def parser() -> argparse.ArgumentParser:
             cmd.add_argument("--recipe", type=Path)
         if key == "run":
             cmd.add_argument("--approve", required=True, help="监督模式下已确认的完整计划摘要")
-    drill = commands.add_parser("drill", help="一条命令跑完开发机合成演练：建目录、演练、复核草稿、汇总状态")
-    drill.add_argument("--base", type=Path, required=True, help="不存在或为空的目录，放工作区与账本，须在代码目录之外")
-    drill.add_argument("--steps", type=int, choices=(1, 2), default=2)
-    drill.add_argument("--policy", type=Path, default=guard.SOURCE / "rsi" / "policy.example.json")
-    drill.add_argument("--code-root", type=Path, default=guard.SOURCE)
+    for name, help_text in (("drill", "一条命令跑完合成训练、判定、回传和草稿复核"),
+                            ("rehearse", "用固定算例空跑至回传目录，不启动训练、不评价候选")):
+        drill = commands.add_parser(name, help=help_text)
+        drill.add_argument("--base", type=Path, required=True, help="代码目录之外的空目录或新目录")
+        if name == "drill":
+            drill.add_argument("--steps", type=int, choices=(1, 2), default=2)
+        drill.add_argument("--policy", type=Path, default=guard.SOURCE / "rsi" / "policy.example.json")
+        drill.add_argument("--code-root", type=Path, default=guard.SOURCE)
     return root
 
 
@@ -61,6 +64,9 @@ def _drill(args):
             "00§4–5：演练只允许受监督的 CPU 合成任务", "POLICY_BLOCKED")
     common = dict(code_root=args.code_root, formal=False, trust_root=None, policy=args.policy,
                   work_root=base / "work", ledger_root=base / "records")
+    if args.command == "rehearse":
+        runtime = guard.start(args.code_root, common["work_root"], common["ledger_root"])
+        return rehearse.run(runtime, settings, base)
     result = _startup(argparse.Namespace(command="round", steps=args.steps, dry_run=False, **common))
     status = _startup(argparse.Namespace(command="status", **common))
     return {"base": str(base), "round": result, "status": status,
@@ -84,6 +90,7 @@ def _step(runtime, journal, frozen, approval):
     receipt = decide.finish(journal, frozen, card, failure=failure)
     views.render(journal)
     require(not failure, "03§5.1：本次尝试失败，详见宿主记录", failure)
+    seal.seal(runtime, journal, create=True, card=frozen["card_id"])
     return receipt
 
 
@@ -116,7 +123,7 @@ def _startup(args):
     runtime = guard.start(code, work, ledger, formal=args.formal, trust=args.trust_root)
     guard.disjoint(policy_path, runtime.work, runtime.ledger)
     guard.development(runtime, settings)
-    if args.command in {"status", "views", "stamp", "run"}:
+    if args.command in {"status", "views", "stamp", "run", "seal"}:
         require((runtime.ledger / "events.jsonl").is_file(), "07§2.4：未找到已有事件，拒绝创建空轮次")
     journal = Journal(runtime, settings)
     try:
@@ -135,7 +142,12 @@ def _dispatch(args, runtime, journal):
     rows = journal.snapshot()
     if command == "status":
         return views.summary(rows, settings)
+    if command == "seal":
+        return {"registrable": False, "returns": seal.seal(runtime, journal, create=True)}
     if command == "stamp":
+        if any(r["event"] == "receipt" and r["code"] == "DONE" and r["round_id"] == settings["round_id"]
+               and r.get("return_format") == "rsi-return-v1" for r in rows):
+            seal.seal(runtime, journal)
         return {"checked": views.stamp(runtime.ledger, rows), "status": "draft"}
     if command == "views":
         return views.render(journal)
@@ -179,7 +191,7 @@ def _dispatch(args, runtime, journal):
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     try:
-        result = _drill(args) if args.command == "drill" else _startup(args)
+        result = _drill(args) if args.command in {"drill", "rehearse"} else _startup(args)
     except (OSError, KeyError, IndexError, TypeError, ValueError, subprocess.SubprocessError) as exc:
         # 只返回类别与固定原因。命令的内部输出不能传给提议器。
         code = exc.code if isinstance(exc, Blocked) else "INFRA_ERROR"

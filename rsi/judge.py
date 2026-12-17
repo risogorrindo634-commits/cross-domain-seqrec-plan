@@ -7,7 +7,7 @@ from rsi.runner import invoke, location, signing
 from rsi.schema import digest, file_hash, read, require
 
 
-def _inputs(runtime, policy, plan, view, settled) -> dict:
+def inputs(runtime, policy, plan, view, settled) -> dict:
     task = policy["task"]
     anchor = view["panel"].split("/")[1]
     ids, features, by_seed = {}, set(), {}
@@ -47,7 +47,7 @@ def evaluate(runtime, journal, plan) -> list[dict]:
     audit.premise(len(settled) == 2 * len(policy["seeds"]) and all(r["code"] == "DONE" for r in settled.values()),
                   "训练或预测未全部完成")
     # 先核对两期，再发出任何查询。故障重启时只可重收集已存的比较文件。
-    prepared = [(v, _inputs(runtime, policy, plan, v, settled)) for v in plan["evaluation"]]
+    prepared = [(v, inputs(runtime, policy, plan, v, settled)) for v in plan["evaluation"]]
     out = []
     for view, runs in prepared:
         anchor = view["panel"].split("/")[1]

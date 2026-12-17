@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from rsi import artifact_check, canary, cli, guard, plan, runner, schema, views
+from rsi import artifact_check, canary, cli, guard, plan, runner, schema, seal, views
 from rsi.dag_ledger import Journal, totals
 from tools.env_policy import DELIVERED_DIRS, ENTRY_MODULES
 
@@ -42,6 +42,39 @@ def _call(capsys, code, command, *args, expected=0):
     output = capsys.readouterr()
     assert rc == expected, (output.out, output.err)
     return json.loads(output.out)
+
+
+def test_rehearsal_uses_real_examples_without_starting_a_training_job(checkout, capsys, monkeypatch):
+    """空跑从合成特征构造独立算例。不能跳到训练入口或把例题结果记为候选收益。"""
+    base = checkout.parent / "demo"
+    calls = []
+    call = subprocess.run
+
+    def observe(argv, **kwargs):
+        if "-m" in argv:
+            calls.append(argv[argv.index("-m") + 1])
+        return call(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    args = ["rehearse", "--code-root", str(checkout), "--base", str(base)]
+    assert cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["launched_trials"] == 0 and not result["proposal_evaluated"]
+    assert result["fixture_comparisons"] == 2 and result["reproducibility"] == "not_run"
+    assert not result["registrable"] and not result["training_authorized"]
+    assert "evaluator.cli" in calls
+    assert not {"tools.selftest", "train", "predict", "launcher"}.intersection(calls)
+    preview = schema.read(base / "preview.json")
+    assert not preview["executable"] and not preview["proposal_evaluated"]
+    assert not (base / "records").exists() and not list((base / "work").iterdir())
+    returned = base / "returns/fixture"
+    assert schema.file_hash(returned / "manifest.json") == result["manifest_sha256"]
+    meta = schema.read(returned / "manifest.json")
+    assert not meta["signature_refs"] and not meta["registrable"] and meta["mode"] == "fixture"
+    assert meta["plan_sha256"] == schema.digest(preview) and meta["costs"]["queries"] == 0
+    assert all(not schema.read(returned / k)["candidate_evaluated"] for k in meta["files"])
+    assert cli.main(args) == 2
+    assert json.loads(capsys.readouterr().out)["code"] == "POLICY_BLOCKED"
 
 
 def test_cli_dirty_checkout_rejected(checkout, capsys):
@@ -118,6 +151,63 @@ def test_one_supervised_round_no_mocked_results(checkout, capsys):
     duplicate = _call(capsys, checkout, "run", "--approve", card["plan_sha256"], expected=2)
     assert duplicate["code"] == "DUPLICATE" and duplicate["run_id"] == card["run_id"]
     assert totals(journal.snapshot()) == result["counts"]
+
+    packet = root / "returns" / frozen["card_id"]
+    data = schema.read(packet / "manifest.json")
+    assert data["mode"] == "development" and data["costs"] == result["counts"] and not data["registrable"]
+    assert data["plan_sha256"] == frozen["plan_sha256"] and len(data["signature_refs"]) == 12
+    assert {f.name for f in packet.iterdir()} == {*data["files"], "manifest.json"}
+    for name, meta in data["files"].items():
+        path = packet / name
+        assert meta == {"size": path.stat().st_size, "sha256": schema.file_hash(path)}
+    assert all(text not in f.read_text() for f in packet.iterdir() for text in private)
+    before = journal.events.read_bytes()
+    reply = _call(capsys, checkout, "seal")
+    assert reply["returns"][frozen["card_id"]]["manifest_sha256"] == schema.file_hash(packet / "manifest.json")
+    assert journal.events.read_bytes() == before
+
+    # 两类回放都不应为了修补缺件、链接或篡改重新跑评测器。
+    target = packet / "comparison-1.json"
+    original = target.read_bytes()
+    target.unlink()
+    with pytest.raises(schema.Blocked):
+        seal.seal(runtime, journal, create=True)
+    foreign = root / "extra.json"
+    foreign.write_bytes(original)
+    target.symlink_to(foreign)
+    with pytest.raises(schema.Blocked):
+        seal.seal(runtime, journal)
+    target.unlink()
+    target.hardlink_to(foreign)
+    with pytest.raises(schema.Blocked):
+        seal.seal(runtime, journal)
+    target.unlink()
+    target.write_bytes(original + b" ")
+    with pytest.raises(schema.Blocked):
+        seal.seal(runtime, journal, create=True)
+    target.write_bytes(original)
+    secret = packet / "private.log"
+    secret.write_text("不得回传")
+    with pytest.raises(schema.Blocked):
+        seal.seal(runtime, journal)
+    secret.unlink()
+    assert seal.seal(runtime, journal) == reply["returns"]
+    assert journal.events.read_bytes() == before
+    missing = root / "stored"
+    packet.rename(missing)
+    with pytest.raises(schema.Blocked):
+        seal.seal(runtime, journal)
+    missing.rename(packet)
+    assert _call(capsys, checkout, "stamp") == {"checked": 1, "status": "draft"}
+
+    # 07§3.4：文本与路径不能混入只准回传数值和枚举的字段。
+    first, *rest = frozen["evaluation"]
+    payload = schema.read(root / "comparisons" / frozen["card_id"] / "A01/comparison.json")
+    runs = {a["side"]: [item["run_id"] for item in a["runs"]] for a in payload["access"]}
+    for key in ("mean_d_auc", "verdict", "direction", "sigma0"):
+        changed = {**payload, "judgement": {**payload["judgement"], key: "未授权文本"}}
+        with pytest.raises(schema.Blocked):
+            artifact_check.comparison(changed, settings, frozen, first, runs)
 
     # 取证后才做破坏性反例，检查错卡、改配方、换录入与换比较文件都被拦下。
     with pytest.raises(schema.Blocked):

@@ -35,4 +35,5 @@ def finish(journal, plan, card, *, failure=None):
             code=failure or "DONE", factor=card["factor"], feedback=feedback, claims=claims,
             divergence=divergence, disclosures=card["disclosures"], intents=intents,
             memory="只报数、不判定" if journal.policy["backend"] == "cpu" else "工程验收",
+            return_format=None if failure else "rsi-return-v1",
             registrable=False, promoted=False, lineage=lineage, **costs)

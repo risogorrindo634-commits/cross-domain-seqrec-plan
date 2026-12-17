@@ -34,7 +34,7 @@ def _predictions(panel, dest: Path) -> None:
             (root / "train_report.json").write_text(json.dumps(report), encoding="utf-8")
 
 
-def prepare(dest: Path, *, canary: bool = False) -> None:
+def prepare(dest: Path, *, canary: bool = False, examples: bool = False) -> None:
     dest.mkdir(mode=0o700, parents=True, exist_ok=False)
     if canary:
         panel = make_panel(SynthConfig(n_users=480, anchor="A01", feature_start=4,
@@ -44,6 +44,15 @@ def prepare(dest: Path, *, canary: bool = False) -> None:
         invalid = panel.copy()
         invalid.meta_json.pop("backfilled")
         invalid.write(dest / "missing-backfill")
+        return
+    if examples:
+        # 只给空跑的评测进程。不能生成可执行计划、签名密钥或启动器记录。
+        for i in (1, 2):
+            folder = dest / f"A0{i}"
+            panel = make_panel(SynthConfig(n_users=480, anchor=folder.name, feature_start=i * 4,
+                                           label_signal=1.0, seed=97 + i))
+            panel.write(folder / "panel")
+            _predictions(panel, folder)
         return
     for i in range(3):
         anchor = f"A0{i}"
@@ -65,7 +74,9 @@ def main(argv=None):
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--out", type=Path)
     selection.add_argument("--check-cpu", action="store_true", help="03§4：检查模型实际会选择的设备")
-    parser.add_argument("--canary", action="store_true")
+    sample = parser.add_mutually_exclusive_group()
+    sample.add_argument("--canary", action="store_true")
+    sample.add_argument("--examples", action="store_true", help="M9：只构造两个开发期的固定算例")
     args = parser.parse_args(argv)
     if args.check_cpu:
         # 训练入口会自动优选加速器。在它触发自检或加载数据之前阻断 CPU 策略的隐性用卡。
@@ -74,7 +85,7 @@ def main(argv=None):
         if resolve_device(1).type != "cpu":
             parser.error("03§4.2：CPU 合成演练须使用纯 CPU 环境，当前模型会选用加速器")
         return
-    prepare(args.out, canary=args.canary)
+    prepare(args.out, canary=args.canary, examples=args.examples)
 
 
 if __name__ == "__main__":
