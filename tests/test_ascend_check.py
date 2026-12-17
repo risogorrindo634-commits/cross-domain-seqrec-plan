@@ -94,7 +94,7 @@ def _run(chunks: int, peak: int | None, seconds: float, recompute: bool = False)
 def test_the_memory_check_needs_the_card_before_it_judges():
     """没有显存计数器、或者没给卡的显存，就只报数——`passed is None`，不是通过。
 
-    03 §4.1 的单卡显存上限还空着，编一个数字去判这一条等于把验收做成假的。
+    卡的容量只有在卡上才知道，编一个数字去判这一条等于把验收做成假的。
     """
     runs = [_run(1, None, 1.0), _run(8, None, 0.8), _run(8, None, 1.2, True)]
     assert ascend_check._check_memory(runs, None).passed is None
@@ -106,6 +106,42 @@ def test_the_memory_check_needs_the_card_before_it_judges():
     tight = ascend_check._check_memory(on_card, 1.0)
     assert tight.passed is False
     assert "column_chunks" in tight.detail or "放不下" in tight.detail
+
+
+def test_the_memory_cap_is_ninety_percent_of_the_card():
+    """03 §4.1：上限是单卡容量的 90%，不是整张卡。
+
+    反例：峰值 2 GiB、卡 2.1 GiB。按整卡判会通过，按 90%（1.89 GiB）必须不通过。
+    """
+    on_card = [_run(1, 8 * 2**30, 1.0), _run(8, 2 * 2**30, 0.8)]
+    assert ascend_check.MEMORY_CAP_FRACTION == 0.9
+    assert ascend_check._check_memory(on_card, 2.1).passed is False
+    assert ascend_check._check_memory(on_card, 2.3).passed is True
+
+
+def test_npu_limit_includes_the_boundary_but_not_one_byte_more():
+    """03 §4.1 使用容量的九成，精确到字节。"""
+    capacity = 10 * 2**30
+    edge = capacity * 9 // 10
+    for peak, expected in [(edge, True), (edge + 1, False)]:
+        runs = [_run(1, capacity, 1.0), _run(8, peak, 0.8)]
+        result = ascend_check._check_memory(runs, capacity / 2**30)
+        assert result.passed is expected and "GiB" in result.detail
+
+
+def test_only_npu_chunking_counts_for_ascend_memory():
+    """03 §4.1：其他设备也可能有显存计数器，不能据此签收昇腾。"""
+    cuda = {**_run(8, 2**30, 0.8), "device": "cuda:0"}
+    assert ascend_check._check_memory([cuda], 32).passed is None
+    assert ascend_check._check_memory([_run(1, 2**30, 0.9)], 32).passed is None
+
+
+@pytest.mark.parametrize("args", [["--limit-gb", x] for x in ("nan", "inf", "0", "-1")] + [["--chunks", "1"]])
+def test_bad_capacity_or_missing_chunking_refused_before_training(args, capsys):
+    with pytest.raises(SystemExit) as exc:
+        ascend_check.main(args)
+    assert exc.value.code == 2
+    assert "03 §4.1" in capsys.readouterr().err
 
 
 def test_the_chunking_control_reports_but_never_judges():
