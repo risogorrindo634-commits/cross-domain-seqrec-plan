@@ -162,6 +162,38 @@ Yambda-5B 首轮保留五个训练窗，用 32 个完整周覆盖两次时间外
 
 核验输出两次判定的历史与标签边界、计划和摘要指纹。第 23 周末可使用同周已揭晓的监督。延迟到第 24 周或缺失任何一周都拒绝。若另立三窗问题，显式传 `--profile three`，清单仅列 0–27 周，训练末周为 11、13、15，判定末周为 19、23。工具只检查声明的一致性，不探测额外数据，也不签发授权。视图、来源、签名和独立确认须分别核实，详见[实验方案](面板格式实验方案.md#yambda-首轮开发窗口)。
 
+## 首轮研究草案
+
+在宿主上运行 `python3 -m rsi.first_round`。它把已有决定写成可重验的输入。预算参数照录评审人已经批准的整轮上限，未签名的命令行参数不能给调度端授权。受保护组件仍须核对签名、发布来源和累计用量。这里的每一步都只生成 `draft`，不会触发训练、评测或晋级。
+
+```bash
+python3 -m rsi.first_round --round-id "$ROUND_ID" --max-card-hours "$HOURS" \
+  --code-root "$CODE" --out "$WORK/draft.json"
+```
+
+首轮主候选为 `joint_E`，最小消融为 `joint_J`。程序检查二者只相差 `moe`，均从头训练，固定 `drop_50` 主标签。五个训练窗使用相同的训练用户切分，J1、J2 使用同一份模型。种子为 17、29、43。对冻结强树、同输入强树分别请求 strict「更高」。每个时期的绝对 ΔAUC 均须严格大于 0.200，并另需独立锁定确认。任何一个开发窗口失败都不追加种子或平移时间窗。
+
+本次提议把四组树特征各配 31、63 两档叶数，其他参数取对应树配方。每种组合跑三个同号种子，共 24 次 CPU 训练。按第 19 周训练窗的同一留出集合上已报的三种子平均验证 AUC 取最大，平分按预登记顺序。训练次数全部入账。选定和冻结参数之后才能登记比较问题，判定期与锁定期不参与调参。两种对照完全同输入、同监督和同调参流程时，可由受保护端核验后复用签名产物，但保留两个问题。
+
+准备端交付下列材料时，按已有输入推进，无需手填模型结果。
+
+| 输入 | 内容 |
+| --- | --- |
+| `--evidence` | 上节的开发覆盖摘要。未提供时只生成窗口与调参方案 |
+| `--catalog` 和 `--views` | 准备端的开发清单及隔离视图根目录，两者一起使用。清单含 `evidence_sha256` 和按时间升序的 `views`。每行提供 `anchor`、`feature_end`、`role`、`view_sha256`、`eval_users_sha256`。前五项视图角色为 `train`，名单摘要为 null。后两项为 `inference`，应评 ID 摘要单独给宿主，禁止写入模型的投影元数据。可用方案中的 A01、R13、R15、R17、A02、J1、J2（或 A03），也可用 W 加对应末周 |
+| `--trials` | 保护端导出的训练留出汇总。顶层含已绑定视图的 `proposal_sha256`、`split=train_holdout`、`anchor_end=19`、`validation_sha256`、`trials`。每行含 `arm`、`seed`、`run_id`、`record_sha256`、`recipe_sha256`、`population_sha256`、`validation_sha256`、`val_auc`。缺项、重复、跨方案、换人群或掺入额外指标均拒绝 |
+
+```bash
+python3 -m rsi.first_round --round-id "$ROUND_ID" --max-card-hours "$HOURS" \
+  --code-root "$CODE" --evidence "$COVERAGE" --catalog "$CATALOG" --views "$VIEWS" \
+  --out "$WORK/search.json"
+python3 -m rsi.first_round --round-id "$ROUND_ID" --max-card-hours "$HOURS" \
+  --code-root "$CODE" --evidence "$COVERAGE" --catalog "$CATALOG" --views "$VIEWS" \
+  --trials "$TRIALS" --out "$WORK/requests.json"
+```
+
+搜索计划固定后，选参程序只消费训练侧汇总。目录核对不打开监督表，不读取逐用户预测或判定结果。视图摘要取准备端回执的规范 JSON 摘要。准备端和启动器负责校验标签原件、覆盖资格与签名，登记服务核对 24 份训练记录及失败、重试历史。同一批回执到达次序不同，问题标识不变。原路径只允许逐字节相同的输出。
+
 ## 训练侧的独立树对照
 
 按 02 §7 和 04 §2–3，树和单网各自经启动器运行。树配方仍然走原有的训练和推理入口，单次只拟合一组超参数。示例 [逐期历史](recipes/tree_history.json) 和 [历史加统计量](recipes/tree_statistics.json) 都接受按时间递增的多个训练窗。单窗须显式设 `joint=false`。示例参数只用于说明配置格式，选定强树需要训练侧的调参记录。
