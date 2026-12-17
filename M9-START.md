@@ -294,6 +294,22 @@ python3 -m rsi.study --round-id "$ROUND" --max-card-hours "$CAP" \
 
 重复调用只接受相同内容，丢失或变化的回执会中止接续。工作区和账本都不替代受保护服务的登记。当前仓库未提供正式部署的独立服务。签发或启动权限不能由本接口、测试包、可写收件目录或普通检出取得。没有真实材料时继续用上文的合成演练。
 
+### 可选的双树挑战报告
+
+逐期“更高”与 [04§1](contracts/04_research_contract.md) 的挑战目标是两个问题。即使每个开发期都判为更高，只要某一期对任一强树的种子平均 ΔAUC 恰好为 0.200，也没有超过目标。点估计和各配对区间分别展示。严禁从格式化后的均值、某个种子或区间下界推断挑战结果。
+
+独立服务可在整轮成功时投递 `m9-response-v2`。保留原请求、`code=DONE`、原开发汇总和 `payload_sha256`，同一响应另附 `challenge` 与 `challenge_sha256`。摘要取对象的规范 JSON 加一个换行后的 SHA-256。服务应当先核验原问题、判定、配对和签名，再一次性投递。调参和失败响应只接受原版。原版整轮回传继续生成原草稿，返回 `challenge.status=not_reported`，没有挑战结论。
+
+| `challenge` 的内容 | 来源与约束 |
+| --- | --- |
+| `schema_version`、`profile`、`scope` | `m9-challenge-v1`，限 `external` 档，同一 `synthetic` 或 `development` 范围 |
+| `packet_sha256`、`registration_sha256`、`evaluation_sha256` | 原开发文件摘要、同一登记摘要和独立评测汇总原件摘要。原件和密钥留在受保护服务 |
+| `candidates` | 用登记的主候选名称索引，完整保留 `development`、`conclusion`、`references`、`missed`、`mathematically_unreachable`。每个缺口只列 `reference`、`anchor`。三个字段 `independent_confirmation`、`registrable`、`promoted` 均为 `false` |
+| 每个候选的 `references` | `frozen` 与 `same_input` 各有评测器原有的合并 `verdict` 和两期 `periods`。即使两条问题引用相同树，也要保留两个问题及各自的回执 |
+| 每个时期 | `anchor`、`request_sha256`、`result_sha256`、与开发汇总逐字段一致的 `judgement`，以及 `mean_reference_auc`、`std_candidate_auc`、`std_reference_auc`、`std_d_auc` 和 `pairs`。三项配对各含 `seed`、`d_auc`、`d_ap`、`ci_auc` |
+
+核对成功后，`rsi.handoff` 在工作目录保存 `challenge.json`，并返回 `challenge.status=reported`、证据摘要、各候选的开发状态、结论与缺口。重新接续会复核原投递与本地副本。宿主仅核对摘要、种子、区间形状和来源一致性，不复算指标或合并判定。缺乏独立确认时不能返回正式成功。报告不增加预算、调度、查询或晋级权限。
+
 ## 将整轮开发汇总写成可复核草稿
 
 `rsi.notes` 接收上节选树完成后的累计清单，以及受保护端在核验问题、启动器签名、所有父模型和逐期判定后导出的最小汇总。由独立渠道取得汇总**原始文件字节**的 SHA-256。以下命令只核对一致性，签名验证留在保护端。
