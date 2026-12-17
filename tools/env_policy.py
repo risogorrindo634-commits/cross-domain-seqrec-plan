@@ -94,3 +94,17 @@ DELIVERED_DIRS: tuple[str, ...] = (
     "ledger",
     "tools",
 )
+
+
+def host_only(name: str) -> bool:
+    """07§1.5：仅供宿主使用的相对路径。只排除已声明的位置，不能按文件名过滤。"""
+    return name in {"tools/m9_fixture.py", "recipes/README.md"} or name.startswith(("recipes/auto/", "rsi/"))
+
+
+def delivered_python(name: str) -> bool:
+    """03§5、07§1：问题草案从检出与从代码包取到的 Python 源文件范围应相同。"""
+    directory, sep, _ = name.partition("/")
+    if not sep:
+        return name in ENTRY_MODULES
+    return (directory in DELIVERED_DIRS and directory not in READONLY_DIRS and directory != "recipes"
+            and name.endswith(".py") and not host_only(name))

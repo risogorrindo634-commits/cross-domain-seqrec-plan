@@ -19,7 +19,7 @@ import sys
 import tempfile
 import zipfile
 
-from tools.env_policy import DELIVERED_DIRS, ENTRY_MODULES
+from tools.env_policy import DELIVERED_DIRS, ENTRY_MODULES, delivered_python, host_only
 from tools.offline import MANIFEST, canonical, file_hash, safe_name, verify, read_lock
 
 
@@ -40,10 +40,10 @@ def source(repo: Path, ref: str) -> tuple[str, dict[str, bytes], dict[str, str]]
         mode, kind, oid = head.split()
         if mode not in {"100644", "100755"} or kind != "blob":
             raise ValueError(f"07§1.5：不得打包链接或子模块 {name}")
-        if name.startswith("recipes/auto/") or name in {"tools/m9_fixture.py", "recipes/README.md"}:
+        if host_only(name):
             continue
         # 运行账本、凭据与模型文件即使误提交也不能跟随代码发布。
-        if not (name.endswith(".py") or re.fullmatch("recipes/[^/]+[.]json", name)
+        if not (delivered_python(name) or re.fullmatch("recipes/[^/]+[.]json", name)
                 or (name.startswith(("contracts/", "adapters/")) and name.endswith(".md"))
                 or (name.startswith("evaluator/samples/") and name.endswith(".json"))):
             raise ValueError(f"00§6：交付目录有未授权文件 {name}")

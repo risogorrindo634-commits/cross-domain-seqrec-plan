@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 
-from tools.env_policy import DELIVERED_DIRS, ENTRY_MODULES, READONLY_DIRS
+from tools.env_policy import DELIVERED_DIRS, ENTRY_MODULES, READONLY_DIRS, delivered_python, host_only
 
 from rsi.schema import Blocked, decode, digest, file_hash, identifier, plain, read, require
 
@@ -102,6 +102,8 @@ def _integrity(code: Path, *, formal: bool, trust: Path | None) -> dict:
 
 
 def code_digest(root: Path) -> str:
+    """07§1.5：只绑定可交付的 Python 实现。宿主演练器独立更新，不改变候选或问题编号。"""
+    root = plain(root)
     files = [root / entry for entry in ENTRY_MODULES]
     for directory in DELIVERED_DIRS:
         if directory in READONLY_DIRS or directory == "recipes":
@@ -110,7 +112,7 @@ def code_digest(root: Path) -> str:
         require(base.is_dir(), f"03§5：交付目录缺失 {directory}")
         for path in base.rglob("*"):
             require(not path.is_symlink(), "00§5：交付目录不接受链接", "POLICY_BLOCKED")
-            if path.suffix == ".py":
+            if delivered_python(path.relative_to(root).as_posix()):
                 files.append(path)
     return digest({p.relative_to(root).as_posix(): file_hash(p) for p in files})
 
@@ -138,6 +140,8 @@ def installed(root: Path) -> tuple[str, str | None, str]:
     files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_symlink() or p.is_file()}
     require(files == {".installed.json", *record["files"]}, "07§1.5：代码包文件集不符", "POLICY_BLOCKED")
     for name, entry in record["files"].items():
+        require(not host_only(name) and (not name.endswith(".py") or delivered_python(name)),
+                "07§1.5：安装包夹带宿主文件或交付范围外的 Python 代码", "POLICY_BLOCKED")
         require(file_hash(plain(root / name)) == entry["sha256"], "07§1.5：代码包文件不符", "POLICY_BLOCKED")
     env_root = Path(sys.prefix).resolve().parent
     require((env_root / ".installed.json").is_file(), "07§1.2：须使用配套离线包的解释器", "POLICY_BLOCKED")
