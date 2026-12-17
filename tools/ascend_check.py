@@ -11,8 +11,9 @@
 1. **单卡冒烟**：700 列的合成宽面板上 `train` → `predict` 一路跑通，设备是 `npu:0`。
 2. **同种子两次 1e-4**（03 §3）：同一份面板、同一个种子跑两次 `train`，验证指标的差异
    要在 1e-4 以内；读取顺序指纹也要一致。
-3. **宽表显存**：按列轴分块之后的峰值要落在卡内。`--limit-gb` 是这张卡的显存；不给就
-   只报数，判定留给人——03 §4.1 的单卡显存上限还空着，编一个数字没有意义。
+3. **宽表显存**：按列轴分块之后的峰值不得超过单卡容量的 90%（03 §4.1 的默认上限）。
+   `--limit-gb` 是这张卡的显存容量，上限由脚本乘 `MEMORY_CAP_FRACTION` 得出；不给就只报数——
+   卡的容量只有在卡上才知道，编一个数字去判等于把验收做成假的。
 4. **不分块的对照**（风险 2）：分块可能把 `torch_npu` 的某条融合路径打断，反过来变慢。
    所以同一批数据再跑一遍不分块的，把两边的耗时都报出来。**这一条不判定对错**，它的
    产出是那两个数。
@@ -316,6 +317,11 @@ def _gb(n: int | None) -> str:
     return "—" if n is None else f"{n / 2**30:.2f} GB"
 
 
+#: 03 §4.1：单卡显存峰值的上限是所用 NPU 单卡显存容量的 90%（契约 1.0 给的默认值）。
+#: `--limit-gb` 传的是容量，不是上限；二者分开，免得填的人自己先打一个折。
+MEMORY_CAP_FRACTION = 0.9
+
+
 def _check_memory(runs: list[dict[str, Any]], limit_gb: float | None) -> Result:
     """第三条：700 列下按列轴分块后显存在卡内。"""
     lines = []
@@ -341,15 +347,15 @@ def _check_memory(runs: list[dict[str, Any]], limit_gb: float | None) -> Result:
             "700 列下分块后显存在卡内",
             None,
             f"最省的一档峰值 {_gb(peak)}。没给 --limit-gb，不判定："
-            " 03 §4.1 的单卡显存上限还空着，照卡上的实际显存填",
+            " 03 §4.1 的上限是单卡容量的 90%，照卡上的实际显存容量填",
             tuple(lines),
         )
-    limit = int(limit_gb * 2**30)
+    limit = int(limit_gb * 2**30 * MEMORY_CAP_FRACTION)
     ok = peak <= limit
     return Result(
         "700 列下分块后显存在卡内",
         ok,
-        f"最省的一档峰值 {_gb(peak)}，卡内 {limit_gb:.0f} GB"
+        f"最省的一档峰值 {_gb(peak)}，上限 {_gb(limit)}（卡容量 {limit_gb:.0f} GB 的 90%，03 §4.1）"
         + ("" if ok else "——放不下。先加 column_chunks，再开 recompute_chunks，最后降 batch_size"),
         tuple(lines),
     )
@@ -412,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="M4 的三条验收（昇腾机器上跑）")
     ap.add_argument("--panel", type=Path, default=None, help="锚点目录；不给就造一个 700 列合成宽面板")
     ap.add_argument("--recipe", type=Path, default=None, help=f"默认 recipes/{DEFAULT_RECIPE}")
-    ap.add_argument("--limit-gb", type=float, default=None, help="这张卡的显存，用来判第三条")
+    ap.add_argument("--limit-gb", type=float, default=None, help="这张卡的显存容量（GB），第三条按其 90%% 判（03 §4.1）")
     ap.add_argument("--batch-size", type=int, default=64, help="量显存用的批大小；卡上调到真实值")
     ap.add_argument("--chunks", type=int, default=8, help="列轴分几块")
     ap.add_argument("--users", type=int, default=WIDE_USERS, help="合成宽面板的用户数")
