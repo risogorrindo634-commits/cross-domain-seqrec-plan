@@ -123,6 +123,9 @@ def test_one_supervised_round_no_mocked_results(checkout, capsys):
     trial_rows = [json.loads(line) for line in (work / "inputs/registry/trials.jsonl").read_bytes().splitlines()]
     settled = [r for r in rows if r["event"] == "settled"]
     assert len(trial_rows) == len(settled) == 6
+    assert all([part["stage"] for part in row["charges"]] == ["train", *settings["judge_anchors"]]
+               and all(part["card_hours"] == 0 for part in row["charges"]) for row in settled)
+    assert len({part["run_id"] for row in settled for part in row["charges"]}) == 18
     assert {r["run_id"] for r in trial_rows} == {r["run_id"] for r in settled}
     assert all(r["code"] == "DONE" and r["peak_bytes"] is None for r in settled)
     assert all(r["launched"] and not r["uncertain"] for r in settled)

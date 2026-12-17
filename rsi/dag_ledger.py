@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+import math
 import fcntl
 import os
 from pathlib import Path
@@ -81,6 +82,29 @@ def _check(row, state: dict) -> None:
             _sound(phase == "started" or not row["launched"])
             _sound(row["launched"] or (row["code"] != "DONE" and row["card_hours"] == 0))
             number(row["card_hours"])
+            # 先前 CPU 演练不记录分期卡时。新 NPU 计费不允许只用训练回执替代整次结算。
+            if row["launched"] and state["allocation"][key]["max_hours"] > 0 and not row.get("uncertain"):
+                _sound("charges" in row)
+            if "charges" in row:
+                # 03§4.2：每次训练只算一次试验，推理逐期占卡。保留旧开发账本的重放能力。
+                parts = row["charges"]
+                expected = ["train", *state["plans"][card]["question"]["judge_anchors"]]
+                _sound(isinstance(parts, list) and 0 < len(parts) <= len(expected)
+                       and [p["stage"] for p in parts] == expected[:len(parts)]
+                       and len({p["run_id"] for p in parts}) == len(parts)
+                       and parts[0]["run_id"] == row["run_id"] and row["launched"])
+                for p in parts:
+                    _sound(type(p["exit_code"]) is int and p["run_id"] not in state["billed"])
+                    state["billed"].add(p["run_id"])
+                actual = round(math.fsum(number(p["card_hours"]) for p in parts), 9)
+                _sound(actual == row["card_hours"] and not row["uncertain"])
+                if row["code"] == "DONE":
+                    _sound(len(parts) == len(expected) and all(p["exit_code"] == 0 for p in parts))
+                    for p in parts[1:]:
+                        prediction = row["predictions"][p["stage"].split("/")[1]]
+                        _sound(prediction["run_id"] == p["run_id"]
+                               and prediction["record_sha256"] == p["record_sha256"])
+                    _sound(parts[0]["record_sha256"] == row["access_sha256"])
             if row["code"] != "DONE":
                 state["failed"].add(card)
         state["trials"][key] = (card, name)
@@ -112,7 +136,7 @@ def validate(rows: list[dict]) -> None:
     previous = None
     budgets, rounds = {}, {}
     state = {key: set() for key in ("nodes", "questions", "prints", "queue", "done", "runs", "queries",
-                                    "compared", "failed")}
+                                    "compared", "failed", "billed")}
     state.update(trials={}, plans={}, allocation={})
     for i, row in enumerate(rows, start=1):
         _sound(row["seq"] == i and row["prev_sha256"] == previous)
@@ -299,7 +323,9 @@ class Journal:
         """提议前先查一次，预留时在写锁内重查，防止并发超额。"""
         cap = self.policy["budget"]
         size = 2 * len(self.policy["seeds"])
-        hours = self.policy["limits"]["timeout_seconds"] / 3600 if self.policy["backend"] == "npu" else 0
+        # 超时上限是每个启动器进程的。每种子有一次训练及各判定期的一次独立推理。
+        stages = 1 + len(self.policy["judge_anchors"])
+        hours = stages * self.policy["limits"]["timeout_seconds"] / 3600 if self.policy["backend"] == "npu" else 0
         self._check_budget(rows)
         self.check_expiry()
         used = spent(rows, self.policy)
@@ -337,6 +363,8 @@ class Journal:
             require(any(r["event"] == "canary" and r["ok"] and r["round_id"] == plan["round_id"]
                         and r["delivered_source_sha256"] == self.header["delivered_source_sha256"] for r in rows),
                     "00§2#7：尚未通过本轮金丝雀", "PREMISE_FAILED")
+            require(plan["question"]["judge_anchors"] == self.policy["judge_anchors"],
+                    "03§4.2：预留的推理期与冻结问题不一致", "PREMISE_FAILED")
             require(jobs == [(a, s) for a in ("reference", "candidate") for s in self.policy["seeds"]],
                     "03§4.2：须预留双臂全部配对种子")
             require(not outstanding(rows), "07§2.4：须核清上张卡的回执后再申请整卡预留", "DUPLICATE")

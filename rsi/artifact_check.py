@@ -97,6 +97,24 @@ def check_forecast(report, train, task, view):
             "模型来源、推理清单或模型截止期不符")
 
 
+def charge(record, policy, stage):
+    """03§4.2：同时核对单卡墙钟与启动器卡时。CPU 启动器的逻辑设备数不折算为 NPU 卡时。"""
+    seconds = number(record["wall_seconds"])
+    cost = number(record["card_hours"])
+    role = "train" if stage == "train" else "predict"
+    premise(record["role"] == role and type(record["exit_code"]) is int
+            and record["signature"] and record["task"] == policy["task"], "计费记录角色、签名或任务不符")
+    if policy["backend"] == "npu":
+        # 启动器以毫秒记录时长、以六位小数记录卡时，舍入最大误差合计约 6.39e-7 卡时。
+        premise(type(record["devices"]) is int and record["devices"] == 1
+                and abs(seconds / 3600 - cost) <= 6.4e-7, "单卡用量与启动器墙钟不符")
+    else:
+        premise(policy["backend"] == "cpu", "未登记的计费设备")
+        cost = 0.0
+    return dict(stage=stage, run_id=record["run_id"], record_sha256=digest(record),
+                exit_code=record["exit_code"], card_hours=cost)
+
+
 def _record(folder: Path, role: str, task: str, question: str, required: set[str]) -> dict:
     plain(folder)
     files = list(folder.iterdir())
