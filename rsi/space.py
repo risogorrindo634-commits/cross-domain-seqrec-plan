@@ -7,7 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 import sys
 
-from rsi import guard, windows
+from rsi import guard, priors, windows
 from rsi.policy import SEEDS
 from rsi.schema import Blocked, canonical, digest, plain, read, recipe, require, save
 
@@ -68,6 +68,7 @@ def matrix(reference: dict, profile: str):
     return dict(schema_version="vq-ablations-v1", state="draft", training_authorized=False, registrable=False,
                 schedule=schedule, source_recipe_sha256=digest(reference), arms=arms, comparisons=edges,
                 protocol=protocol, trials=len(arms) * len(SEEDS),
+                priors={key: priors.profile(key) for key in ("moe", "supervision")},
                 predictions=len(arms) * len(SEEDS) * len(schedule["judgement_ends"]),
                 disclosures=["三种监督分别使用准备端投影的相同特征、相同主任务人群与不同标签列。",
                              "十一项监督包含区间损失。对单头的差异不能全部归因于模型结构。",

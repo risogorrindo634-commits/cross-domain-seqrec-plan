@@ -158,6 +158,16 @@ def reports(plan):
                 validation_sha256="a"*64, trials=rows)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("conflicts_with", []), ("justification", None), ("cited_analyses", ["不存在的复核"]),
+])
+def test_prior_must_match_even_if_proposal_digest_rebuilt(setup, field, value):
+    proposal = first.propose(**setup)
+    proposal["prior"]["priors_check"][field] = value
+    with pytest.raises(schema.Blocked, match="06§0"):
+        first.nominate(proposal, reports(proposal))
+
+
 def test_independent_requests_and_stable_ties(setup):
     proposal = first.propose(**setup)
     rows = reports(proposal)
