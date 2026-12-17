@@ -78,7 +78,8 @@ READONLY_READERS: tuple[str, ...] = ("panel_io/integrity.py",)
 
 #: 可写白名单。除了命令行 `--out` 指定的目录，运行期只写这几处（03 §1）。
 #: 其余路径一律只读。注意：这是"相对仓库根"的名字，部署时由挂载决定实际位置。
-WRITABLE_DIRS: tuple[str, ...] = ("out", "runs", "ledger", "tmp")
+# ledger 是导入路径。运行日志、搜索历史和草稿一律放在外部工作目录。
+WRITABLE_DIRS: tuple[str, ...] = ("out", "runs", "recipes/auto", "tmp")
 
 #: 交付进内网的目录（00§6）。rsi/ 不随包走。两个入口是顶层文件，见 ENTRY_MODULES。
 DELIVERED_DIRS: tuple[str, ...] = (
