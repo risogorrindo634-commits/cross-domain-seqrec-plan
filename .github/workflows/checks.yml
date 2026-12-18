@@ -33,10 +33,19 @@ jobs:
         run: |
           git config --global user.name ci
           git config --global user.email ci@invalid
-      - name: 合并级别（只作记录，放行由 audit 工作流判定）
+      - name: 用主干分级，等价候选复用同一组 02§8 样例对照
         if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags origin "${{ github.base_ref }}"
-          python3 -m tools.merge_scope --base "origin/${{ github.base_ref }}" --head HEAD | tee -a "$GITHUB_STEP_SUMMARY"
+          old="$RUNNER_TEMP/base"
+          git worktree add --detach "$old" "$BASE"
+          scope=$(cd "$old" && python3 -m tools.merge_scope --base "$BASE" --head "$GITHUB_SHA")
+          echo "$scope" >> "$GITHUB_STEP_SUMMARY"
+          if [[ $(jq -r .equivalent <<< "$scope") == true ]]; then
+            (cd "$old" && python3 -m evaluator.cli samples) > "$RUNNER_TEMP/before"
+            python3 -m evaluator.cli samples > "$RUNNER_TEMP/after"
+            diff -u "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
+          fi
       - name: 完整验收
         run: python3 -m tools.check --full

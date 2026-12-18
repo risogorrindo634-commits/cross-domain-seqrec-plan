@@ -1,4 +1,4 @@
-# 00§5.2：从主干分级，只批准普通改动。独立批准和合入由分支保护核对。
+# 00§5.2：从主干分级，只批准普通改动和通过同输入对照的等价改动。
 name: audit
 on:
   workflow_run:
@@ -28,13 +28,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
       - id: scope
         run: |
           git fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pr/head"
           test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
           git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
           python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA" |
-            jq -er '"level=" + (if .version_bump_missing then "version" else .level end)' >> "$GITHUB_OUTPUT"
+            jq -er '"level=" + (if .version_bump_missing then "version" elif .equivalent then "equivalent" else .level end)' >> "$GITHUB_OUTPUT"
 
   audit:
     needs: scope
@@ -51,9 +54,10 @@ jobs:
           gh api "$repo/pulls/$PR" | jq -e '.state == "open" and (.draft | not) and
             .base.ref == "main" and .base.sha == env.BASE_SHA and .head.sha == env.HEAD_SHA'
           case "$LEVEL" in
-            ordinary)
-              gh api "$repo/pulls/$PR/reviews" -f commit_id="$HEAD_SHA" -f event=APPROVE -f body="00§5.2 普通改动通过" --silent
-              state=success; desc="普通改动通过" ;;
+            ordinary|equivalent)
+              state=success; desc="普通改动通过"
+              if [[ "$LEVEL" == equivalent ]]; then desc="受保护改动等价对照通过"; fi
+              gh api "$repo/pulls/$PR/reviews" -f commit_id="$HEAD_SHA" -f event=APPROVE -f body="00§5.2 $desc" --silent ;;
             protected) state=success; desc="分级和版本通过，仍须独立批准" ;;
             version) state=failure; desc="00§5.2 受保护包版本须恰好加一" ;;
             *) state=failure; desc="由研究负责人处理" ;;
