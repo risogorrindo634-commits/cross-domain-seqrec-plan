@@ -110,9 +110,17 @@ jobs:
           LEVEL: ${{ steps.scope.outputs.level }}
         run: |
           npm install -g @anthropic-ai/claude-code >/dev/null
+          # 判定明细给审计方一份只读副本；提交时用的是 $RUNNER_TEMP 里核过摘要的那份。
+          cp "$RUNNER_TEMP/scope.json" scope.json
+          rc=0
           claude -p "按 trusted/.github/audit/prompt.md 的要求审计本 PR。合并级别：${LEVEL}；判定明细在 scope.json。基线代码在 trusted/，候选代码在 candidate/，完整差异在 pr.diff。把结论写到当前目录下的 verdict.json。" \
-            --allowedTools "Read,Glob,Grep,Write" --max-turns 60 > "$RUNNER_TEMP/audit.log" 2>&1 || true
-          tail -n 40 "$RUNNER_TEMP/audit.log" >> "$GITHUB_STEP_SUMMARY"
+            --allowedTools "Read,Glob,Grep,Write" --max-turns 60 > "$RUNNER_TEMP/audit.log" 2>&1 || rc=$?
+          # 输出同时进作业日志和摘要：审计没给结论时，要能从日志直接看出原因（密钥、额度、轮数）。
+          echo "claude 退出码：$rc"
+          tail -n 40 "$RUNNER_TEMP/audit.log" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ ! -s verdict.json ]; then
+            tail -n 5 "$RUNNER_TEMP/audit.log" | cut -c1-300 > "$RUNNER_TEMP/audit_tail.txt"
+          fi
       - name: 按结论提交评审和状态
         if: env.PR != ''
         env:

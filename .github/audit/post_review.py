@@ -16,12 +16,26 @@ STATES = {"pass": ("success", "审计通过"), "reject": ("failure", "审计拒�
           "insufficient": ("failure", "证据不足")}
 
 
+def _tail():
+    path = os.path.join(os.environ.get("RUNNER_TEMP", ""), "audit_tail.txt")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()[:1500].strip()
+    except OSError:
+        return ""
+
+
 def load(path):
     try:
         with open(path, encoding="utf-8") as f:
             verdict = json.load(f)
     except (OSError, ValueError) as exc:
-        return dict(verdict="insufficient", summary=f"审计未产出可读的结论文件：{exc}", findings=[])
+        summary = f"审计未产出可读的结论文件：{exc}"
+        tail = _tail()
+        if tail:
+            # 只作排查线索，结论仍是证据不足，不影响放行与否。
+            summary += "\n\n审计进程最后的输出：\n\n" + "\n".join("    " + x for x in tail.splitlines())
+        return dict(verdict="insufficient", summary=summary, findings=[])
     if (not isinstance(verdict, dict) or verdict.get("verdict") not in VERDICTS
             or not isinstance(verdict.get("summary"), str) or not isinstance(verdict.get("findings", []), list)):
         return dict(verdict="insufficient", summary="审计结论格式不符，按证据不足处理。", findings=[])
