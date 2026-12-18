@@ -54,7 +54,7 @@ bash .github/setup-governance.sh <owner/repo>
 | `panel-exec` | 回执密钥、获批的面板视图 | 运行 `launcher.service` 执行任务、签发回执 |
 | `panel-eval` | 独立标签库、登记目录 | 运行 `panel-eval compare` 判定 |
 
-三个账号互相读不到对方的密钥文件，Agent 的账号一个都读不到。具体挂载和权限见 [M9-SERVICE.md](M9-SERVICE.md)。
+三个账号互相读不到对方的密钥文件，Agent 的账号一个都读不到。具体挂载和权限见 [M9 启动说明](M9-START.md)。
 
 ## 日常流程
 
