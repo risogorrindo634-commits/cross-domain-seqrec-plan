@@ -52,8 +52,7 @@
 
 `env_id` 是 `ENV_LOCK` 原字节的 SHA-256（03§2），写进报告。
 
-尚未覆盖：登记工具、只读挂载的可信发布副本的位置（00§5.1）、
-CANN 版本的探测（见 `_detect_cann`）。
+尚未覆盖：登记工具、只读挂载的可信发布副本的位置（00§5.1）。
 """
 
 from __future__ import annotations
@@ -369,13 +368,16 @@ def _detect_npu() -> str | None:
 
 
 def _detect_cann() -> str | None:
-    """CANN 版本。
-
-    **未实现，有意返回 None。** 在没有昇腾卡的机器上验证不了任何一种探测方式是否可靠，
-    猜一个接口去读等于把核对做成假的（同 AGENTS.md 对 03§4.1 显存上限的处理）。
-    返回 None 时，只要 ENV_LOCK 写了 cann，核对就报「无法确认」并拒绝运行。
-    要在昇腾机器上由受保护组件维护者补上已验证的探测方式。
-    """
+    """03§2：只认可本进程加载的 CANN、工具包和运行时共同报告的版本。"""
+    try:
+        probe = importlib.import_module("torch_npu.npu.utils").get_cann_version
+        versions = [probe(name) for name in ("CANN", "TOOLKIT", "RUNTIME")]
+    except Exception:  # 扩展加载失败、旧接口或任一组件不可查都不能算通过。
+        return None
+    value = versions[0]
+    if (all(type(v) is str and v == value for v in versions)
+            and re.fullmatch(r"[1-9][0-9]*\.[0-9]+\.[0-9]+(?:[.-]?(?:RC|alpha|beta)[0-9]+)?", value)):
+        return value
     return None
 
 

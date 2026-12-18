@@ -174,19 +174,19 @@ class TaskSpec:
     label_start: int
     label_end: int
     available_at: int
-    eval_users: EvalUsersSpec
+    eval_users: EvalUsersSpec | None
     n_population: int | None = None
     positive_rate: float | None = None
 
     @classmethod
-    def from_json(cls, d: Mapping[str, Any]) -> "TaskSpec":
+    def from_json(cls, d: Mapping[str, Any], *, projected=False) -> "TaskSpec":
         name = str(_require(d, "name", "tasks[]"))
         return cls(
             name=name,
             label_start=_int(_require(d, "label_start", f"tasks[{name}]"), f"tasks[{name}].label_start"),
             label_end=_int(_require(d, "label_end", f"tasks[{name}]"), f"tasks[{name}].label_end"),
             available_at=_int(_require(d, "available_at", f"tasks[{name}]"), f"tasks[{name}].available_at"),
-            eval_users=EvalUsersSpec.from_json(_require(d, "eval_users", f"tasks[{name}]"), name),
+            eval_users=None if projected else EvalUsersSpec.from_json(_require(d, "eval_users", f"tasks[{name}]"), name),
             n_population=None
             if d.get("n_population") is None
             else _int(d["n_population"], f"tasks[{name}].n_population"),
@@ -237,6 +237,8 @@ class PanelMeta:
     #: `backfilled` 这个键在 meta 里到底有没有出现。01 §10 要求"已填写"，
     #: 空列表合法、整个键缺失不合法，所以这两种情况必须分得开。
     has_backfilled_key: bool = True
+    # 01§5：只在采用新投影协议的面板校验版本，保留旧面板缺省值。
+    schema_version: str | None = None
 
     # --------------------------------------------------------------- 派生量
 
@@ -270,7 +272,7 @@ class PanelMeta:
     # ----------------------------------------------------------------- 读入
 
     @classmethod
-    def from_json(cls, d: Mapping[str, Any]) -> "PanelMeta":
+    def from_json(cls, d: Mapping[str, Any], *, projected=False) -> "PanelMeta":
         columns = tuple(ColumnSpec.from_json(c) for c in _require(d, "columns", "meta"))
         names = [c.name for c in columns]
         if len(set(names)) != len(names):
@@ -283,7 +285,10 @@ class PanelMeta:
         tasks_json = d.get("tasks", [])
         if isinstance(tasks_json, Mapping):  # 容一下按名字组织的写法
             tasks_json = [{**v, "name": k} for k, v in tasks_json.items()]
-        tasks = tuple(TaskSpec.from_json(t) for t in tasks_json)
+        if projected and (not tasks_json or any(set(t) != {"name", "label_start", "label_end", "available_at"}
+                                                for t in tasks_json)):
+            raise MetaError("01§5：受限视图不得携带任务统计或标签摘要")
+        tasks = tuple(TaskSpec.from_json(t, projected=projected) for t in tasks_json)
         task_names = [t.name for t in tasks]
         if len(set(task_names)) != len(task_names):
             raise MetaError("01 §5：tasks 里有重复任务名")
@@ -304,14 +309,20 @@ class PanelMeta:
             split_source=str(d.get("split_source", "provider")),
             fitted=tuple(FittedArtifact.from_json(f) for f in d.get("fitted", [])),
             has_backfilled_key="backfilled" in d,
+            schema_version=d.get("schema_version"),
         )
 
     @classmethod
-    def load(cls, anchor_dir: Path) -> "PanelMeta":
+    def load(cls, anchor_dir: Path, *, allow_view=False) -> "PanelMeta":
         path = Path(anchor_dir) / META_FILE
         if not path.is_file():
             raise MetaError(f"01 §4：{path} 不存在")
-        return cls.from_json(json.loads(path.read_text(encoding="utf-8")))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        # 01§5：只有模型入口与启动器允许加载投影。完整面板始终强制登记名单。
+        projected = (allow_view and data.get("dataset") == "yambda_5b"
+                     and data.get("contract_version") == "1.1" and data.get("schema_version") == "panel-2"
+                     and (path.parent / "receipt.json").is_file())
+        return cls.from_json(data, projected=projected)
 
 
 def meta_fingerprint(meta: PanelMeta) -> str:
@@ -324,7 +335,7 @@ def meta_fingerprint(meta: PanelMeta) -> str:
     h.update(f"P={meta.n_periods}|unit={meta.period_unit}".encode())
     # 冻结向量的坐标系必须跨训练、预测完全一致，列名相同不足以保证这一点。
     from panel_io import taste
-    if any(c.group == taste.GROUP for c in meta.columns):
+    if taste.is_development_layout(meta) or any(c.group == taste.GROUP for c in meta.columns):
         h.update(taste.check_frozen(meta).encode())
     if any(c.group == "日曲目" for c in meta.columns):
         from panel_io.item_context import check_context

@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from panel_io import taste
+from panel_io.meta import PanelMeta
 from panel_io.tables import open_panel
 from panel_io.validate import validate_source
 
@@ -78,6 +80,11 @@ def verify_view(path: Path, panel_id: str, role: str) -> bool:
     # 先拒绝带标签的推理输入，不能为了计算回执摘要而打开标签文件。
     if role == "inference" and (path / "labels.parquet").exists():
         raise ValueError("01 §8：预测视图不得带标签，拒绝核验回执")
+    meta = PanelMeta.load(path, allow_view=True)
+    if meta.panel_id != panel_id:
+        raise ValueError("01 §5：面板标识与视图不一致")
+    if taste.is_development_layout(meta):
+        taste.check_development(meta, role)
     if json.loads(file.read_text()) != {"validated": panel_id, "role": role, "files": manifest(path)}:
         raise ValueError("01 §10：视图角色或文件与数据准备回执不一致")
     if role == "train":

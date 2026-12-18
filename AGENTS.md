@@ -134,9 +134,8 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
   `WRITABLE_DIRS` 定义（`out`、`runs`、`recipes/auto`、`tmp`）。M9 的 `rsi/` 把账本写在代码目录之外，见 [启动说明](M9-START.md)。
 - 00§5.1 的双清单核对和 03§2 的 `ENV_LOCK` 环境核对已在 `panel_io/integrity.py` 实现。仓库检出本身
   没有附件，所以直接运行都是 `development`；外网档用 `tools.publish external` 生成可信目录后，
-  按 [DEPLOY.md](DEPLOY.md) 打包安装才进入正式档。CANN 版本的探测仍未实现：没有卡的外网档写
-  `npu: none` 不受影响；有卡的机器上 `tools.publish` 拒绝生成外网档，回网档会报「无法确认」。
-  按 00§5.2@1.1，这一项可以由开发会话在卡上起草、人复核后由维护者采纳。
+  按 [DEPLOY.md](DEPLOY.md) 打包安装才进入正式档。CANN 版本从 torch_npu 的三个组件接口核对。
+  [独立服务候选版](M9-SERVICE.md) 需独立复核、目标机验收和维护者采纳后才能发布。
 - 受保护包（`launcher`、`evaluator`、`panel_io`、`adapters`）：运行中的 RSI 代理不能写也不能起草；
   人发起的开发会话可以起草，在模块 docstring 或 PR 里标明来源，交给不是起草者的评审人复核，
   通过验收样例后由维护者采纳并升 `PROTECTED_SHA256SUMS` 的版本（00§5.2@1.1）。

@@ -506,11 +506,11 @@ def test_whitelist_matches_env_policy() -> None:
 
 
 def test_actual_environment_probe_on_this_machine() -> None:
-    """真探测一次本机：六个字段都有键，包名都已规范化。CANN 探测有意未实现，必须是 None。"""
+    """真探测一次本机：六个字段都有键，包名都已规范化。"""
     env = _REAL_PROBE()
     assert set(env.fields) == set(ENV_FIELDS)
     assert env.fields["python"] and env.fields["os"] and env.fields["arch"]
-    assert env.fields["cann"] is None
+    assert env.fields["cann"] == integrity._detect_cann()
     assert env.packages and all(k == integrity.normalize_dist(k) for k in env.packages)
     assert "pytest" in env.packages
 
@@ -558,3 +558,22 @@ def test_bad_profile_or_none_is_refused(tmp_path: Path, text: str, match: str) -
     repo = _lock_repo(tmp_path, text)
     with pytest.raises(IntegrityError, match=match):
         integrity.verify_env_lock(repo, _actual(npu=None, cann=None))
+
+
+@pytest.mark.parametrize("runtime", ["8.5.2", "8.5.1", None, 852, "未知", "缺失"])
+def test_cann_requires_consistent_components(monkeypatch, runtime):
+    from types import SimpleNamespace
+    versions = dict(CANN="8.5.2", TOOLKIT="8.5.2", RUNTIME=runtime)
+    if runtime == "缺失":
+        del versions["RUNTIME"]
+    module = SimpleNamespace(get_cann_version=versions.__getitem__)
+    monkeypatch.setattr(integrity.importlib, "import_module", lambda name: module)
+    assert integrity._detect_cann() == ("8.5.2" if runtime == "8.5.2" else None)
+
+
+@pytest.mark.parametrize("invalid", ["unknown", "0.0.0", "8.5.2\n", None, 123])
+def test_cann_rejects_matching_placeholders(monkeypatch, invalid):
+    from types import SimpleNamespace
+    module = SimpleNamespace(get_cann_version=lambda name: invalid)
+    monkeypatch.setattr(integrity.importlib, "import_module", lambda name: module)
+    assert integrity._detect_cann() is None

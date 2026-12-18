@@ -173,7 +173,7 @@ class UsageLedger:
             anchor_dir = Path(anchor_dir)
             if not anchor_dir.is_dir():
                 raise LedgerError(f"03 §1：{role} 指向的 {anchor_dir} 不是目录")
-            meta = PanelMeta.load(anchor_dir)
+            meta = PanelMeta.load(anchor_dir, allow_view=True)
             source = ParquetSource(anchor_dir)
         existing = self._panels.get(meta.panel_id)
         if existing is not None and existing.source is not source:
