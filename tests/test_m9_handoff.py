@@ -222,7 +222,7 @@ def test_release_scope_cannot_be_laundered(tmp_path, monkeypatch, scope, version
 
 @pytest.mark.parametrize("version", ["1.1", "1.2", "1.4", ""])
 def test_release_must_match_contract_set_1_3(tmp_path, monkeypatch, version):
-    """00§5.2#9@1.2：新版本只用于新登记的执行；旧版或未知契约集的外网包一律拒收，不改号追认。"""
+    """00§5.2#9@1.3：新版本只用于新登记的执行；旧版或未知契约集的外网包一律拒收，不改号追认。"""
     code = tmp_path.resolve()
     _, lock, protected = guard._attachments()
     (code / lock.parent).mkdir()

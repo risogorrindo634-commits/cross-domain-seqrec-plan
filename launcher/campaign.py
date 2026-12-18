@@ -1,7 +1,9 @@
 """03§4.2：独立账号在共享的受保护登记目录领单。仅持锁时做决策，训练在锁外进行。"""
 
 from contextlib import contextmanager
+from copy import copy
 import fcntl
+import hashlib
 import hmac
 import math
 import os
@@ -9,15 +11,28 @@ from pathlib import Path
 import subprocess
 import time
 
-from launcher import core, round_jobs, round_service as service
+from launcher import checkpoint, core, round_jobs, round_service as service
 from rsi import continuous, first_round, notes, study
-from rsi.schema import canonical, decode, digest, fields, identifier, number, plain, read, require, save
+from rsi.schema import file_hash, canonical, decode, digest, fields, identifier, number, plain, read, require, save
+
+
+def station(template, worker):
+    """03§3：设备验收随安装版本复用，数据和预算另由本次签名绑定。"""
+    return dict(host=worker["host"], exclusive_slot=worker["slot"], env_id=template["env_id"],
+                protected_sha256=template["protected_sha256"], isolation=True, canaries=True,
+                reproducibility=True, site_sha256=digest(template["site"]), memory_bytes=template["memory_bytes"])
+
+
+def station_hash(template, worker):
+    return hashlib.sha256(canonical(station(template, worker)) + b"\n").hexdigest()
 
 
 def limits(record):
     """03§4.2：签发端和执行端共用相同的范围与预算上限。"""
     budget = record["budget"]
-    fields(budget, "budget_id rounds trials card_hours cards prior_trials prior_card_hours prior_queries")
+    pool = record.get("schema_version") == "m9-campaign-v2"
+    scope = " prior_rounds goal_sha256 classes_sha256" if pool else ""
+    fields(budget, "budget_id rounds trials card_hours cards prior_trials prior_card_hours prior_queries"+scope)
     for name, limit in (("rounds", 20), ("cards", 16)):
         require(number(budget[name], integer=True, minimum=1) <= limit, "03§4.2：超出授权")
     require(number(budget["prior_card_hours"]) < number(budget["card_hours"]) <= 160
@@ -25,13 +40,33 @@ def limits(record):
             "03§4.2：额度无效或已耗尽")
     number(budget["prior_queries"], integer=True)
     workers = record["workers"]
-    require(isinstance(workers, list) and 0 < len(workers) <= budget["cards"],
+    if pool:
+        from rsi.recorded import valid_hash
+        valid_hash(budget["goal_sha256"])
+        valid_hash(budget["classes_sha256"])
+        valid_hash(record["template"]["catalog_sha256"])
+        require(number(budget["prior_rounds"], integer=True) < budget["rounds"], "03§4.2：轮次已耗尽")
+    require(isinstance(workers, list) and workers and (pool or len(workers) <= budget["cards"]),
             "03§4.2：工作进程超过批准的并发数")
     for worker in workers:
         fields(worker, "host slot acceptance acceptance_sha256 lease")
+        if pool:
+            require(isinstance(worker["host"], str) and worker["host"]
+                    and Path(worker["acceptance"]).is_absolute()
+                    and worker["acceptance_sha256"] == station_hash(record["template"], worker),
+                    "03§3：验收身份不符")
+            if worker["slot"] == "cpu":
+                require(worker["lease"] is None, "03§4：CPU 不得绑定卡位租约")
+                continue
+            require(Path(worker["lease"]).is_absolute(), "03§4：缺少设备租约路径")
         number(worker["slot"], integer=True)
+    cards = [w for w in workers if w["slot"] != "cpu"]
+    if pool:
+        require(len({w["acceptance"] for w in workers}) == len(workers), "03§3：验收文件重复")
+        require(0 < len(cards) < len(workers) and workers[0]["slot"] == "cpu",
+                "03§4：首项须为调度主机 CPU，另需候选卡位")
     require(len({(w["host"], w["slot"]) for w in workers}) == len(workers)
-            and len({w["lease"] for w in workers}) == len(workers), "03§4：重复卡位或租约")
+            and len({w["lease"] for w in cards}) == len(cards), "03§4：重复卡位或租约")
     template = record["template"]
     require(0 < number(template["max_card_hours"]) <= budget["card_hours"]
             and Path(record["paths"]["state"]).name == identifier(budget["budget_id"]),
@@ -41,7 +76,7 @@ def limits(record):
 def prepare(record, args):
     """00§5：外层审批已由入口验签。各节点共用全部材料，只替换签过的卡位与验收文件。"""
     fields(record, "schema_version signature key_sha256 planner_sha256 paths template budget workers")
-    require(record["schema_version"] == "m9-campaign-v1", "00§5：连续任务版本错误")
+    require(record["schema_version"] in ("m9-campaign-v1", "m9-campaign-v2"), "00§5：连续任务版本错误")
     limits(record)
     workers, budget, template = record["workers"], record["budget"], record["template"]
     selected = [w for w in workers if (w["host"], w["slot"]) == (os.uname().nodename, args.slot)]
@@ -51,7 +86,16 @@ def prepare(record, args):
                  paths=dict(record["paths"], acceptance=worker["acceptance"]),
                  site=dict(template["site"], slot=worker["slot"]), acceptance_sha256=worker["acceptance_sha256"],
                  **{k: record[k] for k in ("signature", "key_sha256", "planner_sha256")})
-    ctx = service._prepare(first, args, authorization=digest(record))
+    pool = record["schema_version"] == "m9-campaign-v2"
+    if pool:
+        require(first.pop("catalog_sha256") == file_hash(Path(first["paths"]["catalog"])),
+                "01§10：数据目录清单与授权不符")
+    ctx = service._prepare(first, args, authorization=digest(record),
+                           station=station(template, worker) if pool else None)
+    if pool:
+        ctx.backend = "cpu" if args.slot == "cpu" else "npu"
+        ctx.workers = workers
+        ctx.pin = args.proof
     ctx.worker, ctx.budget = worker, budget
     return ctx
 
@@ -61,11 +105,21 @@ def idle(ctx):
     w = ctx.worker
     require(Path(w["lease"]).is_absolute(), "03§4：租约路径必须为绝对路径")
     path = plain(Path(w["lease"]))
+    if hasattr(ctx, "backend") and not os.path.lexists(path):
+        return False
     require(path.stat().st_uid != os.geteuid() and not os.access(path, os.W_OK)
             and path.stat().st_nlink == 1, "03§4：需要外部只读租约")
     expected = dict(host=w["host"], slot=w["slot"], exclusive=True, expires=ctx.record["expires"],
                     authorization_sha256=ctx.permit["authorization_sha256"])
-    require(canonical(read(path)) == canonical(expected), "03§4：没有本次授权的独占租约")
+    lease = read(path)
+    if hasattr(ctx, "backend"):
+        expected["mapping_checked"] = True
+        expected["expires"] = number(lease["expires"], integer=True)
+        require(expected["expires"] <= ctx.record["expires"], "03§4：租约超出批准期限")
+        ctx.lease_end = expected["expires"]
+    require(canonical(lease) == canonical(expected), "03§4：没有本次授权的独占租约")
+    if hasattr(ctx, "backend") and ctx.lease_end <= time.time():
+        return False
     service._alive(ctx)
     for kind, marker in (("proc-mem", "No process in device"), ("usages", "Aicore Usage Rate")):
         result = subprocess.run(["npu-smi", "info", "-t", kind, "-i", str(w["slot"])],
@@ -84,20 +138,35 @@ def _new(ctx):
 
 
 @contextmanager
-def ledger(ctx):
+def ledger(ctx, *, single=False):
     """03§4.2：要求同一受保护共享目录、跨主机文件锁和原子替换。缺账不重建。"""
     state = ctx.paths["state"]
     path = state / "campaign.json"
     lock = state / "campaign.lock"
-    # 追加链先于快照落盘。两次写入间断电时拒绝恢复旧余额，由独立方核账。
+    # v2 的追加链和快照由签名前滚记录保护，旧账继续使用原来的校验规则。
     with lock.open("a+b") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        fcntl.flock(handle, fcntl.LOCK_EX | (fcntl.LOCK_NB if single else 0))
         handle.seek(0)
         secret = core.read_key(ctx.key)
         approval = ctx.permit["authorization_sha256"]
         head = approval
         seq = 0
-        for seq, line in enumerate(handle, 1):
+        intent = read(path.with_suffix(".next")) if single and os.path.lexists(path.with_suffix(".next")) else None
+        if intent is not None:
+            require(hmac.compare_digest(intent["signature"], core.sign(intent, secret)),
+                    "03§4.2：不能信任前滚边界")
+        while True:
+            if intent is not None and handle.tell() == intent["offset"]:
+                require(intent["event"]["previous"] == head and intent["event"]["seq"] == seq+1,
+                        "03§4.2：前滚链前缀不符")
+                checkpoint.recover(path, handle, approval, secret)
+                handle.seek(intent["offset"])
+                intent = None
+            line = handle.readline()
+            if not line:
+                require(intent is None, "03§4.2：历史链缺失，禁止前滚")
+                break
+            seq += 1
             event = decode(line)
             require(event["seq"] == seq and event["previous"] == head
                     and hmac.compare_digest(event["signature"], core.sign(event, secret)),
@@ -115,34 +184,54 @@ def ledger(ctx):
                     and doc["body"]["budget"] == ctx.budget, "03§4.2：常设审批或账本变化")
             book = doc["body"]
         before = digest(book) if path.exists() else None
-        try:
-            yield book
-        except (Exception, SystemExit) as exc:
-            book["stop"] = getattr(exc, "code", "INFRA_ERROR")
-            raise
-        finally:
+
+        def commit():
+            nonlocal seq, head, before
+            # v2 仅调度主机持有写锁。完整历史只在恢复时核对，追加前检查快照未回退。
             if before != digest(book):
+                if single and seq:
+                    require(digest(read(path)) == previous[0] and os.fstat(handle.fileno()).st_size == previous[1],
+                            "03§4.2：运行中的账本被替换")
                 doc = dict(approval=approval, body=book)
                 doc["signature"] = core.sign(doc, secret)
                 event = dict(seq=seq+1, previous=head, snapshot=digest(doc), written_at=time.time(),
                              trials=book["trials"], hours=book["hours"], queries=book["queries"],
                              pending=sorted(book["pending"]), stop=book["stop"])
                 event["signature"] = core.sign(event, secret)
+                if single:
+                    checkpoint.prepare(path, handle, event, doc, previous[0], secret)
                 handle.write(canonical(event)+b"\n")
                 handle.flush()
                 os.fsync(handle)
                 save(path, doc, replace=True)
-                fd = os.open(state, os.O_RDONLY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+                if single:
+                    checkpoint.finish(path)
+                else:
+                    checkpoint.sync_dir(state)
+                seq, head, before = seq+1, digest(event), digest(book)
+                previous[:] = [digest(doc), handle.tell()]
+
+        previous = [digest(doc) if seq else None, handle.tell()]
+        if single:
+            yield book, commit
+        else:
+            try:
+                yield book
+            except (Exception, SystemExit) as exc:
+                book["stop"] = getattr(exc, "code", "INFRA_ERROR")
+                raise
+            finally:
+                commit()
 
 
 def _publish_round(ctx, book):
     """重读全部已签原件（包括首次树训练与推理），不允许重启其中任何任务。"""
     graph = book["graph"]
     ctx.pair = book["proposal"]["pair"]
+    if hasattr(ctx, "backend"):
+        # 缓存只存在于这一批已封存回执的复验中。启动、预测和下次结算都重新核对。
+        ctx = copy(ctx)
+        ctx.checked_views = {}
     packet = service._run(ctx, graph, book["registration"], settled_only=True)
     if book["phase"] == "tune":
         book["base"] = study.build(**ctx.settings, reports=packet)
@@ -168,8 +257,12 @@ def _publish_round(ctx, book):
                 lineage_trials=6 + (parent["lineage_trials"] if parent else 0),
                 lineage_hours=own + (parent["lineage_hours"] if parent else 0),
                 trials=book["trials"], hours=book["hours"], queries=book["queries"])
+    if hasattr(ctx, "backend"):
+        ablation = [r for r in rows if r["reference"] == first_round.NETWORKS[1]]
+        require(len({r["panel"] for r in ablation}) == len(ablation) == 2, "04§3：缺少跨期专家消融")
+        item["moe_floor"] = min(r["judgement"]["mean_d_auc"] for r in ablation)
     history.append(item)
-    book["stop"] = continuous.stop(history, ctx.budget["rounds"])
+    book["stop"] = continuous.stop(history, ctx.budget["rounds"] - ctx.budget.get("prior_rounds", 0))
     service._publish(ctx, "round-" + str(len(history)), dict(packet=packet, summary=item,
                      budget_id=ctx.budget["budget_id"], promoted=False))
     if not book["stop"]:
@@ -206,11 +299,17 @@ def claim(ctx, book):
         book["queries"] += len(graph["comparisons"])
         _publish_round(ctx, book)
         return None
-    if len(pending) >= b["cards"] or any(r["worker"] == ctx.worker for r in pending.values()):
+    backend = getattr(ctx, "backend", None)
+    occupied = sum(r["job"]["backend"] == "npu" for r in pending.values()) if backend else len(pending)
+    if ((backend != "cpu" and occupied >= b["cards"])
+            or any(r["worker"] == ctx.worker for r in pending.values())):
         return None
-    # 训练全齐后再推理。树搜索和树推理各自只跑一次，跨轮只复核已封存的回执。
+    # 预测只依赖本模型的成功结算。旧审批仍遵循原来的整批屏障。
     for job in waiting:
-        if job["role"] == "predict" and any(j["role"] == "train" and j["fingerprint"] not in book["done"]
+        if backend:
+            if job["backend"] != backend or (job["model"] and job["model"] not in book["done"]):
+                continue
+        elif job["role"] == "predict" and any(j["role"] == "train" and j["fingerprint"] not in book["done"]
                                              for j in graph["jobs"]):
             continue
         seconds = min(service._alive(ctx), ctx.record["site"]["seconds"])
@@ -230,7 +329,12 @@ def claim(ctx, book):
         reservation = dict(job=job, worker=ctx.worker, registration=book["registration"], seconds=seconds,
                            reserve=(seconds+1)/3600 if job["backend"] == "npu" else 0,
                            deadline=time.time()+seconds+300)
-        service._signed(ctx, "reserve-"+key, reservation, exclusive=True)
+        if backend:
+            reservation["ticket"] = ctx.ticket
+            reservation["dispatch_until"] = time.time()+60
+            book.setdefault("used", {})[ctx.ticket] = key
+        else:
+            service._signed(ctx, "reserve-"+key, reservation, exclusive=True)
         pending[key] = reservation
         ctx.pair = book["proposal"]["pair"]
         return reservation
@@ -256,6 +360,9 @@ def settle(ctx, book, reservation, log):
 def run(record, args):
     """每个获准卡位一个常驻进程。进程间只交换受保护的签名账目，不执行外部命令或配方。"""
     ctx = prepare(record, args)
+    if hasattr(ctx, "backend"):
+        from launcher import dispatch
+        return dispatch.run(ctx, args)
     if not idle(ctx):
         return dict(state="blocked", code="RESOURCE_LIMIT_EXCEEDED", training_authorized=False)
     if args.preflight:
@@ -275,7 +382,7 @@ def _status(book):
     return dict(state="stopped" if book["stop"] in (
         "development_target", "plateau", "round_limit", "space_exhausted", "budget") else "blocked",
         reason=book["stop"], trials=book["trials"], card_hours=book["hours"],
-        pending=len(book["pending"]), rounds=len(book["history"]), queries=book["queries"],
+        pending=len(book["pending"]), rounds=len(book["history"])+book["budget"].get("prior_rounds", 0), queries=book["queries"],
         promoted=False)
 
 

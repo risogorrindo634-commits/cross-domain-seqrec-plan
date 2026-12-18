@@ -131,7 +131,7 @@ def _compare(paths, catalog, template, body, files, status):
 def handle(record, request, files):
     from launcher import round_jobs
     from panel_io import integrity
-    from rsi.schema import plain, read
+    from rsi.schema import plain, read, file_hash
 
     template = record.get("template", record)
     _check(request["approval"] == core.record_digest(record) and template["expires"] > time.time())
@@ -143,6 +143,8 @@ def handle(record, request, files):
            and checked.env.profile == "external" and checked.contract.version == "1.3"
            and checked.protected.version == template["protected_version"]
            and integrity.sha256_file(integrity.repo_root() / integrity.PROTECTED_SUMS) == template["protected_sha256"])
+    if record["schema_version"] == "m9-campaign-v2":
+        _check(file_hash(paths["catalog"]) == template["catalog_sha256"])
     catalog = read(paths["catalog"])
     body = request["body"]
     if not files:
@@ -173,8 +175,12 @@ def main():
     args = parser.parse_args()
     _check(sys.flags.isolated and os.geteuid() != 0 and "rsi" not in sys.modules
            and args.exec_uid > 0 and args.exec_uid not in (args.issuer_uid, os.geteuid()))
-    service.wait_for(args.proof, time.monotonic() + args.wait_seconds)
+    deadline = time.monotonic() + args.wait_seconds
+    service.wait_for(args.approval, deadline)
+    service.wait_for(args.proof, deadline)
     record = service.approved(args.approval, args.proof, args.issuer_uid)
+    if record["schema_version"] == "m9-campaign-v2":
+        _check(record["workers"][0]["host"] == os.uname().nodename)
     path = Path(record["paths"]["planner"])
     service.planner(path, record["planner_sha256"])
     sys.path.insert(1, str(path))
@@ -196,6 +202,7 @@ def main():
                 with conn:
                     try:
                         conn.settimeout(max(1, expires - time.time()))
+                        _check(service.approved(args.approval, args.proof, args.issuer_uid) == record)
                         serve_one(conn, args.exec_uid, record)
                     except Exception as error:
                         print(f"02§6：独立评测拒绝请求，{error}", file=sys.stderr)

@@ -77,7 +77,11 @@ def request(ctx, job):
         require(ParquetSource(panels[0]).eval_users_sha256(TASK) == job["eval_users_sha256"],
                 "01§8：推理前名单摘要不符")
     expected = job["view_sha256"] if train else [job["view_sha256"]]
-    require([view_digest(p) for p in panels] == expected, "01§10：冻结视图漂移")
+    checked = getattr(ctx, "checked_views", {})
+    for panel, required in zip(panels, expected, strict=True):
+        if panel not in checked:
+            checked[panel] = view_digest(panel)
+        require(checked[panel] == required, "01§10：冻结视图漂移")
     return core.LaunchRequest(role=job["role"], task=TASK, panels=panels, formal=True,
                               out=directory / "outputs" / job["fingerprint"], key=ctx.key,
                               registry=directory / "registry", seed=job["seed"] if train else None,

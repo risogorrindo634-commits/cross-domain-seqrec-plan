@@ -95,7 +95,8 @@ def test_exclusive_delivery(tmp_path):
     assert schema.read(path) == dict(a=1) and path.stat().st_nlink == 1
 
 
-def test_intake_issue_and_automatic_start(data, monkeypatch):
+@pytest.mark.parametrize("pool", [False, True])
+def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     base = data.out.parent
     paths = {k: str(base / k) for k in ("state", "work", "trust", "inbox")}
     paths.update(code=str(data.settings["code"]), planner=str(guard.SOURCE))
@@ -129,6 +130,11 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
                 planner_sha256="d"*64, key_sha256=hashlib.sha256(key.read_bytes()).hexdigest(),
                 paths=paths, template=dict(site=site, round_id="first", max_card_hours=8,
                                           expires=4102444800, memory_bytes=2**36), budget=budget, workers=[worker])
+    if pool:
+        budget.update(prior_rounds=0, goal_sha256="a"*64, classes_sha256="b"*64)
+        spec.update(schema_version="m9-intake-v2", workers=[
+            dict(worker, slot="cpu", lease=None, acceptance=str(base/"cpu")),
+            worker, dict(worker, host="other", acceptance=str(base/"other"), lease=str(base/"other-lease"))])
     schema.save(args.spec, spec)
     monkeypatch.setattr(intake, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
     monkeypatch.setattr(intake, "_trusted", lambda p: p.read_bytes())
@@ -150,8 +156,8 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
         info = original(path, *a, **kw)
         if path in (Path(paths["state"]), Path(paths["inbox"])):
             return SimpleNamespace(st_uid=uid+2, st_nlink=info.st_nlink, st_mode=info.st_mode)
-        if path in (accepted, approval, proof, data.out, issued, seal.draft, key, args.authority):
-            owner = 0 if path == accepted else uid if path in (data.out, seal.draft) else uid+2 if path == key else uid+1
+        if path in (accepted, base/"cpu", approval, proof, data.out, issued, seal.draft, key, args.authority):
+            owner = 0 if path in (accepted, base/"cpu") else uid if path in (data.out, seal.draft) else uid+2 if path == key else uid+1
             return SimpleNamespace(st_uid=owner,
                                    st_nlink=info.st_nlink, st_mode=info.st_mode)
         return info
@@ -164,6 +170,9 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
     schema.save(accepted, dict(env_id=release["env_id"], protected_sha256=release["protected_sha256"],
                                study_sha256=frozen["study_sha256"], isolation=True, canaries=True,
                                reproducibility=True, exclusive_slot=3))
+    if pool:
+        # 复核前允许全部节点离线。此时现场仍只有不含主机名的旧证明。
+        assert schema.read(data.out/"draft.json")["schema_version"] == "m9-campaign-v2"
     args.review.write_text("0"*64+"\n")
     with pytest.raises(schema.Blocked, match="复核"):
         intake.prepare(args)
@@ -189,6 +198,14 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
     result = issuer.issue(seal)
     assert issuer.issue(seal) == result
     role[0] = uid+2
+    if pool:
+        from test_m9_mandate import register
+        assert not proof.exists()
+        with pytest.raises(core.LaunchError):
+            service.verify(approval, args.authority, key, uid+1)
+        role[0] = uid
+        proof = register(base / "control", schema.read(approval))
+        role[0] = uid+2
     signed = service.verify(approval, proof, key, uid+1)
     assert result["authorization_sha256"] == schema.digest(signed)
     assert signed["signature"] == core.sign(draft, args.authority.read_bytes())
@@ -210,20 +227,36 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
     monkeypatch.setattr(judge.Client, "preflight", preflight)
     def execute(record, options):
         ctx = campaign.prepare(record, options)
+        if pool:
+            assert ctx.pin == proof and (ctx.judge is not None) == options.schedule
         assert ctx.tune["study_sha256"] == frozen["study_sha256"]
         assert ctx.permit["authorization_sha256"] == result["authorization_sha256"]
         calls.append(record)
         return dict(state="stopped")
 
     monkeypatch.setattr(campaign, "run", execute)
-    argv = ["service", "--slot", "3", "--approval", str(approval), "--proof", str(proof),
-            "--issuer-uid", str(uid+1), "--eval-uid", str(uid+3), "--eval-socket", str(endpoint),
-            "--key", str(key), "--wait-seconds", "1"]
+    common = ["--approval", str(approval), "--authority", str(proof), "--issuer-uid", str(uid+1),
+              "--key", str(key), "--wait-seconds", "1"]
+    evaluation = ["--eval-uid", str(uid+3), "--eval-socket", str(endpoint)]
+    argv = ["service", "--slot", "3", *common, *([] if pool else evaluation)]
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[],
                                                         stderr=sys.stderr))
     monkeypatch.setattr(service.time, "sleep", lambda _: Path(worker["lease"]).touch())
+    if pool:
+        assert service.main() == 2 and not calls
+        wrong = campaign.station(signed["template"], signed["workers"][2])
+        schema.save(accepted, wrong, replace=True)
+        assert service.main() == 2 and not calls
+        schema.save(accepted, campaign.station(signed["template"], worker), replace=True)
+        assert not (base/"cpu").exists() and not (base/"other").exists()
     assert service.main() == 0 and calls == [signed]
+    if pool:
+        schema.save(base/"cpu", campaign.station(signed["template"], signed["workers"][0]))
+        monkeypatch.setattr(sys, "argv", ["service", "--schedule", *common])
+        assert service.main() == 2 and calls == [signed]
+        monkeypatch.setattr(sys, "argv", ["service", "--schedule", *common, *evaluation])
+        assert service.main() == 0 and calls.pop() == signed
     approval.chmod(0o600)
     schema.save(approval, dict(signed, budget=dict(budget, rounds=21)), replace=True)
     assert service.main() == 2 and calls == [signed]

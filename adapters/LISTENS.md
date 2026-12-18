@@ -15,7 +15,7 @@ python -m adapters.panels "$WEEKLY" "$I" 500m --detail listens
 | E | I | listen_E | 增加按顺序共享的事件编码器 |
 | I | I | listen_I | 再加入端到端学习的曲目向量 |
 
-以上为 500M 的原单窗实验。[五窗事件输入与同输入树](../doc/archive/YAMBDA.md#五窗事件输入与同输入树)另支持 500M 与 5B 的 `--detail listens --joint`。树使用 `gbdt.joint`，在调参与三次正式拟合中都将曲目位置登记为类别。跨周的相同余数在树中占不同列，网络则共享查表。
+以上为 500M 的原单窗实验。[五窗事件输入与同输入树](https://github.com/risogorrindo634-commits/panel-lab/blob/4ff3850/YAMBDA.md#五窗事件输入与同输入树)另支持 500M 与 5B 的 `--detail listens --joint`。树使用 `gbdt.joint`，在调参与三次正式拟合中都将曲目位置登记为类别。跨周的相同余数在树中占不同列，网络则共享查表。
 
 ## 事件和曲目
 

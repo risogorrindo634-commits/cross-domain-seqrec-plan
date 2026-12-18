@@ -96,6 +96,10 @@ def test_signed_query_over_local_socket(prepared_service, monkeypatch, tmp_path)
     monkeypatch.setattr(integrity, "sha256_file", lambda p: record["protected_sha256"]
                         if p.name == integrity.PROTECTED_SUMS else real_hash(p))
     monkeypatch.setattr(judge, "_peer", lambda *_: None)
+    # 资源池按外层审批核对，目录清单也在该审批中冻结。
+    template = dict(record, catalog_sha256=schema.file_hash(paths["catalog"]))
+    campaign = dict(schema_version="m9-campaign-v2", paths=record["paths"], template=template)
+    ctx.judge.approval = schema.digest(campaign)
     monkeypatch.chdir(tmp_path)
     ctx.judge.path = Path("local")
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server, ThreadPoolExecutor(1) as pool:
@@ -105,7 +109,7 @@ def test_signed_query_over_local_socket(prepared_service, monkeypatch, tmp_path)
 
         def respond():
             with server.accept()[0] as conn:
-                judge.serve_one(conn, 123, record)
+                judge.serve_one(conn, 123, campaign)
 
         future = pool.submit(respond)
         try:
@@ -119,6 +123,10 @@ def test_signed_query_over_local_socket(prepared_service, monkeypatch, tmp_path)
             future.result()
     assert result["registrable"] and result["judgement"]["n_pairs"] == 3
     assert all(len(a["runs"]) == 3 for a in result["access"])
+    changed = dict(campaign, template=dict(template, catalog_sha256="0"*64))
+    with pytest.raises(core.LaunchError):
+        judge.handle(changed, dict(approval=schema.digest(changed),
+                     body=dict(catalog=schema.digest(catalog), truth=template["truth_sha256"])), [])
     # 调用者改掉已签的预测时，未连接评测端就拒绝。
     (paths["state"] / "outputs/candidate17/result_0.csv").write_text("changed")
     with pytest.raises(schema.Blocked, match="读取记录"):

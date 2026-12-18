@@ -303,3 +303,16 @@ def test_reject_python_disguised_as_recipe(repo):
     _commit(repo)
     with pytest.raises(ValueError, match="00§6"):
         bundle.source(repo, "HEAD")
+
+
+def test_queue_policy_delivery(repo):
+    """00§5.1：只交付已登记的声明文件，不放宽到任意启动器数据。"""
+    directory = repo/"launcher"
+    directory.mkdir(exist_ok=True)
+    (directory/"queue.json").write_bytes(b'{"order":"listed","backoff":30}')
+    _commit(repo)
+    assert "launcher/queue.json" in bundle.source(repo, "HEAD")[1]
+    (directory/"extra.json").write_bytes(b'{}')
+    _commit(repo)
+    with pytest.raises(ValueError, match="00§6"):
+        bundle.source(repo, "HEAD")

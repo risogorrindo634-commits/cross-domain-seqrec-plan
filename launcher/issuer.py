@@ -30,7 +30,7 @@ def issue(args):
             or intake._trusted(args.review) != (core.record_digest(draft) + "\n").encode()):
         raise core.LaunchError("00§5：草案与独立复核不符")
     template = draft.get("template", draft)
-    if (draft["schema_version"] not in ("m9-campaign-v1", "m9-independent-first-v1")
+    if (draft["schema_version"] not in ("m9-campaign-v1", "m9-campaign-v2", "m9-independent-first-v1")
             or type(template["expires"]) is not int or template["expires"] <= time.time()
             or any(os.access(draft["paths"][k], bit) for k in ("truth", "vault") for bit in (os.R_OK, os.X_OK))):
         raise core.LaunchError("00§4、03§4：审批无效、过期或签发端可访问评测数据")
@@ -47,7 +47,8 @@ def issue(args):
     if record != signed or not hmac.compare_digest(record["signature"], core.sign(record, secret)):
         raise core.LaunchError("00§5：审批原件或签名不符")
     stamp = core.record_digest(record)
-    intake._publish(out / "verified.json", stamp)
+    if draft["schema_version"] != "m9-campaign-v2":
+        intake._publish(out / "verified.json", stamp)
     return dict(state="issued", authorization_sha256=stamp)
 
 

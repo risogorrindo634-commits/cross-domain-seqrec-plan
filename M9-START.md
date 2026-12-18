@@ -22,7 +22,7 @@ base="$(mktemp -d)"
 python3 -m rsi.cli drill --base "$(cd "$base" && pwd -P)"
 ```
 
-默认跑两步，共 12 次试验训练、24 次无标签推理、4 次逐期比较和 2 份草稿。自检单独记录。完成后查看输出中的看板路径，待结算应为零。[分步命令](doc/operations/M9-REFERENCE.md#拆开查看本地演练)只在排查时使用。
+默认跑两步，共 12 次试验训练、24 次无标签推理、4 次逐期比较和 2 份草稿。自检单独记录。完成后查看输出中的看板路径，待结算应为零。
 
 ## 一次批准多轮额度
 
@@ -30,10 +30,10 @@ python3 -m rsi.cli drill --base "$(cd "$base" && pwd -P)"
 
 1. 按[部署说明](DEPLOY.md)安装 1.3 外网包，完成下方预检。
 2. 按[准备手册](doc/operations/M9-DATA.md)生成五个训练窗和两个判定窗。将 `export`、`truth`、`vault` 三个路径直接写入准备计划，无需重排文件。
-3. 由部署系统按[执行手册](doc/operations/M9-SERVICE.md#自动冻结签批与启动)启动服务。准备端自动冻结，独立复核和设备验收材料到齐后签发。执行端等待评测服务和独占租约，登记后调度训练、推理和双期评测。
-4. 从 `inbox/round-N.json` 查看逐轮反馈。剩余额度、到期时间和停止条件由执行端检查。材料不一致或结算中断时按[恢复说明](doc/operations/M9-SERVICE.md#运行与恢复)核账，保留原件。
+3. 新研究统一用[资源池 v2](doc/operations/M9-SERVICE.md)，单轮设 `rounds=1`。独立复核后自动签发并登记预算。设备按需接入，无需等所有卡上线。
+4. 查看 `inbox/round-N.json` 的逐轮反馈。中断后按[恢复说明](doc/operations/M9-SERVICE.md#运行与恢复)核账。
 
-当前只支持开发研究。真实锁定查询、自动晋级和融合搜索尚未开放。旧工作目录按[单轮交接](doc/operations/M9-REFERENCE.md#同一轮材料到达后自动接续)续办。需要核对[开发反馈](doc/operations/M9-REFERENCE.md#将整轮开发汇总写成可复核草稿)或[后续实验提案](doc/operations/M9-REFERENCE.md#根据开发反馈提出下一组单网假设)时另查对应章节。
+旧授权在原版本继续，不能与新版本共用余额。真实锁定查询、自动晋级和融合搜索尚未开放。
 
 ## 独立安装与正式预检
 
