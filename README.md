@@ -43,7 +43,7 @@
 | [m8-original](https://github.com/risogorrindo634-commits/panel-lab/tree/m8-original) | M8 历史 | 只复现旧批次与[历史预算](YAMBDA.md#在同一轮累计试验次数和卡时)，不随模型包交付 |
 | [`model/`](./model/) | M4 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
 | `train.py` / `predict.py` | M3 | 03 §1 的两个入口；`train_report.json` 与 `predict_report.json` |
-| [`launcher/`](./launcher/) | 受保护 | 03§1.1 的启动器：只收隔离视图，生成并签名 `access_log.json`，登记试验与卡时，封存产物（`python3 -m launcher`） |
+| [`launcher/`](./launcher/) | 信任内核受保护 | 队列顺序及退避在普通文件 [queue.json](launcher/queue.json) 配置。03§1.1 内核只收隔离视图，生成并签名 `access_log.json`，登记试验与卡时，封存产物（`python3 -m launcher`） |
 | [`recipes/`](./recipes/) | M3 | 超参数和训练流程（只有 JSON，白名单里没有 yaml）；`auto/` 留给 M9 |
 | [`tests/`](./tests/) | — | 校验器每条规则一个反例；02 §8 的七个判定样例加三个前提样例全部复现 |
 
