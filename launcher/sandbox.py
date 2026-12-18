@@ -27,6 +27,9 @@ class Sandbox:
                          "ASCEND_AICPU_PATH", "ASCEND_TOOLKIT_HOME", "OMP_NUM_THREADS"}:
                 raise LaunchError("03§1：隔离环境字段未获准")
             args.extend(["--setenv", k, v])
+        # 03§1.1：隔离视图没有系统账号表。给 PyTorch 缓存固定的非敏感用户名，
+        # 避免 getpass.getuser() 查询宿主账号；不接受调用方覆盖或挂载账号表。
+        args.extend(["--setenv", "USER", "m9-worker"])
         for name in ("HOME", "TMPDIR"):
             args.extend(["--setenv", name, str(req.out)])
         if self.devices:

@@ -184,11 +184,12 @@ def test_sandbox_clears_environment_before_start(case, monkeypatch, tmp_path):
         assert "--clearenv" not in argv and "--unshare-all" in argv
         assert "host-only" not in argv and "--share-net" not in argv
         assert {argv[i+1]: argv[i+2] for i, arg in enumerate(argv) if arg == "--setenv"} == {
-            "OMP_NUM_THREADS": "1", "HOME": str(req.out), "TMPDIR": str(req.out),
+            "OMP_NUM_THREADS": "1", "USER": "m9-worker", "HOME": str(req.out), "TMPDIR": str(req.out),
             "ASCEND_RT_VISIBLE_DEVICES": "7"}
         raise subprocess.TimeoutExpired(argv, 1)
 
     monkeypatch.setenv("M9_PRIVATE_TEST", "host-only")
+    monkeypatch.setenv("USER", "host-only")
     monkeypatch.setattr(subprocess, "run", run)
     assert sandbox.run(["python"], req, case.paths["code"]).returncode == 124
     assert len(calls) == 1
