@@ -4,7 +4,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 
 
 def api(path, *, pages=False, **fields):
@@ -40,18 +39,16 @@ def prepare(number, base, head):
 
 
 def site_receipt(number, base, head):
-    """只接受固定验收账号在本次提交上发布的最新结论。"""
-    identity = os.getenv("SITE_AUDITOR_ID")
-    if not identity or not identity.isdecimal() or identity == str(api(f"pulls/{number}")["user"]["id"]):
+    """00§4：只接受同一次工作流中独立验收任务对当前版本的证明。"""
+    try:
+        proof = json.loads(os.getenv("SITE_RECEIPT", ""))
+        env_id, link = proof["env_id"], proof["evidence"]
+        if (proof["success"] is True and proof["repo"] == os.environ["GITHUB_REPOSITORY"]
+                and proof["pr"] == number and proof["base"] == base and proof["head"] == head
+                and re.fullmatch("[a-f0-9]{64}", env_id) and re.fullmatch(r"https://[^/\s]+\S*", link)):
+            return f"现场环境 {env_id}，证据 {link}"
+    except (ValueError, KeyError, TypeError):
         return None
-    for item in api(f"commits/{head}/statuses?per_page=100", pages=True):
-        if item["context"] == f"site/{number}/{base}":
-            if (item["state"] == "success" and str(item["creator"]["id"]) == identity
-                    and re.fullmatch("[a-f0-9]{64}", item["description"] or "")
-                    and (item["target_url"] or "").startswith("https://")):
-                return f"现场环境 {item['description']}，证据 {item['target_url']}"
-            break
-    return None
 
 
 def decision(level, report, number, base, head):
@@ -78,13 +75,7 @@ def decision(level, report, number, base, head):
 
 def publish(number, base, head):
     level = os.environ["LEVEL"] if os.environ["INSPECT"] == "success" else "error"
-    # 等待并行的现场验收，不重复调用审计模型。缺配置时直接报告。
-    deadline = time.monotonic() + 1800
-    while True:
-        ok, detail = decision(level, os.getenv("REPORT", ""), number, base, head)
-        if ok is not None or not os.getenv("SITE_AUDITOR_ID") or time.monotonic() >= deadline:
-            break
-        time.sleep(60)
+    ok, detail = decision(level, os.getenv("REPORT", ""), number, base, head)
     if not current(api(f"pulls/{number}"), base, head):
         raise SystemExit("00§5.2：审批对象变化，原结论失效")
     run = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"

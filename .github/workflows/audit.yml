@@ -58,8 +58,28 @@ jobs:
              "properties":{"verdict":{"type":"string","enum":["pass","site","reject","insufficient"]},
              "summary":{"type":"string"}}}
 
-  publish-review:
+  # 00§4：一次性隔离 Runner 只接收部署方的只读证明，不检出候选，不持有仓库权限。
+  site:
     needs: inspect
+    if: >-
+      vars.SITE_RUNNER != '' && needs.inspect.outputs.report != '' &&
+      (fromJSON(needs.inspect.outputs.report).verdict == 'site' ||
+       (needs.inspect.outputs.level == 'site' && fromJSON(needs.inspect.outputs.report).verdict == 'pass'))
+    runs-on: [self-hosted, linux, "${{ vars.SITE_RUNNER }}"]
+    permissions: {}
+    outputs:
+      receipt: ${{ steps.verify.outputs.receipt }}
+    steps:
+      - id: verify
+        shell: bash
+        run: |
+          file=${PANEL_SITE_RECEIPT:?缺少部署方验收证明}
+          test -f "$file" && test ! -L "$file" && test ! -w "$file" && test "$(stat -c %u "$file")" = 0 || exit 1
+          receipt=$(jq -cse 'select(length == 1) | .[0] | {repo,pr,base,head,success,env_id,evidence}' < "$file")
+          echo "receipt=$receipt" >> "$GITHUB_OUTPUT"
+
+  publish-review:
+    needs: [inspect, site]
     if: always() && needs.inspect.outputs.level != ''
     runs-on: ubuntu-latest
     permissions:
@@ -77,5 +97,5 @@ jobs:
           LEVEL: ${{ needs.inspect.outputs.level }}
           REPORT: ${{ needs.inspect.outputs.report }}
           INSPECT: ${{ needs.inspect.result }}
-          SITE_AUDITOR_ID: ${{ vars.SITE_AUDITOR_ID }}
+          SITE_RECEIPT: ${{ needs.site.result == 'success' && needs.site.outputs.receipt || '' }}
         run: python3 .github/audit.py publish

@@ -11,7 +11,7 @@ audit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
 PR = ("92", "a"*40, "b"*40)
 PASS = '{"verdict":"pass","summary":"独立反例通过"}'
-OPEN = dict(state="open", draft=False, head=dict(sha=PR[2]), base=dict(ref="main", sha=PR[1]), user=dict(id=8))
+OPEN = dict(state="open", draft=False, head=dict(sha=PR[2]), base=dict(ref="main", sha=PR[1]))
 
 
 @pytest.mark.parametrize("level,report", [
@@ -38,24 +38,21 @@ def test_stale_never_posts(monkeypatch, change):
         audit.publish(*PR)
 
 
-def test_site_identity_and_binding(monkeypatch):
-    monkeypatch.setenv("SITE_AUDITOR_ID", "7")
-    valid = dict(context="site/92/"+PR[1], state="success", creator=dict(id=7),
-                 description="f"*64, target_url="https://example.org/receipt")
-    statuses = [valid]
-    monkeypatch.setattr(audit, "api", lambda path, **kw: OPEN if path.startswith("pulls/") else statuses)
-    assert audit.decision("site", PASS, *PR)[0]
-    for change in (dict(state="failure"), dict(creator=dict(id=8)), dict(context="site/93/"+PR[1]),
-                   dict(context="site/92/"+"c"*40), dict(description=""), dict(target_url=None)):
-        statuses[:] = [dict(valid, **change)]
-        assert not audit.decision("site", PASS, *PR)[0]
-        assert not audit.decision("protected", PASS.replace("pass", "site"), *PR)[0]
-    statuses[:] = [dict(valid, state="failure"), valid]
-    assert not audit.decision("site", PASS, *PR)[0]
+def test_site_receipt(monkeypatch):
+    monkeypatch.setenv("GITHUB_REPOSITORY", "test/panel")
+    valid = dict(repo="test/panel", pr=PR[0], base=PR[1], head=PR[2], success=True,
+                 env_id="f"*64, evidence="https://example.org/receipt")
+    for level, report in (("site", PASS), ("protected", PASS.replace("pass", "site"))):
+        monkeypatch.setenv("SITE_RECEIPT", json.dumps(valid))
+        assert audit.decision(level, report, *PR)[0]
+        for change in (dict(repo="other/panel"), dict(pr="93"), dict(base="c"*40), dict(head="c"*40),
+                       dict(success=False), dict(success=1), dict(env_id=""), dict(evidence="https://"), None):
+            monkeypatch.setenv("SITE_RECEIPT", json.dumps(dict(valid, **change)) if change else "")
+            assert audit.decision(level, report, *PR)[0] is None
 
 
 @pytest.mark.parametrize("level,report,approved", [
-    ("ordinary", "", True), ("protected", PASS, True), ("protected", "", False), ("owner", PASS, False),
+    ("site", PASS, False), ("ordinary", "", True), ("protected", PASS, True), ("protected", "", False), ("owner", PASS, False),
 ])
 def test_review_and_status(monkeypatch, level, report, approved):
     writes = []
