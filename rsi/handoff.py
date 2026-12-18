@@ -27,9 +27,9 @@ def _policy(ok, why):
 def _external(code, trust):
     """先由既有预检核验两包、可信副本、摘要、解释器和运行环境。"""
     report, version, env = guard.preflight(code, formal=True, trust=trust)
-    _policy(report["status"] == "verified" and report["contract"]["version"] == "1.1"
+    _policy(report["status"] == "verified" and report["contract"]["version"] == "1.2"
             and report["env"]["profile"] == "external" and report["env"]["env_id"] == env,
-            "仅接收 1.1 外网版")
+            "仅接收 1.2 外网版")
     _, lock, protected = guard._attachments()
     package = report["protected"]["version"]
     # 测试维护副本也可以通过完整性检查。测试代签永远不能被调用方用来申请真实研究。

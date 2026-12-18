@@ -174,7 +174,7 @@ def training(folder: Path, policy: dict, plan: dict, recipe: dict, seed: int) ->
     check_schedule(report, plan["train"], task, seed)
     _projected_heads(plan["train"], report, recipe)
     panels = {v["panel"]: v["contract_version"] for v in plan["train"]}
-    premise(config["contract_target"] == report["contract_target"] == "1.1"
+    premise(config["contract_target"] == report["contract_target"] == "1.2"
             and config["panel_contract_versions"] == report["panel_contract_versions"] == panels
             and [(a["panel"], a["view_sha256"]) for a in report["anchors"]]
             == [(v["panel"], v["view_sha256"]) for v in plan["train"]], "面板版本或训练视图摘要不同")
