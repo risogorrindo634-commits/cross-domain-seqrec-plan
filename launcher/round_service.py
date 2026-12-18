@@ -11,7 +11,7 @@ from pathlib import Path
 import time
 from types import SimpleNamespace
 
-from launcher import core, round_jobs
+from launcher import control, core, round_jobs
 from launcher.sandbox import Sandbox
 from panel_io import integrity
 from rsi import first_round, guard, handoff, notes, study
@@ -42,7 +42,7 @@ def _prepare(record, args):
     require(all(original == str(resolved) or Path(original).parts in ((os.sep, "lib"), (os.sep, "lib64"))
                 for original, resolved in zip(site["runtime"], runtime, strict=True)),
             "03§1：未经批准的运行时路径别名")
-    guard.disjoint(*paths.values(), args.approval, args.key, args.authority, *runtime)
+    guard.disjoint(*paths.values(), args.approval, args.key, args.authority, args.control, *runtime)
     require(all(len(p.parts) > 1 and p.exists() and not os.access(p, os.W_OK) and p.parts[1] not in ("dev", "proc", "sys", "run")
                 for p in runtime) and file_hash(Path(site["bwrap"])) == valid_hash(site["bwrap_sha256"]),
             "03§1：隔离程序或运行库不可信")
@@ -84,7 +84,7 @@ def _prepare(record, args):
             and not state.stat().st_mode & 0o077 and not inbox.stat().st_mode & 0o022,
             "00§5：账本、请求或投递目录权限不符")
     return SimpleNamespace(record=record, paths=paths, key=args.key, permit=permit, settings=settings, tune=graph,
-                           npu=npu, cann=cann)
+                           npu=npu, cann=cann, control=plain(args.control))
 
 
 def _signed(ctx, name, body, *, exclusive=False):
@@ -222,8 +222,25 @@ def _run(ctx, graph, registration, *, settled_only=False):
     return packet
 
 
+def _halted(ctx):
+    """03§4.2@1.2：发起新任务前核对授权状态。撤销记进签名原件，之后文件改回 active 也不再启动。"""
+    if (ctx.paths["state"] / "revoked.json").exists():
+        return dict(state="stopped", reason="revoked")
+    current = control.state(ctx.control, ctx.permit["authorization_sha256"])
+    if current == "revoked":
+        _signed(ctx, "revoked", dict(reason="03§4.2@1.2：研究负责人撤销授权"), exclusive=True)
+        return dict(state="stopped", reason="revoked")
+    if current == "paused":
+        return dict(state="paused")
+    return None
+
+
 def _step(ctx):
     inbox, work, state = (ctx.paths[k] for k in ("inbox", "work", "state"))
+    # 单轮的阶段在本进程内同步执行，暂停只能挡住下一次发起；已在跑的阶段照常结算。
+    halted = _halted(ctx)
+    if halted:
+        return halted
     if not (inbox / "allocation.json").exists():
         _first(ctx)
     else:
@@ -275,6 +292,8 @@ def _step(ctx):
 
 def advance(record, args):
     ctx = _prepare(record, args)
+    # 预检也核对授权状态文件可读且绑定本次审批，缺件不留到开跑时才发现（03§4.2@1.2）。
+    control.state(ctx.control, ctx.permit["authorization_sha256"])
     fd = os.open(ctx.paths["state"], os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

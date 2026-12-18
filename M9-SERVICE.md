@@ -67,8 +67,14 @@ state 为专用持久目录，服务账号所有、0700。inbox 由该账号独�
 
 ```bash
 "$PYTHON" -IB -c 'import sys; sys.path.insert(0,sys.argv.pop(1)); from launcher.service import main; sys.exit(main())' \
-  "$CODE" --approval "$APPROVAL" --authority "$APPROVAL_KEY" --key "$RECORD_KEY" --preflight
+  "$CODE" --approval "$APPROVAL" --authority "$APPROVAL_KEY" --key "$RECORD_KEY" --control "$CONTROL" --preflight
 ```
+
+`CONTROL` 是研究负责人授权状态的受信只读投递路径（03§4.2@1.2，`launcher/control.py`），与复核确认走同一通道。内容为规范 JSON 加一个换行：`schema_version` 为 `m9-authority-control-v1`，`authorization_sha256` 为本次审批的摘要，`state` 取 `active`、`paused` 或 `revoked`。
+
+- 执行端每次发起新任务前读取。`paused` 停发新任务，在途任务照常结算；改回 `active` 自动恢复，不需重启。
+- `revoked` 写进执行端的签名原件，之后改回 `active` 也不再启动，须重新授权。
+- 文件缺失、不可信、格式不符或绑定的不是本次审批，按证据缺失停发。
 
 | 调用时已有的请求 | 服务动作 | 宿主动作 |
 | --- | --- | --- |
@@ -107,10 +113,11 @@ state 为专用持久目录，服务账号所有、0700。inbox 由该账号独�
 
 ```bash
 "$PYTHON" -IB -c 'import sys; sys.path.insert(0,sys.argv.pop(1)); from launcher.service import main; sys.exit(main())' \
-  "$CODE" --approval "$APPROVAL" --authority "$APPROVAL_KEY" --key "$RECORD_KEY" --slot "$SLOT" --preflight
+  "$CODE" --approval "$APPROVAL" --authority "$APPROVAL_KEY" --key "$RECORD_KEY" --control "$CONTROL" \
+  --slot "$SLOT" --preflight
 ```
 
-- 每次领取前检查签名账本、轮次、试验次数、到期时间、并发、单轮及累计卡时。每个 NPU 任务按超时秒数加一秒预留。启动器实测计费。失败占名额。超时或回执异常停发，已运行任务仍可结算。未结算预留保留，超过任务时限加 300 秒停止发新任务，禁止自动重试。不得删除锁文件来恢复。
+- 每次领取前检查授权状态（暂停或撤销即停发）、签名账本、轮次、试验次数、到期时间、并发、单轮及累计卡时。每个 NPU 任务按超时秒数加一秒预留。启动器实测计费。失败占名额。超时或回执异常停发，已运行任务仍可结算。未结算预留保留，超过任务时限加 300 秒停止发新任务，禁止自动重试。不得删除锁文件来恢复。
 - `campaign.lock` 同时保存签名追加链，`campaign.json` 为最后签名快照。任务图、预留、结算、问题和反馈各有独立原件。断链、回滚或写入中断须由独立方复核。每轮向 inbox 投递 `round-N.json`。packet.usage 表示完整比较图所引用的资源，包含复用的 CPU 任务，跨轮累计读取 summary 和账本，禁止对 packet.usage 直接相加。
 - 首轮固定训练侧获选树。后续复用验签后的树权重和预测。按两期两种树对照中最低的 evaluator 报告 ΔAUC 选择开发父候选，同步改变两臂一个参数，保留有无 MoE 的消融。变更范围仅为宽度、丢弃率、学习率、层数、权重衰减和轮数。训练不接收树分数。逐期反馈供探索，不能替代独立锁定判定。
 - 最弱项严格大于 0.200、基线后连续五轮未刷新最佳值、轮数或资源用尽、无剩余配方时停止。任何硬闸门异常须查看 blocked 或非零退出码，核对未结算任务。没有自动晋级、修改审批、追加预算或提交代码的入口。
@@ -153,11 +160,11 @@ state 为专用持久目录，服务账号所有、0700。inbox 由该账号独�
 
 1. 准备账号自动生成 snapshot 和 freeze.json，后者仅含摘要、版本和锚点信息。独立验收方依据该批次生成上文定义的每卡验收文件。不得用模拟文件或过往其他版本的记录代替。
 2. 准备账号核验后投递 draft.json，输出 review_sha256。独立审计方核对冻结的来源、版本、窗序、内容摘要和范围（00§5.1@1.2）；预算和设备由执行与评测服务按研究负责人的授权自动核对（03§4.2@1.2）。复核通过后由部署方的独立流程将 draft.json 规范 JSON 字节的 SHA-256 小写十六进制和一个 LF 投递到 REVIEW。摘要计算不含文件末尾的 LF。禁止把准备账号打印的值自动回写成独立确认。
-3. 服务重新核对，使用审批密钥生成 approval.json，发出 authorization_sha256。调度方在真实独占窗口内按该摘要投递各卡位租约。不得让签发端或训练端自行声称设备已独占。
+3. 服务重新核对，使用审批密钥生成 approval.json，发出 authorization_sha256。部署方按该摘要投递状态为 `active` 的授权状态文件；调度方在真实独占窗口内按该摘要投递各卡位租约。不得让签发端或训练端自行声称设备已独占。
 4. 在各获准节点由独立执行账号预先运行下列命令。审批到达后自动验签，等待本卡租约，再进入连续服务。已有材料立即处理。仅验收可追加 --preflight。等待超时不会登记试验，须核对缺件后再启动。旧的输出文件不能被覆盖，执行端始终复查签名与账本。
 
 ```bash
 "$PYTHON" -IB -c 'import sys; sys.path.insert(0,sys.argv.pop(1)); from launcher.service import main; sys.exit(main())' \
   "$CODE" --approval "$DELIVERY/approval.json" --authority "$APPROVAL_KEY" \
-  --key "$RECORD_KEY" --slot "$SLOT" --wait-seconds "$WAIT"
+  --key "$RECORD_KEY" --control "$CONTROL" --slot "$SLOT" --wait-seconds "$WAIT"
 ```

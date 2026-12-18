@@ -6,10 +6,16 @@ import time
 
 import pytest
 
-from launcher import core, round_jobs, round_service, service
+from launcher import control, core, round_jobs, round_service, service
 from launcher.sandbox import Sandbox
 from rsi import handoff, schema, study
 from test_m9_projections import _study_params
+
+
+def set_control(path, authorization_sha256, state="active"):
+    """03§4.2@1.2：模拟部署方经受信通道投递的授权状态。受信检查本身另有反例（test_authority_control）。"""
+    schema.save(path, dict(schema_version=control.SCHEMA, authorization_sha256=authorization_sha256, state=state),
+                replace=True)
 
 
 @pytest.fixture
@@ -31,7 +37,10 @@ def case(tmp_path, monkeypatch):
                   authorization_sha256="c"*64, round_id=graph["round_id"], study_sha256=graph["study_sha256"],
                   max_card_hours=graph["max_card_hours"])
     ctx = SimpleNamespace(paths=paths, settings=settings, permit=permit, tune=graph, key=key, logs={}, queries=[],
-                          record=dict(**release, site=dict(seconds=120), expires=int(time.time())+10000))
+                          record=dict(**release, site=dict(seconds=120), expires=int(time.time())+10000),
+                          control=base / "control")
+    set_control(ctx.control, permit["authorization_sha256"])
+    monkeypatch.setattr(control, "_read", lambda p: p.read_bytes())
     monkeypatch.setattr(handoff, "_immutable", lambda p: None)
     monkeypatch.setattr(handoff, "_external", lambda *a: dict(**release, test_only=False))
     monkeypatch.setattr(round_service, "_check_site", lambda ctx: None)
@@ -339,7 +348,9 @@ def prepared_service(monkeypatch, tmp_path):
         paths[k].mkdir(mode=0o700)
     for k in ("evidence", "catalog"):
         schema.save(paths[k], settings[k])
-    args = SimpleNamespace(key=base / "key", authority=base / "authority", approval=base / "approval")
+    args = SimpleNamespace(key=base / "key", authority=base / "authority", approval=base / "approval",
+                           control=base / "control")
+    monkeypatch.setattr(control, "_read", lambda p: p.read_bytes())
     args.key.write_bytes(b"x"*32)
     args.key.chmod(0o600)
     program = base / "isolation"
@@ -356,6 +367,7 @@ def prepared_service(monkeypatch, tmp_path):
                   site=dict(runtime=[str(runtime)], bwrap=str(program), bwrap_sha256=schema.file_hash(program),
                             dev="/dev", proc="/proc", env={}, slot=0, seconds=30),
                   truth_sha256={a: snapshot_digest(paths["truth"] / a, paths["vault"] / a) for a in ("J1", "J2")})
+    set_control(args.control, schema.digest(record))
     monkeypatch.setattr(handoff, "_external", lambda *a: dict(**release, test_only=False))
     monkeypatch.setattr(guard, "SOURCE", paths["planner"])
     monkeypatch.setattr(round_service.os, "access", lambda *a: False)
@@ -493,7 +505,8 @@ def test_preflight_cli_still_checks_approval(monkeypatch, tmp_path, capsys):
     calls = []
     monkeypatch.setattr(sys, "argv", ["service", "--preflight", "--key", str(tmp_path / "key"),
                                      "--approval", str(tmp_path / "approval"),
-                                     "--authority", str(tmp_path / "authority")])
+                                     "--authority", str(tmp_path / "authority"),
+                                     "--control", str(tmp_path / "control")])
     monkeypatch.setattr(service.os, "geteuid", lambda: 12345)
     monkeypatch.setattr(service, "sys", SimpleNamespace(argv=sys.argv, flags=SimpleNamespace(isolated=True),
                                                        modules={}, path=[], stderr=sys.stderr))

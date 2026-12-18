@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from launcher import core, round_jobs, round_service as service
+from launcher import control, core, round_jobs, round_service as service
 from rsi import continuous, first_round, notes, study
 from rsi.schema import canonical, decode, digest, fields, identifier, number, plain, read, require, save
 
@@ -54,6 +54,8 @@ def prepare(record, args):
     ctx = service._prepare(first, args)
     ctx.permit["authorization_sha256"] = digest(record)
     ctx.worker, ctx.budget = worker, budget
+    # 授权状态绑定连续审批原件的摘要。缺件或绑错就不开始（03§4.2@1.2）。
+    control.state(ctx.control, ctx.permit["authorization_sha256"])
     return ctx
 
 
@@ -184,6 +186,14 @@ def _publish_round(ctx, book):
         del book["registration"]
 
 
+def _halted(ctx, book):
+    """03§4.2@1.2：暂停只停发，在途照常结算，改回 active 自动恢复；撤销写进签名账本，不可恢复。"""
+    current = control.state(ctx.control, ctx.permit["authorization_sha256"])
+    if current == "revoked":
+        book["stop"] = "revoked"
+    return current != "active"
+
+
 def claim(ctx, book):
     """训练名额先扣，卡时按超时上界预留。失败、中断或失联均不退还未核销额度。"""
     b, pending = ctx.budget, book["pending"]
@@ -194,6 +204,8 @@ def claim(ctx, book):
     service._alive(ctx)
     graph = book["graph"]
     if "registration" not in book:
+        if _halted(ctx, book):
+            return None
         needed = 30 if book["phase"] == "tune" else 6
         if (book["trials"] + needed > b["trials"]
                 or min(b["card_hours"] - book["hours"], graph["max_card_hours"]) * 3600 < 2):
@@ -208,6 +220,8 @@ def claim(ctx, book):
         _publish_round(ctx, book)
         return None
     if len(pending) >= b["cards"] or any(r["worker"] == ctx.worker for r in pending.values()):
+        return None
+    if waiting and _halted(ctx, book):
         return None
     # 训练全齐后再推理。树搜索和树推理各自只跑一次，跨轮只复核已封存的回执。
     for job in waiting:
@@ -274,7 +288,7 @@ def run(record, args):
 
 def _status(book):
     return dict(state="stopped" if book["stop"] in (
-        "development_target", "plateau", "round_limit", "space_exhausted", "budget") else "blocked",
+        "development_target", "plateau", "round_limit", "space_exhausted", "budget", "revoked") else "blocked",
         reason=book["stop"], trials=book["trials"], card_hours=book["hours"],
         pending=len(book["pending"]), rounds=len(book["history"]), queries=book["queries"],
         promoted=False)

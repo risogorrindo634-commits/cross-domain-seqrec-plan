@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from launcher import campaign as c, round_jobs
+from launcher import campaign as c, core, round_jobs
 from rsi import continuous, schema
-from test_independent_service import case, prepared_service
+from test_independent_service import case, prepared_service, set_control
 
 
 @pytest.fixture
@@ -121,6 +121,10 @@ def test_approval_and_busy_device(prepared_service, monkeypatch):
     budget = dict(budget_id="state", rounds=20, trials=144, cards=16, card_hours=160,
                   prior_trials=0, prior_card_hours=0, prior_queries=0)
     approval.update(schema_version="m9-campaign-v1", template=raw, budget=budget, workers=[node])
+    # 授权状态绑定连续审批原件，单轮审批的状态文件不能借用（03§4.2@1.2）。
+    with pytest.raises(core.LaunchError, match="不是本次审批"):
+        c.prepare(approval, args)
+    set_control(args.control, schema.digest(approval))
     ctx = c.prepare(approval, args)
     assert ctx.tune == graph
     for k, v in (("rounds", 21), ("cards", 17), ("trials", 0), ("card_hours", 161), ("budget_id", "other")):
