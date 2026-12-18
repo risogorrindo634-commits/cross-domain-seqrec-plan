@@ -65,6 +65,11 @@ def request(ctx, job):
             params = next(r["recipe"] for r in grid if r["arm"] == job["arm"])
             recipe = directory / "recipes" / (job["arm"] + ".json")
             save(recipe, params)
+        elif getattr(ctx, "pair", None):
+            # 04§4：仅落盘独立端从已签反馈重建的配方，不能让宿主传入路径或覆盖上轮。
+            params = ctx.pair[job["arm"]]
+            recipe = directory / "recipes" / (job["recipe_sha256"] + ".json")
+            save(recipe, params)
         else:
             recipe = recipes / (job["arm"] + ".json")
         require(digest(read(recipe)) == job["recipe_sha256"], "03§5：配方漂移")

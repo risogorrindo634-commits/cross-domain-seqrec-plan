@@ -1,0 +1,189 @@
+"""00§5、01§8：七个合成开发窗走真实冻结、摘要、签发与工作进程入口。"""
+
+from pathlib import Path
+import hashlib
+import os
+import shutil
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from launcher import campaign, core, freeze, intake, service
+from rsi import guard, handoff, schema
+from test_m9_development_views import make_views
+
+
+@pytest.fixture
+def data(tmp_path):
+    base = tmp_path.resolve()
+    settings = make_views(base)
+    source = base / "input"
+    source.mkdir()
+    schema.save(source / "evidence.json", settings["evidence"])
+    names = []
+    for row in settings["catalog"]["views"]:
+        name = row["anchor"]
+        names.append(name)
+        folder = "views" if row["role"] == "train" else "truth"
+        shutil.copytree(base / folder / name, source / "panel" / name)
+    shutil.copytree(base / "vault", source / "vault")
+    out = base / "delivery"
+    out.mkdir(mode=0o750)
+    args = {k: settings[k] for k in ("code", "round_id", "max_card_hours")}
+    return SimpleNamespace(source=source, out=out, root=out / "snapshot", names=names, settings=args)
+
+
+def test_freeze_and_replay(data):
+    args = data.source, data.root, data.names, data.settings
+    result = freeze.freeze(*args)
+    assert set(result["truth_sha256"]) == {"J1", "J2"}
+    assert freeze.freeze(*args) == result
+    for name in data.names:
+        path = data.root / "views" / name
+        assert (path / "labels.parquet").exists() == (name not in ("J1", "J2"))
+        assert not (path / "test_labels.parquet").exists()
+        assert not path.stat().st_mode & 0o222
+        assert not (path / "meta.json").samefile(data.source / "panel" / name / "meta.json")
+    labels = data.root / "vault/J1/test_labels.parquet"
+    labels.chmod(0o600)
+    labels.write_bytes(b"bad")
+    with pytest.raises(ValueError):
+        freeze.freeze(*args)
+
+
+@pytest.mark.parametrize("attack", ["linked", "alias", "extra", "missing", "late", "split"])
+def test_failure_does_not_publish(data, attack):
+    panel = data.source / "panel/A01"
+    labels = panel / "labels.parquet"
+    if attack == "linked":
+        os.link(labels, data.source / "alias")
+    if attack == "alias":
+        labels.unlink()
+        labels.symlink_to(data.source / "panel/R13/labels.parquet")
+    if attack == "extra":
+        (panel / "private.json").write_text("{}")
+    if attack == "missing":
+        (data.source / "vault/J2/test_labels.parquet").unlink()
+    if attack == "late":
+        data.names[-1] = "A04"
+    if attack == "split":
+        shutil.copyfile(data.source / "vault/J2/test_labels.parquet", labels)
+    with pytest.raises((ValueError, core.LaunchError, OSError)):
+        freeze.freeze(data.source, data.root, data.names, data.settings)
+    assert not data.root.exists() and not (data.out / "approval.json").exists()
+
+
+def test_wait_missing_and_bad_link(tmp_path):
+    missing = tmp_path / "missing"
+    with pytest.raises(core.LaunchError):
+        service.wait_for(missing, 0)
+    with pytest.raises(core.LaunchError):
+        service.wait_for(missing, 10**12, expires=1)
+    missing.symlink_to(tmp_path / "target")
+    service.wait_for(missing, 0)
+    with pytest.raises(core.LaunchError):
+        intake._trusted(missing)
+
+
+def test_exclusive_delivery(tmp_path):
+    path = tmp_path.resolve() / "approval"
+    intake._publish(path, dict(a=1))
+    intake._publish(path, dict(a=1))
+    with pytest.raises(schema.Blocked):
+        intake._publish(path, dict(a=2))
+    assert schema.read(path) == dict(a=1) and path.stat().st_nlink == 1
+
+
+def test_intake_issue_and_automatic_start(data, monkeypatch):
+    base = data.out.parent
+    paths = {k: str(base / k) for k in ("state", "work", "trust", "inbox")}
+    paths.update(code=str(data.settings["code"]), planner=str(guard.SOURCE))
+    # 在开发检出里，计划和正式安装同目录。仅模拟两个独立的只读安装位置。
+    paths["planner"] = str(base / "planner")
+    monkeypatch.setattr(guard, "SOURCE", Path(paths["planner"]))
+    release = dict(env_id="a"*64, protected_sha256="b"*64, version="release", protected_version="1")
+    monkeypatch.setattr(handoff, "_external", lambda *a: dict(release, test_only=False))
+    args = SimpleNamespace(spec=base/"spec", review=base/"review", authority=base/"authority",
+                           out=data.out, wait_seconds=0)
+    key = base/"key"
+    for path in (key, args.authority):
+        path.write_bytes(os.urandom(32))
+        path.chmod(0o600)
+    approval = data.out/"approval.json"
+    accepted = base/"acceptance"
+    worker = dict(host=os.uname().nodename, slot=3, acceptance=str(accepted), lease=str(base/"lease"))
+    budget = dict(budget_id="state", rounds=20, trials=144, cards=16, card_hours=160,
+                  prior_trials=0, prior_card_hours=0, prior_queries=0)
+    program = base / "isolation"
+    program.write_bytes(b"")
+    runtime = base / "runtime"
+    runtime.mkdir()
+    site = dict(seconds=3600, runtime=[str(runtime)], bwrap=str(program), bwrap_sha256=schema.file_hash(program),
+                env={}, dev="/dev", proc="/proc")
+    spec = dict(schema_version="m9-intake-v1", source=str(data.source), anchors=data.names,
+                planner_sha256="d"*64, key_sha256=hashlib.sha256(key.read_bytes()).hexdigest(),
+                paths=paths, template=dict(site=site, round_id="first", max_card_hours=8,
+                                          expires=4102444800, memory_bytes=2**36), budget=budget, workers=[worker])
+    schema.save(args.spec, spec)
+    monkeypatch.setattr(intake, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
+    monkeypatch.setattr(intake, "_trusted", lambda p: p.read_bytes())
+    monkeypatch.setattr(service, "planner", lambda *a: None)
+    access = os.access
+    monkeypatch.setattr(os, "access", lambda p, mode: False if p in (base, accepted, approval) else access(p, mode))
+    uid = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: uid or 12345)
+    original = Path.stat
+
+    def stat(path, *a, **kw):
+        info = original(path, *a, **kw)
+        if path in (accepted, approval, data.out):
+            return SimpleNamespace(st_uid=(os.geteuid() if path == data.out else 0),
+                                   st_nlink=info.st_nlink, st_mode=info.st_mode)
+        return info
+
+    monkeypatch.setattr(Path, "stat", stat)
+    with pytest.raises(core.LaunchError, match="等待"):
+        intake.issue(args)
+    frozen = schema.read(data.out/"freeze.json")
+    assert not approval.exists()
+    schema.save(accepted, dict(env_id=release["env_id"], protected_sha256=release["protected_sha256"],
+                               study_sha256=frozen["study_sha256"], isolation=True, canaries=True,
+                               reproducibility=True, exclusive_slot=3))
+    args.review.write_text("0"*64+"\n")
+    with pytest.raises(schema.Blocked, match="复核"):
+        intake.issue(args)
+    assert not approval.exists()
+    draft = schema.read(data.out/"draft.json")
+    args.review.write_text(schema.digest(draft)+"\n")
+    result = intake.issue(args)
+    signed = service.verify(approval, args.authority, key)
+    assert result["authorization_sha256"] == schema.digest(signed)
+    assert intake.issue(args) == result
+    assert not any(path.name == "key" for path in data.out.rglob("*"))
+    # 用正式执行端从签批原件重新生成任务图。只替代环境、权限和最后的设备执行。
+    for name in ("work", "state", "inbox"):
+        Path(paths[name]).mkdir(mode=0o700)
+    monkeypatch.setattr(os, "access", lambda *a: False)
+    monkeypatch.setattr(campaign.service.integrity, "_detect_npu", lambda: "合成设备")
+    monkeypatch.setattr(campaign.service.integrity, "_detect_cann", lambda: "合成环境")
+    calls = []
+
+    def execute(record, options):
+        ctx = campaign.prepare(record, options)
+        assert ctx.tune["study_sha256"] == frozen["study_sha256"]
+        assert ctx.permit["authorization_sha256"] == result["authorization_sha256"]
+        calls.append(record)
+        return dict(state="stopped")
+
+    monkeypatch.setattr(campaign, "run", execute)
+    argv = ["service", "--slot", "3", "--approval", str(approval), "--authority", str(args.authority),
+            "--key", str(key), "--wait-seconds", "1"]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[],
+                                                        stderr=sys.stderr))
+    monkeypatch.setattr(service.time, "sleep", lambda _: Path(worker["lease"]).touch())
+    assert service.main() == 0 and calls == [signed]
+    approval.chmod(0o600)
+    schema.save(approval, dict(signed, budget=dict(budget, rounds=21)), replace=True)
+    assert service.main() == 2 and calls == [signed]
