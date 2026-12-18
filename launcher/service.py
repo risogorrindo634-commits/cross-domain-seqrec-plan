@@ -42,6 +42,7 @@ def main():
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--preflight", action="store_true",
                         help="00§5、03§1.1：只核验首轮材料与隔离设备，不投递、不登记、不训练")
+    parser.add_argument("--slot", type=int, help="03§4：连续服务使用的本机获批物理卡号")
     args = parser.parse_args()
     try:
         if not sys.flags.isolated or os.geteuid() == 0 or "rsi" in sys.modules:
@@ -50,8 +51,14 @@ def main():
         path = Path(record["paths"]["planner"])
         planner(path, record["planner_sha256"])
         sys.path.insert(1, str(path))
-        from launcher.round_service import advance
-        result = advance(record, args)
+        if record.get("schema_version") == "m9-campaign-v1":
+            from launcher.campaign import run
+            result = run(record, args)
+        else:
+            if args.slot is not None:
+                raise core.LaunchError("03§4：单轮审批不能启用连续调度")
+            from launcher.round_service import advance
+            result = advance(record, args)
     except Exception as error:
         if args.preflight:
             # 00§5：验签前不能为取得错误码而导入计划副本。仅向调用方返回固定类别。
@@ -63,4 +70,4 @@ def main():
         print(f"00§5、03§4.2：独立执行中止：{error}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))
-    return 0
+    return 2 if args.slot is not None and result.get("state") == "blocked" else 0

@@ -154,7 +154,7 @@ def _first(ctx):
     _check_site(ctx)
 
 
-def _run(ctx, graph, registration):
+def _run(ctx, graph, registration, *, settled_only=False):
     jobs = {j["fingerprint"]: j for j in graph["jobs"]}
     records, receipts, trials = {}, [], []
     hours = {"train": [], "predict": []}
@@ -165,7 +165,7 @@ def _run(ctx, graph, registration):
         if job["backend"] == "npu":
             seconds = min(seconds, int(remaining * 3600) - 1)
             require(seconds > 0, "03§4.2：剩余额度不足", "BUDGET_EXCEEDED")
-        if graph["nomination"] is None or job["phase"] != "tune":
+        if not settled_only and (graph["nomination"] is None or job["phase"] != "tune"):
             _signed(ctx, "reserve-" + key, dict(job=job, registration=registration, seconds=seconds),
                     exclusive=True)
             log = round_jobs.execute(ctx, job, seconds)
