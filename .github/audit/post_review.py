@@ -1,6 +1,9 @@
-"""00§5.2#7@1.3：把审计结论作为绑定 PR 头提交的评审提交，通过才批准。
+"""00§5.2#7@1.3：把审计结论作为绑定 PR 头提交的评审和 audit 状态提交，通过才批准。
 
-结论文件缺失、格式不对或不是 pass，一律不批准并让检查失败：证据不足等同于没有通过（00§2#5、00§4）。
+    python3 post_review.py <verdict.json> <scope.json>
+
+结论文件缺失、格式不对或不是 pass，一律不批准、状态记失败：证据不足等同于没有通过（00§2#5、00§4）。
+结论如实提交后脚本正常退出；只有提交本身出错才非零退出，由工作流兜底记失败。
 """
 
 import json
@@ -9,6 +12,8 @@ import subprocess
 import sys
 
 VERDICTS = {"pass": "APPROVE", "reject": "REQUEST_CHANGES", "insufficient": "REQUEST_CHANGES"}
+STATES = {"pass": ("success", "审计通过"), "reject": ("failure", "审计拒绝"),
+          "insufficient": ("failure", "证据不足")}
 
 
 def load(path):
@@ -32,16 +37,23 @@ def body(verdict, level):
     return "\n".join(lines)
 
 
+def _api(path, payload):
+    subprocess.run(["gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}", "--input", "-",
+                    "--silent"], input=json.dumps(payload), text=True, check=True)
+
+
 def main():
     verdict = load(sys.argv[1])
-    with open("scope.json", encoding="utf-8") as f:
+    with open(sys.argv[2], encoding="utf-8") as f:
         level = json.load(f)["level"]
     if level == "owner":
         verdict = dict(verdict="insufficient", summary="owner 级改动由研究负责人合入。", findings=[])
-    payload = dict(commit_id=os.environ["HEAD_SHA"], event=VERDICTS[verdict["verdict"]], body=body(verdict, level))
-    subprocess.run(["gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{os.environ['PR']}/reviews",
-                    "--input", "-"], input=json.dumps(payload), text=True, check=True)
-    return 0 if verdict["verdict"] == "pass" else 1
+    head = os.environ["HEAD_SHA"]
+    _api(f"pulls/{os.environ['PR']}/reviews",
+         dict(commit_id=head, event=VERDICTS[verdict["verdict"]], body=body(verdict, level)))
+    state, description = STATES[verdict["verdict"]]
+    _api(f"statuses/{head}", dict(context="audit", state=state, description=description))
+    return 0
 
 
 if __name__ == "__main__":
