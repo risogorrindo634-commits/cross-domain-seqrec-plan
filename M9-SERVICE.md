@@ -171,9 +171,39 @@ state 为专用持久目录，服务账号所有、0700。inbox 由该账号独�
 
 1. 用上文准备命令和同一规格，版本改为 `m9-intake-v2`。workers 第一项是调度主机的 CPU，slot 填字符串 `cpu`，lease 填 null。每台主机至多一个 CPU 项，至少一个候选物理卡。候选卡可多于并发上限。每项都指定独立的 acceptance 绝对路径，卡位另有各自的租约路径。所有节点仍使用同一受审外网环境和安装路径。
 2. 准备端生成 `m9-campaign-v2` 草案，绑定范围、快照和每项预期证明的摘要。按上文复核一次整份草案。即便部分设备离线也能完成签发。证明不能由执行服务自行生成。部署方现场验收通过后仅向对应节点只读投递 UID 0 所有的规范 JSON 加一个 LF，内容按 `launcher.campaign.station` 定义。host 是实际 nodename，exclusive_slot 是物理号或 cpu，site_sha256 是不含 slot 的 site 的规范摘要。还包括 memory_bytes、env_id、protected_sha256 和三个验收布尔值 isolation、canaries、reproducibility。更换硬件、配置、发布或环境后撤销旧证明并重新验收。
-3. v2 执行命令的 `--authority` 改为独立部署设施只读投递的授权摘要路径，不能传审批密钥。审批密钥只留在准备端，回执密钥只在执行端。部署设施从受控签发进程成功退出后的 issued 结果取 authorization_sha256，按与 REVIEW 相同的系统目录权限原子投递小写摘要及一个 LF。必须绑定已审预算和发布版本，不能采信研究端或执行端提供的摘要。停发时撤去该文件，调度和启动前都会重新核验。恢复暂停和防止撤销重放由独立授权设施负责；缺少该设施时不得启用正式服务。
+3. v2 的 budget 还须带 prior_rounds、goal_sha256 和 classes_sha256。后两项绑定预登记目标及获准变更范围。执行命令的 `--authority` 传下文唯一预算目录里的 active。旧版单行摘要不能用于新研究。审批密钥只留在准备端，回执密钥只在执行端。
 4. 使用上文执行命令，调度主机将 `--slot "$SLOT"` 换为 `--schedule`，每台获批 CPU 主机另起一个 `--cpu`，各卡保留 `--slot "$SLOT"`。均可附加 `--preflight`。等待参数只约束审批和本机证明。任务授权截止时间限制后续运行。调度主机不可多活，故障后在原主机用原命令恢复。工作进程无需跨机抢账本锁。共享目录必须保证原子改名、排他硬链接、目录 fsync 和跨节点一致可见。上线前在隔离的空目录验证这些语义及跨机时钟。
-5. 外部资源管理方按需提供独占租约，格式同 v1，截止可早于授权但必须覆盖任务超时。任务执行期间不得撤回或转租。CPU 不申请租约。卡忙、无租约或租约不足时仅本机退避，最长 30 秒。服务不停止已有进程或调整容器。派发后 60 秒未取得启动权可撤销。启动权和撤销权互斥，未决或已启动任务不能重复分发。
+5. 外部资源管理方按需提供独占租约，在 v1 字段外增加 mapping_checked 为 true。租约签出前由设备管理方运行 `python3 -IB tools/slot_check.py --proc "$PROC" --slot "$SLOT"` 检查驱动的隔离映射，还要独立确认设备独占、进程和利用率。专属映射、异常或未知状态不得签出。截止可早于授权但必须覆盖任务超时。任务执行期间不得撤回或转租。CPU 不申请租约。卡忙、无租约或租约不足时仅本机退避，最长 30 秒。服务不停止已有进程或调整容器。派发后 60 秒未取得启动权可撤销。启动权和撤销权互斥，未决或已启动任务不能重复分发。
 6. 训练失败、启动后失联或查询中断时，保留原账并核查签名回执。拒绝用空目录、删除记录或补跑单个有利种子的方式恢复。既有单轮和 v1 入口只用于原授权。不得将新旧入口计入两份相同的可用余额。
 
 验收至少覆盖同号异机证明、缺席设备、CPU 与 NPU 独立派发、卡忙改派、已启动失联、旧票重放、签名篡改、单轮 48 个任务和预算恢复。合成测试无法代替真实昇腾与跨机文件系统验收。
+
+## 独立审计和发布
+
+以下工具只从受信安装运行。首次引入、改动闸门或改变授权边界时，必须由旧控制和独立审计验证，不能用新工具给自己的 PR 签发资格。工具不申请 GitHub 权限，不自动提供审计结论，不允许提交者选择替代审计。仓库镜像及远端分支引用由受信调度端更新，合入须通过平台保护和基线并发检查。
+
+1. 部署端固定受保护目录，文件及祖先归系统管理，非特权身份不可写。policy.json 记录目标摘要 goal、预算编号 budget、截止时间 expires、环境锁摘要 environment、数据范围 data、配方范围 recipes、变更类别 classes、镜像中的 target 和 source 引用、维护与发布 UID maintainer 和 publisher，以及独立审计 UID 数组 auditors。每个角色使用独立权限和凭据，目录、名册及实际请求内容不能由开发端投递。
+2. request.json 绑定同一研究范围、发起 UID author、完整 base 和 candidate 提交、预期 tree、contract 字符串 1.2、受保护 revision、到期时间及 tests 摘要。evidence.json 逐项登记 suite、negative、isolation、ascend、storage、replay 六份只读证据的 SHA-256，原件在 tests 下同名。对象摘要按排序、无空白、UTF-8 规范 JSON 计算，不含末尾 LF。tests 是 evidence.json 的对象摘要。
+3. 受信端调用 tools.release_gate.assign，按研究目标、预算及固定名册确定唯一审计身份。该身份独立获取证据和完整差异，使用其自己的只读提交目录交付规范 JSON 加一个 LF。字段为 request 和 policy 的对象摘要、auditor、tree、revision、verdict，结论限 pass、reject、insufficient。受信归档进程使用下列第一条命令核实文件身份并永久保留首次意见，冲突封锁该案。后两条命令分别由维护和发布身份运行，受信设施把合入前成功输出写为 before.json。实际合入必须是对应的双亲合并提交。
+
+```bash
+python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT" --collect "$DECISION"
+python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT"
+python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT" --merged "$MERGED"
+```
+
+4. 普通自动闸门只允许已独立登记的既有模型和配方文件，policy.ordinary 为精确路径列表，classes 为其对象摘要。request.kind 填 ordinary。受信闸门提供 ordinary.json，绑定 request、policy、tests 摘要，verdict 为 pass、independent_eval 与 canaries 为 true、unresolved 为 0。默认没有该登记表。混合改动及其他变更走独立审计。普通改动的受保护版本不变。首次引入仓内版本序列从 1 起，既有外网发布编号不重写。
+5. tools.publish external 的 --audit 指向同一受信目录。发布时再次核对目标引用、父提交、合入树、证据、环境锁和受保护版本。只有受信发布服务可将附件置于正式挂载点。基线移动、审计意见冲突或依赖变化时停止，重新独立核验。
+
+## 授权生命周期和版本切换
+
+每份预算由独立控制设施唯一定位到一个持久目录。不得以换目录、恢复旧备份、切换版本或更换身份来重发余额。控制设施只允许一个写端。控制文件和历史事件由系统身份保管，研究、训练和执行端均不可写。跨机须提供一致读，不能从任一节点无法及时看见撤销的缓存挂载分发授权。
+
+```bash
+python3 -m tools.mandate --directory "$BUDGET_DIR" --approval "$VERIFIED_COPY" --instruction "$ORDER"
+```
+
+- VERIFIED_COPY 由部署端独立验签后原样投递。ORDER 是独立认证后的负责人指令。必须绑定 action、authorization（整份签批摘要）、scope（launcher.mandate.binding 的输出）、previous（上一事件摘要，初次为 JSON null 的摘要）、receipt（指令证据摘要）。不得使用研究进程提交的任意路径、声明或自行填写的结算值。
+- register 只接受新编号。pause 停发并继续收取在途结算。resume 只恢复同一授权。revoke 在原目录留下不可复用的终止记录。撤销和撤去控制文件均不能通过自动重试恢复。中断时保留原件并独立核账。
+- advance 只在暂停、旧服务停止派发且独立结清后使用。加 `--closing "$CLOSING"`，文件绑定旧 authorization、closed 为 true、pending 为 0、totals 含 rounds、trials、card_hours 和 queries。receipt 须等于该回执摘要，所有累计值与新版 prior 字段逐项一致。新安装使用新的执行目录，但继承同一预算控制目录、目标、变更边界、数据清单、并发和总量上限、截止时间及调度主机。缺原件或失联未清账不得切换。
+- 新旧代码、凭据和数据不在原运行目录替换。回退只阻止后续派发，保留已用额度和原始失败记录。故障恢复须核查原预算登记、签名链、未决启动和审计意见。
