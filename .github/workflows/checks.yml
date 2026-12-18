@@ -1,0 +1,40 @@
+# AGENTS.md 第五节：每个 PR 和主干都跑四条命令的完整验收。GitHub 托管机以非 root 账号运行，
+# 权限相关的反例在这里如实生效。本工作流是分支保护的必需检查之一。
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 安装依赖（AGENTS.md 第四节）
+        run: python3 -m pip install numpy pandas pyarrow torch safetensors pytest scikit-learn lightgbm
+      - name: 测试用的 git 身份
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@invalid
+      - name: 合并级别（只作记录，放行由 audit 工作流判定）
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags --depth=200 origin "${{ github.base_ref }}"
+          python3 -m tools.merge_scope --base "origin/${{ github.base_ref }}" --head HEAD | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: 完整验收
+        run: python3 -m tools.check --full

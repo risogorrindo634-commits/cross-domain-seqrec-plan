@@ -1,0 +1,44 @@
+# 00§4、00§5.1@1.3：外网发布人的最小落地。主干每次更新，用本工作流自己的身份从该提交生成
+# 外网档可信目录（三份附件），打包上传，并附 GitHub 的构建来源证明。发布只依据已合入的提交，
+# 不写仓库，不切换任何在跑任务。
+name: publish
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: publish-${{ github.sha }}
+
+jobs:
+  external:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 安装依赖（AGENTS.md 第四节）
+        run: python3 -m pip install numpy pandas pyarrow torch safetensors pytest scikit-learn lightgbm
+      - name: 生成外网档可信目录
+        run: |
+          version="$(tr -d '[:space:]' < PROTECTED_VERSION)"
+          python3 -m tools.publish external --repo . --rev "$GITHUB_SHA" \
+            --protected-version "$version" --out "$RUNNER_TEMP/trusted" | tee -a "$GITHUB_STEP_SUMMARY"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/trusted-${GITHUB_SHA}.tar.gz" trusted
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ runner.temp }}/trusted-${{ github.sha }}.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trusted-${{ github.sha }}
+          path: ${{ runner.temp }}/trusted-${{ github.sha }}.tar.gz
+          retention-days: 90
