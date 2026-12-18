@@ -376,7 +376,8 @@ def test_preflight_reconstructs_release_and_rejects_test_package(prepared_servic
         round_service._prepare(record, args)
 
 
-@pytest.mark.parametrize("issue", ["目录缺失", "空目录", "缺一期", "内容改变", "重签错期", "错摘要", "错训练标签"])
+@pytest.mark.parametrize("issue", ["目录缺失", "空目录", "缺一期", "内容改变", "重签错期", "错摘要", "错训练标签",
+                                   "重签空真值", "重签空监督", "重签排除人数", "重签排除正例"])
 def test_missing_materials_stop_before_allocation(prepared_service, monkeypatch, issue):
     from test_m9_development_views import snapshot_digest
 
@@ -390,9 +391,17 @@ def test_missing_materials_stop_before_allocation(prepared_service, monkeypatch,
         vault.rename(vault.with_name("staged"))
     elif issue == "内容改变":
         (vault / "test_labels.parquet").write_bytes(b"changed")
-    elif issue == "重签错期":
+    elif issue in ("重签空真值", "重签空监督"):
+        target = vault / "test_labels.parquet" if issue == "重签空真值" else panel / "labels.parquet"
+        target.write_bytes(b"")
+        record["truth_sha256"]["J2"] = snapshot_digest(panel, vault)
+    elif issue in ("重签错期", "重签排除人数", "重签排除正例"):
         meta = schema.read(panel / "meta.json")
-        meta["tasks"][0]["label_end"] -= 1
+        if issue == "重签错期":
+            meta["tasks"][0]["label_end"] -= 1
+        else:
+            field = "excluded" if issue == "重签排除人数" else "excluded_positives"
+            meta["tasks"][0]["eval_users"][field] = 1
         schema.save(panel / "meta.json", meta, replace=True)
         record["truth_sha256"]["J2"] = snapshot_digest(panel, vault)
     elif issue == "错训练标签":
@@ -445,8 +454,10 @@ def test_preflight_never_issues_or_registers(prepared_service, monkeypatch, issu
                               training_authorized=False)
         assert calls == [0, 1]
     else:
-        with pytest.raises((schema.Blocked, core.LaunchError)):
+        with pytest.raises((schema.Blocked, core.LaunchError)) as failed:
             round_service.advance(record, args)
+        if issue in ("卡数", "超时"):
+            assert failed.value.code == {"卡数": "RESOURCE_LIMIT_EXCEEDED", "超时": "TIMEOUT"}[issue]
         assert calls == ([] if issue in ("旧账", "无请求目录") else [0, 1])
     assert not list(paths["state"].iterdir()) and not list(paths["inbox"].iterdir())
 
@@ -476,7 +487,8 @@ def test_normal_mode_checks_before_allocation_and_registration(prepared_service,
         round_service.advance(record, args)
 
 
-def test_preflight_cli_still_checks_approval(monkeypatch, tmp_path):
+def test_preflight_cli_still_checks_approval(monkeypatch, tmp_path, capsys):
+    import json
     import sys
     calls = []
     monkeypatch.setattr(sys, "argv", ["service", "--preflight", "--key", str(tmp_path / "key"),
@@ -485,8 +497,21 @@ def test_preflight_cli_still_checks_approval(monkeypatch, tmp_path):
     monkeypatch.setattr(service.os, "geteuid", lambda: 12345)
     monkeypatch.setattr(service, "sys", SimpleNamespace(argv=sys.argv, flags=SimpleNamespace(isolated=True),
                                                        modules={}, path=[], stderr=sys.stderr))
-    monkeypatch.setattr(service, "verify", lambda *a: calls.append("验签") or {"paths": {"planner": str(tmp_path)},
-                                                                         "planner_sha256": "a"*64})
+    def verify(*args):
+        calls.append("验签")
+        return dict(paths={"planner": str(tmp_path)}, planner_sha256="a"*64)
+
+    monkeypatch.setattr(service, "verify", verify)
     monkeypatch.setattr(service, "planner", lambda *a: calls.append("计划"))
     monkeypatch.setattr(round_service, "advance", lambda rec, args: calls.append(args.preflight) or {})
     assert service.main() == 0 and calls == ["验签", "计划", True]
+    capsys.readouterr()
+
+    def refuse(*args):
+        raise core.LaunchError(f"00§5：拒绝来件 {tmp_path}")
+
+    monkeypatch.setattr(service, "verify", refuse)
+    assert service.main() == 2 and calls == ["验签", "计划", True]
+    page = capsys.readouterr()
+    assert json.loads(page.out) == dict(state="blocked", code="POLICY_BLOCKED", training_authorized=False)
+    assert str(tmp_path) not in page.out and "00§5" in page.err

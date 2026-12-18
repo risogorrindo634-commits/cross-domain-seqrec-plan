@@ -12,6 +12,14 @@ from launcher.core import LaunchError, canonical
 from panel_io.integrity import sha256_file
 
 
+class ProbeError(LaunchError):
+    """03§1.1、§4：只把失败类别交给调度方，详细原因留在独立端。"""
+
+    def __init__(self, message, code="INFRA_ERROR"):
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class Sandbox:
     site: dict
@@ -80,11 +88,12 @@ class Sandbox:
                    str(slot) if self.devices else "cpu", str(report)]
             status = self.run(cmd, req, root).returncode
             if status == 124:
-                raise LaunchError("03§4：隔离预检超时")
+                raise ProbeError("03§4：隔离预检超时", "TIMEOUT")
             if status in (10, 11):
-                raise LaunchError("03§1.1：隔离设备节点或可见卡数不符，请核对槽位和驱动命名空间归属")
+                raise ProbeError("03§1.1：隔离设备节点或可见卡数不符，请核对槽位和驱动命名空间归属",
+                                 "RESOURCE_LIMIT_EXCEEDED")
             if status:
-                raise LaunchError("03§1.1、§2：隔离器、运行库或设备上下文启动失败")
+                raise ProbeError("03§1.1、§2：隔离器、运行库或设备上下文启动失败")
             if (report.is_symlink() or not report.is_file() or report.stat().st_nlink != 1
                     or report.stat().st_size != len(expected) or report.read_bytes() != expected):
-                raise LaunchError("03§2：缺少隔离预检回执或沙箱内的型号、CANN 与受审环境不符")
+                raise ProbeError("03§2：缺少隔离预检回执或沙箱内的型号、CANN 与受审环境不符")

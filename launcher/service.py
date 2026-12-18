@@ -53,6 +53,13 @@ def main():
         from launcher.round_service import advance
         result = advance(record, args)
     except Exception as error:
+        if args.preflight:
+            # 00§5：验签前不能为取得错误码而导入计划副本。仅向调用方返回固定类别。
+            code = getattr(error, "code", "POLICY_BLOCKED" if isinstance(error, core.LaunchError) else "INFRA_ERROR")
+            if code not in ("PREMISE_FAILED", "DUPLICATE", "SCHEMA_INVALID", "POLICY_BLOCKED", "TIMEOUT",
+                            "BUDGET_EXCEEDED", "RESOURCE_LIMIT_EXCEEDED"):
+                code = "INFRA_ERROR"
+            print(json.dumps(dict(state="blocked", code=code, training_authorized=False)))
         print(f"00§5、03§4.2：独立执行中止：{error}", file=sys.stderr)
         return 2
     print(json.dumps(result, ensure_ascii=False))

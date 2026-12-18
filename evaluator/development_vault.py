@@ -55,7 +55,9 @@ def _snapshot(panel, vault, task, expected, view, view_sha256, roster_sha256):
            and not (panel / "test_labels.parquet").exists())
     files = core.tree_digests(panel)
     held_files = core.tree_digests(vault)
-    _check(set(held_files) == {"test_labels.parquet"}
+    _check(set(held_files) == {"test_labels.parquet"} and "labels.parquet" in files
+           and (vault / "test_labels.parquet").stat().st_size > 0
+           and (panel / "labels.parquet").stat().st_size > 0
            and hashlib.sha256(core.canonical(dict(panel=files, vault=held_files))).hexdigest() == expected)
     raw = json.loads((panel / "meta.json").read_bytes())
     meta = PanelMeta.from_json(raw)
@@ -78,9 +80,11 @@ def _snapshot(panel, vault, task, expected, view, view_sha256, roster_sha256):
     roster = spec.eval_users
     registered = raw["tasks"][0].get("test_labels")
     users = source.eval_users(task)
-    _check(roster.source == "all_test_labeled" and roster.file == f"eval_users/{task}.parquet"
+    _check(roster.source == "all_test_labeled" and roster.excluded == roster.excluded_positives == 0
+           and roster.file == f"eval_users/{task}.parquet"
            and users is not None and list(users) == ["user_id"] and users.user_id.is_unique
            and users.user_id.notna().all() and len(users) == roster.n
+           and all(type(u) is str and u and u == u.strip() for u in users.user_id)
            and roster.sha256 == roster_sha256 == source.eval_users_sha256(task)
            and isinstance(registered, dict) and set(registered) == {"n", "sha256"} and type(registered["n"]) is int
            and registered["n"] == roster.n > 0 and isinstance(registered["sha256"], str)
