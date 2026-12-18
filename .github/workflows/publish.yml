@@ -22,10 +22,10 @@ jobs:
     runs-on: ${{ vars.PUBLISH_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         if: vars.PUBLISH_RUNNER == ''
         with:
           python-version: "3.13"
@@ -38,10 +38,10 @@ jobs:
           python3 -m tools.publish external --repo . --rev "$GITHUB_SHA" \
             --out "$RUNNER_TEMP/trusted" | tee -a "$GITHUB_STEP_SUMMARY"
           tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/trusted-${GITHUB_SHA}.tar.gz" trusted
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v3
         with:
           subject-path: ${{ runner.temp }}/trusted-${{ github.sha }}.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: trusted-${{ github.sha }}
           path: ${{ runner.temp }}/trusted-${{ github.sha }}.tar.gz
