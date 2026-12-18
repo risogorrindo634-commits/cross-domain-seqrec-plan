@@ -2,7 +2,8 @@
 
 import numpy as np
 
-from panel_io.repertoire import INTERVAL_BUCKETS, INTERVAL_COUNTS, INTERVAL_FIELDS, LAST_FEATURE
+from panel_io.repertoire import INTERVAL_BUCKETS, INTERVAL_COUNTS, INTERVAL_FIELDS
+from adapters.repertoire import _last_week
 
 WEEK_SECONDS = 7 * 86400
 
@@ -18,7 +19,7 @@ def _integer(x):
     return x.astype(np.int64, copy=False)
 
 
-def counts(uid, row, time, duration, ratio, organic, n):
+def counts(uid, row, time, duration, ratio, organic, n, *, development=False):
     """保留同秒原顺序。开头或间隔达半小时算新段，首条不引用上一段。"""
     if (
         n < 0 or len({len(v) for v in (uid, row, time, duration, ratio, organic)}) != 1
@@ -27,12 +28,13 @@ def counts(uid, row, time, duration, ratio, organic, n):
     ):
         raise ValueError("01 §3：时距输入没有对齐用户周")
     t, length, p, source = map(_integer, (time, duration, ratio, organic))
+    last = _last_week(development)
     if not len(row):
         return np.zeros((n, len(INTERVAL_FIELDS)), dtype=np.float32)
     same = uid[1:] == uid[:-1]
     week = t // WEEK_SECONDS
     if (
-        (week > LAST_FEATURE).any() or (source > 1).any()
+        (week > last).any() or (source > 1).any()
         or (uid[1:] < uid[:-1]).any() or (same & (t[1:] < t[:-1])).any()
         or (row[1:] < row[:-1]).any()
         or not np.array_equal(row[1:] == row[:-1], same & (week[1:] == week[:-1]))
