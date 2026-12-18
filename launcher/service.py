@@ -37,9 +37,11 @@ def planner(path, expected):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("approval", "authority", "key"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--preflight", action="store_true",
+                        help="00§5、03§1.1：只核验首轮材料与隔离设备，不投递、不登记、不训练")
     args = parser.parse_args()
     try:
         if not sys.flags.isolated or os.geteuid() == 0 or "rsi" in sys.modules:

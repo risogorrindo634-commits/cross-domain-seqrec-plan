@@ -34,6 +34,7 @@ def case(tmp_path, monkeypatch):
                           record=dict(**release, site=dict(seconds=120), expires=int(time.time())+10000))
     monkeypatch.setattr(handoff, "_immutable", lambda p: None)
     monkeypatch.setattr(handoff, "_external", lambda *a: dict(**release, test_only=False))
+    monkeypatch.setattr(round_service, "_check_site", lambda ctx: None)
 
     def execute(ctx, job, seconds):
         req = round_jobs.request(ctx, job)
@@ -403,3 +404,89 @@ def test_missing_materials_stop_before_allocation(prepared_service, monkeypatch,
         round_service.advance(record, args)
     assert refused.value.code == "PREMISE_FAILED"
     assert not list(paths["state"].iterdir()) and not list(paths["inbox"].iterdir())
+
+
+@pytest.mark.parametrize("issue", ["成功", "空回执", "卡数", "超时", "型号", "版本", "过期", "旧账", "无请求目录"])
+def test_preflight_never_issues_or_registers(prepared_service, monkeypatch, issue):
+    from pathlib import Path
+    record, args, paths, graph = prepared_service
+    args.preflight = True
+    calls = []
+    if issue == "旧账":
+        (paths["work"] / "tune.json").touch()
+    if issue == "无请求目录":
+        paths["work"].rmdir()
+
+    def run(box, cmd, req, root):
+        assert not req.panels and req.recipe is None and req.model is None
+        assert req.out.parent == paths["state"] and req.out.is_dir() and root == paths["code"]
+        assert not any(str(path) in cmd for path in (paths["truth"], paths["vault"], args.key, args.authority))
+        assert cmd[1] == "-IB" and cmd[-3:-1] == ["/dev", "0" if box.devices else "cpu"]
+        assert Path(cmd[-1]).parent == req.out
+        calls.append(box.devices)
+        if box.devices:
+            if issue in ("卡数", "超时", "空回执"):
+                return SimpleNamespace(returncode={"卡数": 11, "超时": 124, "空回执": 0}[issue])
+            if issue == "过期":
+                record["expires"] = 0
+            receipt = dict(slot=0, npu="其他" if issue == "型号" else "设备",
+                           cann="8.5.0" if issue == "版本" else "8.5.2")
+        else:
+            receipt = dict(slot=None, npu=None, cann=None)
+        Path(cmd[-1]).write_bytes(core.canonical(receipt))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(Sandbox, "run", run)
+    monkeypatch.setattr(round_jobs, "execute", lambda *a: pytest.fail("03§4：预检不得启动试验"))
+    if issue == "成功":
+        result = round_service.advance(record, args)
+        assert result == dict(state="preflight_passed", round_id=record["round_id"], slot=0,
+                              max_card_hours=record["max_card_hours"], study_sha256=graph["study_sha256"],
+                              training_authorized=False)
+        assert calls == [0, 1]
+    else:
+        with pytest.raises((schema.Blocked, core.LaunchError)):
+            round_service.advance(record, args)
+        assert calls == ([] if issue in ("旧账", "无请求目录") else [0, 1])
+    assert not list(paths["state"].iterdir()) and not list(paths["inbox"].iterdir())
+
+
+def test_normal_mode_checks_before_allocation_and_registration(prepared_service, monkeypatch):
+    record, args, paths, graph = prepared_service
+    fail = True
+
+    def probe(box, *args, **kwargs):
+        if box.devices and fail:
+            raise core.LaunchError("03§1.1：单卡不可用")
+
+    monkeypatch.setattr(Sandbox, "probe", probe)
+    with pytest.raises(core.LaunchError, match="单卡不可用"):
+        round_service.advance(record, args)
+    assert not list(paths["state"].iterdir()) and not list(paths["inbox"].iterdir())
+    fail = False
+    assert round_service.advance(record, args) == dict(state="awaiting_tune")
+    permit = schema.read(paths["inbox"] / "allocation.json")
+    schema.save(paths["work"] / "tune.json", handoff._request("tune", permit, graph, None))
+    fail = True
+    with pytest.raises(core.LaunchError, match="单卡不可用"):
+        round_service.advance(record, args)
+    assert all([p.name for p in paths[k].iterdir()] == ["allocation.json"] for k in ("inbox", "state"))
+    (paths["state"] / "allocation.json").unlink()
+    with pytest.raises(schema.Blocked, match="独立额度原件缺失"):
+        round_service.advance(record, args)
+
+
+def test_preflight_cli_still_checks_approval(monkeypatch, tmp_path):
+    import sys
+    calls = []
+    monkeypatch.setattr(sys, "argv", ["service", "--preflight", "--key", str(tmp_path / "key"),
+                                     "--approval", str(tmp_path / "approval"),
+                                     "--authority", str(tmp_path / "authority")])
+    monkeypatch.setattr(service.os, "geteuid", lambda: 12345)
+    monkeypatch.setattr(service, "sys", SimpleNamespace(argv=sys.argv, flags=SimpleNamespace(isolated=True),
+                                                       modules={}, path=[], stderr=sys.stderr))
+    monkeypatch.setattr(service, "verify", lambda *a: calls.append("验签") or {"paths": {"planner": str(tmp_path)},
+                                                                         "planner_sha256": "a"*64})
+    monkeypatch.setattr(service, "planner", lambda *a: calls.append("计划"))
+    monkeypatch.setattr(round_service, "advance", lambda rec, args: calls.append(args.preflight) or {})
+    assert service.main() == 0 and calls == ["验签", "计划", True]

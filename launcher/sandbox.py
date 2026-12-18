@@ -3,9 +3,12 @@
 from dataclasses import dataclass
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 import time
+from types import SimpleNamespace
 
-from launcher.core import LaunchError
+from launcher.core import LaunchError, canonical
 from panel_io.integrity import sha256_file
 
 
@@ -17,6 +20,8 @@ class Sandbox:
     expires: int
 
     def command(self, cmd, req, root):
+        if type(self.devices) is not int or self.devices not in (0, 1):
+            raise LaunchError("03§1.1：首轮仅支持无卡或单卡任务")
         exe = Path(self.site["bwrap"])
         if sha256_file(exe) != self.site["bwrap_sha256"]:
             raise LaunchError("00§5.1：隔离程序与批准版本不符")
@@ -59,3 +64,27 @@ class Sandbox:
         except subprocess.TimeoutExpired:
             # 让启动器正常结算失败试验并封存。隔离器退出时内层 PID 命名空间一并销毁。
             return subprocess.CompletedProcess(argv, 124)
+
+    def probe(self, root, scratch, *, npu, cann):
+        """03§1.1、§2：复用正式挂载与超时，只有临时输出可写，不带视图、权重或凭据。"""
+        slot = self.site["slot"] if self.devices else None
+        if self.devices and (type(slot) is not int or slot < 0 or not npu or not cann):
+            raise LaunchError("03§2：缺少批准的单卡槽位或环境")
+        expected = canonical(dict(slot=slot, npu=npu if self.devices else None, cann=cann if self.devices else None))
+        entry = ("import sys; sys.path.insert(0,sys.argv.pop(1)); "
+                 "from launcher.device_probe import main; sys.exit(main())")
+        with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+            req = SimpleNamespace(out=Path(tmp), panels=(), recipe=None, model=None)
+            report = req.out / "probe.json"
+            cmd = [sys.executable, "-IB", "-c", entry, str(root), self.site["dev"],
+                   str(slot) if self.devices else "cpu", str(report)]
+            status = self.run(cmd, req, root).returncode
+            if status == 124:
+                raise LaunchError("03§4：隔离预检超时")
+            if status in (10, 11):
+                raise LaunchError("03§1.1：隔离设备节点或可见卡数不符，请核对槽位和驱动命名空间归属")
+            if status:
+                raise LaunchError("03§1.1、§2：隔离器、运行库或设备上下文启动失败")
+            if (report.is_symlink() or not report.is_file() or report.stat().st_nlink != 1
+                    or report.stat().st_size != len(expected) or report.read_bytes() != expected):
+                raise LaunchError("03§2：缺少隔离预检回执或沙箱内的型号、CANN 与受审环境不符")

@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 
 from launcher import core, round_jobs
+from launcher.sandbox import Sandbox
 from panel_io import integrity
 from rsi import first_round, guard, handoff, notes, study
 from rsi.recorded import valid_hash
@@ -56,7 +57,8 @@ def _prepare(record, args):
     require(canonical(acceptance) == canonical(required),
             "03§3、§5：缺少独立隔离、金丝雀、复现与资源验收")
     release = handoff._external(paths["code"], paths["trust"])
-    require(not release["test_only"] and integrity._detect_npu() and integrity._detect_cann(),
+    npu, cann = integrity._detect_npu(), integrity._detect_cann()
+    require(not release["test_only"] and npu and cann,
             "00§5、03§2：验收包、无卡或未知 CANN 不能运行正式首轮")
     permit = dict(schema_version="m9-allocation-v1", scope="development", include_vq=False,
                   authorization_sha256=digest(record), **{k: record[k] for k in (
@@ -76,11 +78,13 @@ def _prepare(record, args):
                 for k in ("truth", "vault")), "01§4、§10：两期开发面板或独立标签库未就绪", "PREMISE_FAILED")
     round_jobs.preflight_inputs(paths, settings["catalog"]["views"], record["truth_sha256"])
     state, inbox = paths["state"], paths["inbox"]
-    require(all(p.is_dir() and p.stat().st_uid == os.geteuid() and not os.access(p.parent, os.W_OK)
+    require(paths["work"].is_dir() and not os.access(paths["work"], os.W_OK)
+            and all(p.is_dir() and p.stat().st_uid == os.geteuid() and not os.access(p.parent, os.W_OK)
                 for p in (state, inbox))
             and not state.stat().st_mode & 0o077 and not inbox.stat().st_mode & 0o022,
-            "00§5：账本或投递目录权限不符")
-    return SimpleNamespace(record=record, paths=paths, key=args.key, permit=permit, settings=settings, tune=graph)
+            "00§5：账本、请求或投递目录权限不符")
+    return SimpleNamespace(record=record, paths=paths, key=args.key, permit=permit, settings=settings, tune=graph,
+                           npu=npu, cann=cann)
 
 
 def _signed(ctx, name, body, *, exclusive=False):
@@ -132,6 +136,22 @@ def _alive(ctx):
     remaining = int(ctx.record["expires"] - time.time())
     require(remaining > 0, "00§5：已过批准期限", "POLICY_BLOCKED")
     return remaining
+
+
+def _check_site(ctx):
+    """03§1.1：验收文件是过去的快照。登记前确认当前的树和网络沙箱都能工作。"""
+    site = ctx.record["site"]
+    for devices in (0, 1):
+        box = Sandbox(site, devices, min(_alive(ctx), site["seconds"]), ctx.record["expires"])
+        box.probe(ctx.paths["code"], ctx.paths["state"], npu=ctx.npu, cann=ctx.cann)
+    _alive(ctx)
+
+
+def _first(ctx):
+    """00§5：首次投递要求新目录，不能将部分丢失的旧账误报为可启动。"""
+    require(not any(ctx.paths["state"].iterdir()) and not any(ctx.paths["inbox"].iterdir())
+            and not any(ctx.paths["work"].iterdir()), "03§4.2：首轮已有记录或在途请求", "DUPLICATE")
+    _check_site(ctx)
 
 
 def _run(ctx, graph, registration):
@@ -204,6 +224,10 @@ def _run(ctx, graph, registration):
 
 def _step(ctx):
     inbox, work, state = (ctx.paths[k] for k in ("inbox", "work", "state"))
+    if not (inbox / "allocation.json").exists():
+        _first(ctx)
+    else:
+        require((state / "allocation.json").is_file(), "03§4.2：独立额度原件缺失", "DUPLICATE")
     _publish(ctx, "allocation", ctx.permit)
     graph, previous = ctx.tune, None
     for stage in ("tune", "study"):
@@ -224,6 +248,9 @@ def _step(ctx):
             _signed(ctx, stage, expected)
             _signed(ctx, name, result)
         else:
+            # 先拒绝中断或丢失的原件。重放已完成阶段无需再申请设备。
+            require(not (state / (stage + ".json")).exists(), "03§4.2：已登记或中断，禁止重试", "DUPLICATE")
+            _check_site(ctx)
             registration = _signed(ctx, stage, expected, exclusive=True)
             try:
                 payload = _run(ctx, graph, registration)
@@ -251,6 +278,11 @@ def advance(record, args):
     fd = os.open(ctx.paths["state"], os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if getattr(args, "preflight", False):
+            _first(ctx)
+            return dict(state="preflight_passed", round_id=ctx.permit["round_id"],
+                        study_sha256=ctx.permit["study_sha256"], slot=ctx.record["site"]["slot"],
+                        max_card_hours=ctx.permit["max_card_hours"], training_authorized=False)
         return _step(ctx)
     finally:
         os.close(fd)
