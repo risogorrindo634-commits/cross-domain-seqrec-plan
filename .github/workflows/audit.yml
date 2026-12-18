@@ -23,14 +23,11 @@ jobs:
       github.event.workflow_run.pull_requests[0].base.ref == 'main' &&
       github.event.workflow_run.pull_requests[0].base.sha == github.sha
     runs-on: ubuntu-latest
-    environment: panel-audit
     permissions:
       contents: read
       pull-requests: read
-    timeout-minutes: 25
     outputs:
       level: ${{ steps.scope.outputs.level }}
-      report: ${{ steps.review.outputs.final-message }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -45,26 +42,11 @@ jobs:
           test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
           git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
           python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA" | python3 .github/audit.py prepare
-      - id: review
-        if: steps.scope.outputs.level == 'protected' || steps.scope.outputs.level == 'site'
-        uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1
-        with:
-          openai-api-key: ${{ secrets.AUDIT_OPENAI_KEY }}
-          sandbox: read-only
-          safety-strategy: drop-sudo
-          prompt-file: .github/review.md
-          output-schema: |
-            {"type":"object","additionalProperties":false,"required":["verdict","summary"],
-             "properties":{"verdict":{"type":"string","enum":["pass","site","reject","insufficient"]},
-             "summary":{"type":"string"}}}
 
   # 00§4：一次性隔离 Runner 只接收部署方的只读证明，不检出候选，不持有仓库权限。
   site:
     needs: inspect
-    if: >-
-      vars.SITE_RUNNER != '' && needs.inspect.outputs.report != '' &&
-      (fromJSON(needs.inspect.outputs.report).verdict == 'site' ||
-       (needs.inspect.outputs.level == 'site' && fromJSON(needs.inspect.outputs.report).verdict == 'pass'))
+    if: needs.inspect.outputs.level == 'site' && vars.SITE_RUNNER != ''
     runs-on: [self-hosted, linux, "${{ vars.SITE_RUNNER }}"]
     permissions: {}
     outputs:
@@ -80,7 +62,7 @@ jobs:
 
   publish-review:
     needs: [inspect, site]
-    if: always() && needs.inspect.outputs.level != ''
+    if: always() && needs.inspect.result == 'success' && needs.inspect.outputs.level != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -95,7 +77,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           LEVEL: ${{ needs.inspect.outputs.level }}
-          REPORT: ${{ needs.inspect.outputs.report }}
-          INSPECT: ${{ needs.inspect.result }}
           SITE_RECEIPT: ${{ needs.site.result == 'success' && needs.site.outputs.receipt || '' }}
         run: python3 .github/audit.py publish

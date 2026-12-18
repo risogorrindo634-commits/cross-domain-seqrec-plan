@@ -11,16 +11,16 @@
 | 级别 | 范围和现行处理 |
 | --- | --- |
 | ordinary | 普通代码、配方、测试和说明。主干按已审定的范围自动批准。 |
-| protected | 受保护包、发布链、预算、环境检查等。变更受保护包时在同一 PR 将 `PROTECTED_VERSION` 加一。主干反例和完整验收通过后，独立审计任务用只读 Codex 核对完整差异。 |
+| protected | 受保护包、发布链、预算、环境检查等。变更受保护包时在同一 PR 将 `PROTECTED_VERSION` 加一。非起草者按 00§5.2 逐版核对完整差异、实际权限、反例和适用的现场证据，在 GitHub 批准。 |
 | owner | 契约、工作流、合并规则和 AGENTS.md。负责人处理，须按 00§5.2 逐版复核。候选不能放行自己。 |
 
-[checks](.github/workflows/checks.yml) 无密钥测试。[audit](.github/workflows/audit.yml) 从主干只读复核，独立任务用临时 `GITHUB_TOKEN` 写评审和状态。两者均无代码写权限。GitHub 按分支保护合入，审计拒绝或证据不足时保留 PR。合入不启动研究、不切换在途版本、不授权晋级。
+[checks](.github/workflows/checks.yml) 无密钥测试。[audit](.github/workflows/audit.yml) 从主干核对分级、保护版本和现场证明，使用临时 `GITHUB_TOKEN`，只批准普通改动。两者均无代码写权限。受保护 PR 的 `audit` 通过仅代表机器检查成功，分支保护另行要求独立批准。合入不启动研究、不切换在途版本、不授权晋级。
 
 ## 一次性配置
 
-1. 保持主干严格同步、必需检查 `checks` 与 `audit`、至少一次批准、新提交作废旧批准及最后推送者以外的批准。开启仓库自动合并和 Actions 提交评审。
-2. 仅在限 `main` 分支的环境 `panel-audit` 配置独立 OpenAI 项目的 `AUDIT_OPENAI_KEY`。确认允许将外网代码提交给 [Codex Action](https://developers.openai.com/codex/github-action)，按 API 用量计费。
-3. 签发、执行、沙箱、评测入口或独立复核要求现场验收时，`site` 任务核对部署方的实测结果。仓库变量 `SITE_RUNNER` 指向隔离的一次性 Linux Runner 标签。公开仓库不能直连生产机，Runner 不接触业务数据或密钥，不与发布端共享身份。未接入或证据不符时不放行。
+保持主干严格同步、必需检查 `checks` 与 `audit`、至少一次批准、新提交作废旧批准及最后推送者以外的批准。开启仓库自动合并和 Actions 提交评审。
+
+签发、执行、沙箱或评测入口变更时，`site` 任务核对部署方的实测结果。仓库变量 `SITE_RUNNER` 指向隔离的一次性 Linux Runner 标签。公开仓库不能直连生产机，Runner 不接触业务数据或密钥，不与发布端共享身份。未接入或证据不符时不放行。
 
 部署方核对实际权限、隔离、设备、金丝雀及适用的复现或效果要求后，只读挂载一份脱敏 JSON，属主为 root。Runner 环境变量 `PANEL_SITE_RECEIPT` 指向此文件。字段为 `repo`（owner/repo）、`pr`（编号字符串）、`base` 和 `head`（完整提交 SHA）、`success`（布尔值）、`env_id`（环境锁 SHA-256）、`evidence`（HTTPS 证据链接）。CPU 结果不能代替现场验收。证据就绪后重跑 `site` 及其下游任务。
 
