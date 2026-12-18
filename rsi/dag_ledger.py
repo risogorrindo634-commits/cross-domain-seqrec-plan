@@ -33,7 +33,7 @@ def plan_hash(row: dict) -> str:
 
 
 def _sound(ok):
-    require(ok, "03§5.1：开发事件链、依赖关系或结算记录不完整，需人工对账", "PREMISE_FAILED")
+    require(ok, "03§5.1：开发事件链、依赖关系或结算记录不完整，停止发新任务，交独立执行与评测服务核账", "PREMISE_FAILED")
 
 
 def _check(row, state: dict) -> None:
@@ -252,7 +252,7 @@ class Journal:
         self.root = plain(runtime.ledger)
         self.policy = policy
         self.header = {**runtime.identity(), "round_id": policy["round_id"], "policy_sha256": digest(policy),
-                       "scope": "development", "protocol": "00–05@1.2"}
+                       "scope": "development", "protocol": "00–05@1.3"}
         if "budget_id" in policy["budget"]:
             # 每条事件都带预算编号和预算内容摘要，跨轮合并时据此核对授权内容没被改过（03§4.2@1.2）。
             self.header.update(budget_id=policy["budget"]["budget_id"], budget_sha256=digest(policy["budget"]))

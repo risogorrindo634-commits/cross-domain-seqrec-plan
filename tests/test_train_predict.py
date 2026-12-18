@@ -138,7 +138,7 @@ def test_training_distinguishes_interface_from_input_format(trained, panel_dir):
     for name in (TRAIN_REPORT_FILE, CONFIG_FILE):
         result = json.loads((trained / name).read_bytes())
         assert result["panel_contract_versions"] == {meta.panel_id: meta.contract_version}
-        assert result["contract_target"] == "1.2"
+        assert result["contract_target"] == "1.3"
 
 
 def test_data_usage_cutoffs_follow_the_contract(trained, panel_dir):

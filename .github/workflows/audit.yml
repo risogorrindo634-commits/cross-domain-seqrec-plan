@@ -1,0 +1,87 @@
+# 00§4、00§5.2@1.3：独立审计方的最小落地。
+#
+# - 用 pull_request_target：工作流和判定脚本取自目标分支，PR 改不了审计自己的规则（00§5.2#10）。
+# - 只读取 PR 的代码，不执行：不装依赖、不跑测试（测试由 checks 工作流在无密钥的环境里跑）。
+# - 审计身份是本工作流的 GITHUB_TOKEN，与起草者的凭据不同；它只能评审，不能推送。
+# - 回执绑定 PR 头提交；新提交由分支保护作废旧批准（00§5.2#7@1.3）。
+# - contracts/、.github/、合并规则这一级不审，直接失败，交研究负责人合入。
+name: audit
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: audit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR: ${{ github.event.pull_request.number }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # 草稿不审计，但必须记为失败而不是跳过：跳过的检查在分支保护里算通过。
+      - name: 草稿不审计
+        if: github.event.pull_request.draft
+        run: |
+          echo "草稿 PR 不审计；转为待审后自动重新运行。"
+          exit 1
+      - name: 取目标分支上的可信规则
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          fetch-depth: 0  # 三点差异要算 merge-base，浅克隆算不出
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 取 PR 代码（只读，不执行）
+        run: |
+          git -C trusted fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head"
+          test "$(git -C trusted rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
+          git -C trusted worktree add --detach "$GITHUB_WORKSPACE/candidate" "$HEAD_SHA"
+          git -C trusted diff "$BASE_SHA...$HEAD_SHA" > "$GITHUB_WORKSPACE/pr.diff"
+      - name: 判定合并级别（用目标分支上的脚本）
+        id: scope
+        working-directory: trusted
+        run: |
+          python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA" > "$GITHUB_WORKSPACE/scope.json"
+          cat "$GITHUB_WORKSPACE/scope.json" >> "$GITHUB_STEP_SUMMARY"
+          echo "level=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["level"])' "$GITHUB_WORKSPACE/scope.json")" >> "$GITHUB_OUTPUT"
+          echo "bump_missing=$(python3 -c 'import json,sys; print(str(json.load(open(sys.argv[1]))["version_bump_missing"]).lower())' "$GITHUB_WORKSPACE/scope.json")" >> "$GITHUB_OUTPUT"
+      - name: 研究负责人这一级不由机器人放行
+        if: steps.scope.outputs.level == 'owner'
+        run: |
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pulls/${PR}/reviews" -f commit_id="$HEAD_SHA" -f event=COMMENT \
+            -f body="本 PR 改动 contracts/、.github/ 或合并规则（tools/merge_scope.py 判定为 owner 级），按 00§7、00§5.2#10@1.3 由研究负责人合入，审计机器人不放行。"
+          exit 1
+      - name: 受保护包改动须加版本号
+        if: steps.scope.outputs.level != 'owner' && steps.scope.outputs.bump_missing == 'true'
+        run: |
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pulls/${PR}/reviews" -f commit_id="$HEAD_SHA" -f event=REQUEST_CHANGES \
+            -f body="改了受保护包但没有在本 PR 内给 PROTECTED_VERSION 加一（00§5.2#2@1.3）。"
+          exit 1
+      - name: 独立审计
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          prompt: |
+            按 trusted/.github/audit/prompt.md 的要求审计本 PR。
+            合并级别：${{ steps.scope.outputs.level }}；判定明细在 scope.json。
+            基线代码在 trusted/，候选代码在 candidate/，完整差异在 pr.diff。
+            把结论写到 verdict.json。
+          claude_args: --allowedTools "Read,Glob,Grep,Write(verdict.json)"
+      - name: 按结论提交评审
+        run: |
+          python3 trusted/.github/audit/post_review.py verdict.json
