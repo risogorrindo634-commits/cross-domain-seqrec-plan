@@ -195,7 +195,7 @@ def start(code: Path, work: Path, ledger: Path, *, formal: bool = False, trust: 
 
 
 def development(runtime: Runtime, policy: dict) -> None:
-    """没有独立登记服务时，不能用本机测试密钥替评审人签批或自行放行。"""
+    """没有独立登记服务时，不能用本机测试密钥替研究负责人授权、替独立审计方签批或自行放行。"""
     require(runtime.integrity["status"] == "development" and policy["scope"] == "synthetic"
             and policy["mode"] == "supervised" and policy["backend"] == "cpu",
             "00§4–5：开发入口只允许受监督的 CPU 合成演练", "POLICY_BLOCKED")
