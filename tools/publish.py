@@ -2,7 +2,7 @@
 
 两个子命令：
 
-    python3 -m tools.publish external --repo . --rev <提交> --audit <核验目录> --out <可信目录> [--protected-version <版本>] [--code-out <代码包>]
+    python3 -m tools.publish external --repo . --rev <提交> --out <可信目录> [--protected-version <版本>] [--code-out <代码包>]
     python3 -m tools.publish devlock --out <开发锁文件>
 
 `external` 给外网发布人（00§4@1.1）用：从一个已复核的 Git 提交取出契约集六个文件和受保护包，
@@ -13,7 +13,8 @@
 它不往仓库里写任何东西：仓库的 `contracts/` 仍然只读，三份附件只出现在 `--out` 下。
 受保护包的版本号默认取该提交里的 `PROTECTED_VERSION`（00§5.2#2@1.3：版本号在受审提交内加一），
 不需要人填。显式传 `--protected-version` 时必须与提交里的一致，不一致就拒绝，免得同一提交发出两个版本号。
-00§5.2@1.3：发布服务须复核平台证明或合入树，并核验对应分级回执；回执里的版本号须与上面取到的一致。
+00§5.2#2@1.3 的独立复核由 `audit` 工作流和分支保护在合入前完成（GOVERNANCE.md），这里只从已合入的提交生成，
+不再另设一套审计回执。
 
 `devlock` 生成 DEPLOY.md 里那份本地演练用的开发锁，免得手写表头和传递依赖。它只描述本机，
 带 `# profile: development`，不能代替任何一档的 `ENV_LOCK`。
@@ -194,7 +195,7 @@ def _outside(out: Path, repo: Path | None = None) -> None:
         raise ValueError("00§5.1、§7：输出须在仓库外且不能是链接")
 
 
-def external(repo: Path, rev: str, protected_version: str, out: Path, audit=None) -> dict:
+def external(repo: Path, rev: str, protected_version: str, out: Path) -> dict:
     _outside(out, repo)
     integrity = _load_integrity(repo_root())
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", protected_version):
@@ -204,14 +205,6 @@ def external(repo: Path, rev: str, protected_version: str, out: Path, audit=None
     cdir = integrity.CONTRACTS_DIR
     commit, files = _blobs(repo, rev, [f"{cdir}/{n}" for n in integrity.CONTRACT_SET_FILES]
                            + list(integrity.PROTECTED_DIRS))
-    receipt = None
-    if audit is not None or any(k.startswith("launcher/") for k in files):
-        from tools.release_gate import gate
-        if audit is None:
-            raise ValueError("00§5.2：发布启动器须核对独立审计回执")
-        receipt = gate(repo, audit, merged=commit)
-        if str(receipt["revision"]) != protected_version:
-            raise ValueError("00§5.2：受保护包版本号与审计回执不符")
     contract = {n: b for n, b in files.items() if n.startswith(cdir + "/")}
     if set(contract) != {f"{cdir}/{n}" for n in integrity.CONTRACT_SET_FILES}:
         raise ValueError("00§5.1：提交里的契约集不完整")
@@ -224,10 +217,6 @@ def external(repo: Path, rev: str, protected_version: str, out: Path, audit=None
     if protected.get("panel_io/integrity.py") != Path(integrity.__file__).read_bytes():
         raise ValueError("00§5.1：请用与已复核提交一致的核验器生成发布目录")
     lock = external_lock(integrity)
-    if receipt is not None:
-        import hashlib
-        if hashlib.sha256(lock).hexdigest() != receipt["environment"] or gate(repo, audit, merged=commit) != receipt:
-            raise ValueError("00§5.2：发布环境或审计回执已变动")
     contract[f"{cdir}/{integrity.ENV_LOCK}"] = lock
     out.mkdir(mode=0o700, parents=True)
     try:
@@ -258,7 +247,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     ext = sub.add_parser("external", help="外网发布人生成外网档可信目录（00§5.1@1.1）")
-    ext.add_argument("--audit", type=Path, help="00§5.2：独立受控核验目录")
     ext.add_argument("--repo", type=Path, required=True)
     ext.add_argument("--rev", default="HEAD")
     ext.add_argument("--protected-version", help="可选；默认取该提交里的 PROTECTED_VERSION（00§5.2#2@1.3）")
@@ -277,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
                         or trust.is_relative_to(target)):
                     raise ValueError("07§1.6：序号须为正，代码包须是独立于可信目录的新文件")
             version = committed_version(args.repo, args.rev, args.protected_version)
-            result = external(args.repo, args.rev, version, args.out, args.audit)
+            result = external(args.repo, args.rev, version, args.out)
             if args.code_out is not None:
                 from tools import bundle
                 # 不能再解析一次 HEAD。审核后到打包之间主干可能已经前进。

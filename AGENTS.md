@@ -148,7 +148,7 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 | 级别 | 范围 | 谁放行 |
 | --- | --- | --- |
 | `ordinary` 普通 | 模型、配方、非受保护代码、测试和文档 | `checks` 全绿 + `audit` 闸门批准，自动合并（00§5.2#2@1.3 的「经审定的变更类别和自动闸门」） |
-| `protected` 受保护 | 受保护包（`launcher`、`evaluator`、`panel_io`、`adapters`）、`PROTECTED_VERSION`、发布链（`tools/publish.py`、`bundle.py`、`offline.py`）、`pyproject.toml`、`tools/env_policy.py` 与 `tools/doctor.py` | 闸门不放行。非起草者逐版复核（00§5.2#2@1.3），`PROTECTED_VERSION` 须在本 PR 内加一，`checks` 全绿后由研究负责人合入 |
+| `protected` 受保护 | 受保护包（`launcher`、`evaluator`、`panel_io`、`adapters`）、`PROTECTED_VERSION`、发布链（`tools/publish.py`、`bundle.py`、`offline.py`）、`pyproject.toml`、`tools/env_policy.py` 与 `tools/doctor.py`、预算计量单写者 `tools/mandate.py` | 闸门不放行。非起草者逐版复核（00§5.2#2@1.3），`PROTECTED_VERSION` 须在本 PR 内恰好加一（`merge_scope` 核对两端内容，降号、不变、跳号都不算），`checks` 全绿后由研究负责人合入 |
 | `owner` 研究负责人 | `contracts/`、`.github/`、`tools/merge_scope.py`、`tools/check.py`、本文件 | 研究负责人合入。契约只接受审批版原文同步（00§7）；闸门和合并规则不能由待审版本自行放行（00§5.2#10@1.3） |
 
 普通级自动合并须全部满足以下条件，由分支保护强制，缺项时保留 PR：

@@ -180,22 +180,12 @@ state 为专用持久目录，服务账号所有、0700。inbox 由该账号独�
 
 ## 独立审计和发布
 
-以下工具只从受信安装运行。首次引入、改动闸门或改变授权边界时，必须由旧控制和独立审计验证，不能用新工具给自己的 PR 签发资格。工具不申请 GitHub 权限，不自动提供审计结论，不允许提交者选择替代审计。仓库镜像及远端分支引用由受信调度端更新，合入须通过平台保护和基线并发检查。
+不另设审计和发布体系，沿用主干的 `merge_scope`、`audit`、`publish` 三个工作流（[GOVERNANCE.md](GOVERNANCE.md)）：
 
-1. 部署端固定受保护目录，文件及祖先归系统管理，非特权身份不可写。policy.json 记录目标摘要 goal、预算编号 budget、截止时间 expires、环境锁摘要 environment、数据范围 data、配方范围 recipes、变更类别 classes、镜像中的 target 和 source 引用、维护与发布 UID maintainer 和 publisher，以及独立审计 UID 数组 auditors。每个角色使用独立权限和凭据，目录、名册及实际请求内容不能由开发端投递。
-2. request.json 绑定同一研究范围、发起 UID author、完整 base 和 candidate 提交、预期 tree、contract 字符串 1.3、受保护 revision、到期时间及 tests 摘要。evidence.json 逐项登记 suite、negative、isolation、ascend、storage、replay 六份只读证据的 SHA-256，原件在 tests 下同名。对象摘要按排序、无空白、UTF-8 规范 JSON 计算，不含末尾 LF。tests 是 evidence.json 的对象摘要。
-3. 全量审计时受信端调用 tools.release_gate.assign，按研究目标、预算及固定名册确定唯一审计身份。该身份独立获取证据和完整差异，使用其自己的只读提交目录交付规范 JSON 加一个 LF。字段为 request 和 policy 的对象摘要、auditor、tree、revision、tier（full）、verdict，结论限 pass、reject、insufficient。受信归档进程使用下列第一条命令核实文件身份并永久保留首次意见，冲突封锁该案。后两条命令分别由维护和发布身份运行，受信设施把合入前成功输出写为 before.json。候选必须包含当前基线，且与源分支头完全一致。
-
-```bash
-python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT" --collect "$DECISION"
-python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT"
-python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT" --merged "$MERGED"
-```
-
-4. 普通自动闸门只允许已独立登记的既有模型、配方文件和 launcher/queue.json，policy.ordinary 为精确路径列表，classes 为其对象摘要。request.kind 填 ordinary。受信闸门提供 ordinary.json，绑定 request、policy、tests 摘要，verdict 为 pass、independent_eval 与 canaries 为 true、unresolved 为 0。默认没有该登记表。闸门按 Git 实际差异判级，混合改动从严。普通改动的受保护版本不变。首次引入仓内版本序列从 1 起，既有外网发布编号不重写。
-5. 等价自动闸门只在独立审定的 policy.equivalent 精确路径内启用。当前实现对既有内核和评测模块核对语法树，版本文件只允许整数递增。独立服务在相同输入上对比原可信基线和候选，投递 equivalent.json，绑定 request、policy、tests 摘要、baseline 和 candidate 提交、inputs 摘要、相等的 baseline_output 和 candidate_output 摘要、all_samples 为 true 及 verdict 为 pass。缺证、结果不等或存在审计记录时转全量审计。正式数据构建、发布链及闸门本身不能使用等价路径。
-6. 若平台强制新提交作废旧批准、合前同步及头提交必需检查，由受信集成设置 policy.platform_enforced 为 true，投递 platform.json，绑定 request 和 policy 摘要、merged、base、head、checks_head，dismiss_stale 和 strict 必须为 true。只接受与当前合入记录一致的证明。未启用时核验双亲合并树或同步后的快进提交。
-7. tools.publish external 的 --audit 指向同一受信目录。发布时再次核对目标引用、平台证明或合入树、证据、环境锁和受保护版本。只有受信发布服务可将附件置于正式挂载点。基线移动、审计意见冲突或依赖变化时停止，重新独立核验。
+1. 合并级别由 `tools/merge_scope.py` 按实际改动路径判定，混合改动取最严一级。本服务的启动器、`tools/mandate.py`（预算计量的单写者）、发布链都是 `protected` 级；改合并规则或工作流是 `owner` 级（00§5.2#2、#10@1.3）。
+2. 受保护改动由非起草者逐版复核，`PROTECTED_VERSION` 在本 PR 内恰好加一（`merge_scope` 按基线和候选两端内容核对，降号、不变、跳号都算没加），`checks` 全绿后合入。受保护包只有这一个版本号。
+3. 合入后由 `publish` 工作流从合入提交生成外网档可信目录，版本号取自该提交里的 `PROTECTED_VERSION`。
+4. 1.3 允许的轻量审计级（等价性闸门）尚未实现，受保护改动一律走上面的复核（AGENTS.md 第八节）。
 
 ## 授权生命周期和版本切换
 

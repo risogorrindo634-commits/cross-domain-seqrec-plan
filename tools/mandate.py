@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import time
 
@@ -103,13 +104,21 @@ def _apply(directory, record, instruction, closing, stage):
     return event
 
 
+def system_record(path):
+    """受信投递进程只读取明确指定的独立系统文件，不从候选工作目录取指令。"""
+    st = path.lstat()
+    valid(path == path.resolve() and stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+          and all(p.stat().st_uid == 0 and not p.stat().st_mode & 0o022 for p in [path, *path.parents]),
+          "控制记录或父目录可被替换")
+    return json.loads(path.read_bytes())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for k in ("directory", "approval", "instruction", "closing"):
         parser.add_argument("--"+k, type=Path, required=k in ("directory", "approval"))
     parser.add_argument("--stage", action="store_true", help="只预写下一事件，使旧授权先失效")
     args = parser.parse_args()
-    from tools.release_gate import system_record
     print(json.dumps(apply(args.directory, system_record(args.approval),
                            system_record(args.instruction) if args.instruction else None,
                            system_record(args.closing) if args.closing else None, stage=args.stage)))
