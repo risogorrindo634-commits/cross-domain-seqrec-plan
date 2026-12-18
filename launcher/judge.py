@@ -127,10 +127,11 @@ def _compare(paths, catalog, template, body, files, status):
     return value.to_json()
 
 
-def handle(record, request, files):
+def handle(record, request, files, directory):
     from launcher import round_jobs
     from panel_io import integrity
-    from rsi.schema import plain, decode
+    from rsi.recorded import valid_hash
+    from rsi.schema import plain, decode, save
 
     template = record.get("template", record)
     _check(request["approval"] == core.record_digest(record) and template["expires"] > time.time())
@@ -151,17 +152,25 @@ def handle(record, request, files):
         _check(body == dict(catalog=core.record_digest(catalog), truth=template["truth_sha256"]))
         round_jobs.preflight_inputs(paths, catalog["views"], template["truth_sha256"])
         return True
+    # 03§1.1、§4.2：评测端独立计数。先落盘再读真值，中断也不能重查同一个问题。
+    key = valid_hash(body["question"]["request_sha256"])
+    path = directory / f"query-{key}.json"
+    with core.locked_directory(directory) as fd:
+        if os.path.lexists(path):
+            raise core.LaunchError("03§1.1：评测查询已登记，拒绝重复判定")
+        save(path, dict(approval=request["approval"], request_sha256=key, digest=core.record_digest(request)))
+        os.fsync(fd)
     return _compare(paths, catalog, template, body, files, checked.status)
 
 
-def serve_one(conn, uid, record):
+def serve_one(conn, uid, record, directory):
     with ExitStack() as stack:
         _peer(conn, uid)
         marker, fds, flags, _ = socket.recv_fds(conn, 1, 6)
         files = [stack.enter_context(os.fdopen(fd, "rb")) for fd in fds]
         _check(marker == b"M" and not flags & socket.MSG_CTRUNC and len(files) in (0, 6))
         request = _receive(conn)
-        result = handle(record, request, files)
+        result = handle(record, request, files, directory)
         conn.sendall(core.canonical(dict(request=core.record_digest(request), ok=True, result=result)) + b"\n")
 
 
@@ -197,7 +206,7 @@ def main():
                     try:
                         conn.settimeout(max(1, expires - time.time()))
                         _check(service.approved(args.approval, args.authority, args.issuer_uid) == record)
-                        serve_one(conn, args.exec_uid, record)
+                        serve_one(conn, args.exec_uid, record, endpoint.parent)
                     except Exception as error:
                         print(f"02§6：独立评测拒绝请求，{error}", file=sys.stderr)
         finally:

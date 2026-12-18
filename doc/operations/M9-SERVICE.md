@@ -52,7 +52,7 @@ run_m9_service intake --draft "$DELIVERY/reviewed.json" --review "$REVIEW" \
 python3 -m tools.mandate --directory "$BUDGET_DIR" --approval "$VERIFIED_COPY"
 ```
 
-评测套接字位于评测账号独占写入的本机目录，组仅允许执行账号连接。调度端和评测端共用原审批摘要。各执行进程按所在节点选用一条命令，现场单独预检可追加 `--preflight`。
+评测套接字放在按预算编号固定的持久目录，评测账号独占写入，组仅允许执行账号连接。评测端在同目录按问题写入 `query-*.json` 独立计数，重启、换机或升级须保留，重复查询拒绝执行。调度端和评测端共用原审批摘要。各执行进程按所在节点选用一条命令，现场单独预检可追加 `--preflight`。
 
 ```bash
 approval="$ISSUED/approval.json"

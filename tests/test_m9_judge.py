@@ -80,6 +80,7 @@ def _signed_pair(ctx, root, row):
                            parents=[dict(run_id=model, record_sha256=core.record_digest(parent), artifacts={})])
             schema.save(out / core.ACCESS_LOG, log)
             records[key] = log, {}
+    q["request_sha256"] = schema.digest(q)
     return q, jobs, records
 
 
@@ -109,24 +110,28 @@ def test_signed_query_over_local_socket(prepared_service, monkeypatch, tmp_path)
 
         def respond():
             with server.accept()[0] as conn:
-                judge.serve_one(conn, 123, campaign)
+                judge.serve_one(conn, 123, campaign, tmp_path)
 
-        future = pool.submit(respond)
-        try:
-            assert ctx.judge._call(dict(catalog=schema.digest(catalog), truth=record["truth_sha256"])) is True
-        finally:
-            future.result()
-        future = pool.submit(respond)
-        try:
-            result = round_jobs.evaluate(ctx, query, jobs, records)
-        finally:
-            future.result()
+        def call(fn, *args):
+            future = pool.submit(respond)
+            try:
+                return fn(*args)
+            finally:
+                future.result()
+
+        assert call(ctx.judge._call, dict(catalog=schema.digest(catalog), truth=record["truth_sha256"])) is True
+        assert not list(tmp_path.glob("query-*.json"))
+        result = call(round_jobs.evaluate, ctx, query, jobs, records)
+        with pytest.raises(core.LaunchError, match="重复判定"):
+            call(round_jobs.evaluate, ctx, query, jobs, records)
+        receipt, = tmp_path.glob("query-*.json")
+        assert schema.read(receipt)["request_sha256"] == query["request_sha256"]
     assert result["registrable"] and result["judgement"]["n_pairs"] == 3
     assert all(len(a["runs"]) == 3 for a in result["access"])
     changed = dict(campaign, template=dict(template, catalog_sha256="0"*64))
     with pytest.raises(core.LaunchError):
         judge.handle(changed, dict(approval=schema.digest(changed),
-                     body=dict(catalog=schema.digest(catalog), truth=template["truth_sha256"])), [])
+                     body=dict(catalog=schema.digest(catalog), truth=template["truth_sha256"])), [], tmp_path)
     # 调用者改掉已签的预测时，未连接评测端就拒绝。
     (paths["state"] / "outputs/candidate17/result_0.csv").write_text("changed")
     with pytest.raises(schema.Blocked, match="读取记录"):
