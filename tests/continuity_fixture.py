@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
-from launcher import campaign, checkpoint
+from launcher import campaign
 from launcher.mandate import binding, sha
 from rsi.schema import digest, read, require, save
 from tools.mandate import apply
@@ -70,6 +70,7 @@ def stop_at(stage, original, hold):
 
 
 def crash(root, stage, hold=False):
+    from launcher import checkpoint
     ctx = setup(root, example(), create=True)
     with campaign.ledger(ctx, single=True) as (book, commit):
         commit()

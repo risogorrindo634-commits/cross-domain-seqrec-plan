@@ -83,3 +83,40 @@ def test_rollover(tmp_path, monkeypatch):
     change(control, b, "revoke")
     with pytest.raises(LaunchError):
         current(ctx.pin, sha(b))
+
+
+def test_revoke_two_nodes(tmp_path, monkeypatch):
+    """先让一个端点暂时落后，核对预写屏障与真实工作入口拒绝旧票。"""
+    monkeypatch.setattr("launcher.intake._trusted", lambda p: p.read_bytes())
+    record = example()
+    roots = [tmp_path.resolve()/str(i) for i in range(2)]
+    for root in roots:
+        root.mkdir()
+        control = root/"synthetic"
+        change(control, record, "register")
+    events = []
+    for i, root in enumerate(roots):
+        control = root/"synthetic"
+        assert current(control/"active", sha(record))
+        events.append(change(control, record, "revoke", stage=True))
+        with pytest.raises(LaunchError):
+            current(control/"active", sha(record))
+        if i == 0:
+            assert current(roots[1]/"synthetic/active", sha(record))
+    assert events[0] == events[1]
+    for root in roots:
+        control = root/"synthetic"
+        change(control, record, "revoke")
+        ctx = setup(root, record, True)
+        ctx.pin = control/"active"
+        ctx.backend = "cpu"
+        ctx.worker = dict(host="fixture", slot="cpu")
+        ctx.tune["jobs"][0]["backend"] = "cpu"
+        with campaign.ledger(ctx, single=True) as (book, commit):
+            r = campaign.claim(ctx, book)
+            commit()
+            grant = dict(reservation=r, pair=book["proposal"]["pair"])
+            dispatch.service._signed(ctx, "grant-"+r["ticket"], grant)
+            with pytest.raises(LaunchError, match="授权"):
+                dispatch._execute(ctx, r["ticket"], dispatch._message(ctx, "grant-"+r["ticket"]))
+            assert dispatch._message(ctx, "decision-"+r["ticket"]) is None
