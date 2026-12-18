@@ -106,6 +106,8 @@ def _draft(spec, out, *, deadline=0):
     draft = dict(schema_version="m9-campaign-v2" if pool else "m9-campaign-v1", key_sha256=spec["key_sha256"],
                  planner_sha256=spec["planner_sha256"], paths={k: str(v) for k, v in paths.items()},
                  template=dict(template, **release, **frozen), workers=workers, budget=spec["budget"])
+    if pool:
+        draft["template"]["catalog_sha256"] = file_hash(paths["catalog"])
     campaign.limits(draft)
     return draft
 

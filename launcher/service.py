@@ -26,7 +26,7 @@ def verify(approval, authority, key):
         raise core.LaunchError("00§5：审批格式或独立回执密钥不符")
     if record.get("schema_version") == "m9-campaign-v2":
         # 00§4：审批密钥只留在签发端。部署方钉住含签名的完整授权，执行端不能替换。
-        check_pin(authority, hashlib.sha256(raw[:-1]).hexdigest())
+        check_pin(authority, hashlib.sha256(raw[:-1]).hexdigest(), record)
     else:
         secret = core.read_key(authority)
         if not hmac.compare_digest(record["signature"], core.sign(record, secret)) or secret == core.read_key(key):
@@ -34,11 +34,9 @@ def verify(approval, authority, key):
     return record
 
 
-def check_pin(path, expected):
-    """00§4、03§4.2：只接收部署方在独立校验签名后投递的有效授权摘要。"""
-    from launcher.intake import _trusted
-    if not hmac.compare_digest(_trusted(path), (expected+"\n").encode()):
-        raise core.LaunchError("00§5：独立签批摘要不匹配或授权已停用")
+def check_pin(path, expected, record=None):
+    from launcher.mandate import current, valid
+    valid(current(path, expected, record), "授权已暂停")
 
 
 def planner(path, expected):

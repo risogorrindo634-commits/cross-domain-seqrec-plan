@@ -13,7 +13,7 @@ import time
 
 from launcher import core, round_jobs, round_service as service
 from rsi import continuous, first_round, notes, study
-from rsi.schema import canonical, decode, digest, fields, identifier, number, plain, read, require, save
+from rsi.schema import file_hash, canonical, decode, digest, fields, identifier, number, plain, read, require, save
 
 
 def station(template, worker):
@@ -30,7 +30,9 @@ def station_hash(template, worker):
 def limits(record):
     """03§4.2：签发端和执行端共用相同的范围与预算上限。"""
     budget = record["budget"]
-    fields(budget, "budget_id rounds trials card_hours cards prior_trials prior_card_hours prior_queries")
+    pool = record.get("schema_version") == "m9-campaign-v2"
+    scope = " prior_rounds goal_sha256 classes_sha256" if pool else ""
+    fields(budget, "budget_id rounds trials card_hours cards prior_trials prior_card_hours prior_queries"+scope)
     for name, limit in (("rounds", 20), ("cards", 16)):
         require(number(budget[name], integer=True, minimum=1) <= limit, "03§4.2：超出授权")
     require(number(budget["prior_card_hours"]) < number(budget["card_hours"]) <= 160
@@ -38,7 +40,12 @@ def limits(record):
             "03§4.2：额度无效或已耗尽")
     number(budget["prior_queries"], integer=True)
     workers = record["workers"]
-    pool = record.get("schema_version") == "m9-campaign-v2"
+    if pool:
+        from rsi.recorded import valid_hash
+        valid_hash(budget["goal_sha256"])
+        valid_hash(budget["classes_sha256"])
+        valid_hash(record["template"]["catalog_sha256"])
+        require(number(budget["prior_rounds"], integer=True) < budget["rounds"], "03§4.2：轮次已耗尽")
     require(isinstance(workers, list) and workers and (pool or len(workers) <= budget["cards"]),
             "03§4.2：工作进程超过批准的并发数")
     for worker in workers:
@@ -80,6 +87,9 @@ def prepare(record, args):
                  site=dict(template["site"], slot=worker["slot"]), acceptance_sha256=worker["acceptance_sha256"],
                  **{k: record[k] for k in ("signature", "key_sha256", "planner_sha256")})
     pool = record["schema_version"] == "m9-campaign-v2"
+    if pool:
+        require(first.pop("catalog_sha256") == file_hash(Path(first["paths"]["catalog"])),
+                "01§10：数据目录清单与授权不符")
     ctx = service._prepare(first, args, station=station(template, worker) if pool else None)
     if pool:
         ctx.backend = "cpu" if args.slot == "cpu" else "npu"
@@ -103,6 +113,7 @@ def idle(ctx):
                     authorization_sha256=ctx.permit["authorization_sha256"])
     lease = read(path)
     if hasattr(ctx, "backend"):
+        expected["mapping_checked"] = True
         expected["expires"] = number(lease["expires"], integer=True)
         require(expected["expires"] <= ctx.record["expires"], "03§4：租约超出批准期限")
         ctx.lease_end = expected["expires"]
@@ -235,7 +246,7 @@ def _publish_round(ctx, book):
         require(len({r["panel"] for r in ablation}) == len(ablation) == 2, "04§3：缺少跨期专家消融")
         item["moe_floor"] = min(r["judgement"]["mean_d_auc"] for r in ablation)
     history.append(item)
-    book["stop"] = continuous.stop(history, ctx.budget["rounds"])
+    book["stop"] = continuous.stop(history, ctx.budget["rounds"] - ctx.budget.get("prior_rounds", 0))
     service._publish(ctx, "round-" + str(len(history)), dict(packet=packet, summary=item,
                      budget_id=ctx.budget["budget_id"], promoted=False))
     if not book["stop"]:
@@ -355,7 +366,7 @@ def _status(book):
     return dict(state="stopped" if book["stop"] in (
         "development_target", "plateau", "round_limit", "space_exhausted", "budget") else "blocked",
         reason=book["stop"], trials=book["trials"], card_hours=book["hours"],
-        pending=len(book["pending"]), rounds=len(book["history"]), queries=book["queries"],
+        pending=len(book["pending"]), rounds=len(book["history"])+book["budget"].get("prior_rounds", 0), queries=book["queries"],
         promoted=False)
 
 

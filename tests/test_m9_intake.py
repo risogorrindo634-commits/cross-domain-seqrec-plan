@@ -127,6 +127,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
                 paths=paths, template=dict(site=site, round_id="first", max_card_hours=8,
                                           expires=4102444800, memory_bytes=2**36), budget=budget, workers=[worker])
     if pool:
+        budget.update(prior_rounds=0, goal_sha256="a"*64, classes_sha256="b"*64)
         spec.update(schema_version="m9-intake-v2", workers=[
             dict(worker, slot="cpu", lease=None, acceptance=str(base/"cpu")),
             worker, dict(worker, host="other", acceptance=str(base/"other"), lease=str(base/"other-lease"))])
@@ -167,8 +168,8 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     result = intake.issue(args)
     authority = args.authority
     if pool:
-        authority = base / "pin"
-        authority.write_text(result["authorization_sha256"]+"\n")
+        from test_m9_mandate import register
+        authority = register(base / "control", schema.read(approval))
         with pytest.raises(core.LaunchError):
             service.verify(approval, args.authority, key)
     signed = service.verify(approval, authority, key)
