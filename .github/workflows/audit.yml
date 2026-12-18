@@ -1,12 +1,13 @@
-# 00§4、00§5.2@1.3：独立审计方的最小落地。
+# 00§4、00§5.2#2@1.3：普通改动走「经独立审计方审定的变更类别和自动闸门」，不逐个送审。
 #
-# - 用 workflow_run：本工作流只从主干运行，PR 改不了审计自己的规则（00§5.2#10）。公开仓库默认禁用
-#   pull_request_target，用它还要多开一项 Actions 策略；workflow_run 没有这条限制。
-# - PR 的 checks 一开始就触发本工作流，两者并行。结论写成 PR 头提交上名为 audit 的提交状态，
-#   分支保护要求的就是它；同时提交一条绑定头提交的评审，pass 才批准（00§5.2#7@1.3）。
-# - 只读取 PR 的代码，不执行：不装依赖、不跑测试（测试由 checks 在无密钥的环境里跑）。
-# - 审计模型只能读文件和写结论；提交脚本和判定结果先移出工作区并记下摘要，提交前核对，模型改不了它们。
-# - contracts/、.github/、合并规则这一级不审，直接失败，交研究负责人合入。
+# - 变更类别就是主干上的 tools/merge_scope.py：研究负责人合入它，即审定了这道闸门；它不由起草者自审。
+# - 用 workflow_run：本工作流只从主干运行，PR 改不了闸门自己的规则（00§5.2#10）。公开仓库默认禁用
+#   pull_request_target，workflow_run 没有这条限制。
+# - PR 的 checks 一开始就触发本工作流，两者并行；分支保护同时要求 checks 和 audit，测试没过照样合不进。
+# - 闸门只读 PR 的差异，不执行 PR 的代码。结论写成 PR 头提交上名为 audit 的提交状态，并提交一条绑定
+#   头提交的评审；新提交由分支保护作废旧批准（00§5.2#7@1.3）。
+# - 普通级：放行。受保护级：00§5.2#2 要求非起草者逐版复核，闸门不放行，复核后由维护者合入。
+#   owner 级（contracts/、.github/、合并规则）：由研究负责人合入（00§7）。
 name: audit
 
 on:
@@ -27,7 +28,7 @@ jobs:
   audit:
     if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     env:
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
       GH_TOKEN: ${{ github.token }}
@@ -36,96 +37,71 @@ jobs:
         run: |
           pr="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/pulls" \
                 --jq "[.[] | select(.state == \"open\" and .head.sha == \"${HEAD_SHA}\")] | first | .number // empty")"
-          if [ -z "$pr" ]; then echo "没有以该提交为头的开放 PR，不审计。"; exit 0; fi
+          if [ -z "$pr" ]; then echo "没有以该提交为头的开放 PR，不判定。"; exit 0; fi
           echo "PR=$pr" >> "$GITHUB_ENV"
           echo "BASE_SHA=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq .base.sha)" >> "$GITHUB_ENV"
           echo "DRAFT=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq .draft)" >> "$GITHUB_ENV"
           gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f context=audit -f state=pending \
-            -f description="审计中" --silent
-      # 草稿不审计，记为失败而不是成功；转为待审后推新提交即重新审计。
-      - name: 草稿不审计
+            -f description="闸门判定中" --silent
+      # 草稿记为失败而不是成功；转为待审后推新提交即重新判定。
+      - name: 草稿不放行
         if: env.PR != '' && env.DRAFT == 'true'
         run: |
           gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f context=audit -f state=failure \
-            -f description="草稿 PR 不审计" --silent
+            -f description="草稿 PR 不放行" --silent
           exit 1
-      - name: 取主干上的可信规则
+      - name: 取主干上的闸门规则
         if: env.PR != ''
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: trusted
           fetch-depth: 0  # 三点差异要算 merge-base，浅克隆算不出
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         if: env.PR != ''
         with:
           python-version: "3.13"
-      - name: 取 PR 代码（只读，不执行）
-        if: env.PR != ''
-        run: |
-          git -C trusted fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head" "$BASE_SHA"
-          test "$(git -C trusted rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
-          git -C trusted worktree add --detach "$GITHUB_WORKSPACE/candidate" "$HEAD_SHA"
-          git -C trusted diff "$BASE_SHA...$HEAD_SHA" > "$GITHUB_WORKSPACE/pr.diff"
-      - name: 判定合并级别（用主干上的脚本），把判定和提交脚本移出工作区
+      - name: 判定合并级别（主干上的脚本，只读 PR 的差异）
         if: env.PR != ''
         id: scope
         run: |
+          git -C trusted fetch --no-tags origin "+refs/pull/${PR}/head:refs/remotes/pr/head" "$BASE_SHA"
+          test "$(git -C trusted rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
           (cd trusted && python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA") > "$RUNNER_TEMP/scope.json"
-          cp trusted/.github/audit/post_review.py "$RUNNER_TEMP/post_review.py"
-          cp "$RUNNER_TEMP/scope.json" "$GITHUB_WORKSPACE/scope.json"
           cat "$RUNNER_TEMP/scope.json" >> "$GITHUB_STEP_SUMMARY"
-          echo "pin=$(cat "$RUNNER_TEMP/scope.json" "$RUNNER_TEMP/post_review.py" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           python3 - "$RUNNER_TEMP/scope.json" >> "$GITHUB_OUTPUT" <<'PY'
           import json, sys
-          d = json.load(open(sys.argv[1]))
-          print(f"level={d['level']}")
-          print(f"bump_missing={str(d['version_bump_missing']).lower()}")
+          print(f"level={json.load(open(sys.argv[1]))['level']}")
           PY
-      - name: 研究负责人这一级不由机器人放行
-        if: env.PR != '' && steps.scope.outputs.level == 'owner'
-        run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/pulls/${PR}/reviews" -f commit_id="$HEAD_SHA" -f event=COMMENT \
-            -f body="本 PR 改动 contracts/、.github/ 或合并规则（tools/merge_scope.py 判定为 owner 级），按 00§7、00§5.2#10@1.3 由研究负责人合入，审计机器人不放行。" --silent
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f context=audit -f state=failure \
-            -f description="owner 级：由研究负责人合入" --silent
-          exit 1
-      - name: 受保护包改动须加版本号
-        if: env.PR != '' && steps.scope.outputs.level != 'owner' && steps.scope.outputs.bump_missing == 'true'
-        run: |
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/pulls/${PR}/reviews" -f commit_id="$HEAD_SHA" -f event=REQUEST_CHANGES \
-            -f body="改了受保护包但没有在本 PR 内给 PROTECTED_VERSION 加一（00§5.2#2@1.3）。" --silent
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f context=audit -f state=failure \
-            -f description="受保护包改动未加 PROTECTED_VERSION" --silent
-          exit 1
-      - uses: actions/setup-node@v4
-        if: env.PR != ''
-        with:
-          node-version: "22"
-      - name: 独立审计（只读工具，结论写入 verdict.json）
+      - name: 按级别提交评审和状态
         if: env.PR != ''
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           LEVEL: ${{ steps.scope.outputs.level }}
         run: |
-          npm install -g @anthropic-ai/claude-code >/dev/null
-          claude -p "按 trusted/.github/audit/prompt.md 的要求审计本 PR。合并级别：${LEVEL}；判定明细在 scope.json。基线代码在 trusted/，候选代码在 candidate/，完整差异在 pr.diff。把结论写到当前目录下的 verdict.json。" \
-            --allowedTools "Read,Glob,Grep,Write" --max-turns 60 > "$RUNNER_TEMP/audit.log" 2>&1 || true
-          tail -n 40 "$RUNNER_TEMP/audit.log" >> "$GITHUB_STEP_SUMMARY"
-      - name: 按结论提交评审和状态
-        if: env.PR != ''
-        env:
-          PIN: ${{ steps.scope.outputs.pin }}
-        run: |
-          test "$(cat "$RUNNER_TEMP/scope.json" "$RUNNER_TEMP/post_review.py" | sha256sum | cut -d' ' -f1)" = "$PIN"
-          python3 "$RUNNER_TEMP/post_review.py" verdict.json "$RUNNER_TEMP/scope.json"
-      - name: 出错未结论时记为失败
+          case "$LEVEL" in
+            ordinary)
+              event=APPROVE; state=success; desc="普通改动：自动闸门放行"
+              body="tools/merge_scope.py 判定为普通改动，按 00§5.2#2@1.3 经自动闸门放行。合入还须 checks 通过（分支保护）。" ;;
+            protected)
+              event=COMMENT; state=failure; desc="受保护改动：须非起草者复核，由维护者合入"
+              body="本 PR 改动受保护包或发布链（tools/merge_scope.py 判定为 protected 级）。按 00§5.2#1–2@1.3，须由非起草者逐版复核，受保护包须在本 PR 内给 PROTECTED_VERSION 加一，再由维护者合入；自动闸门不放行。" ;;
+            owner)
+              event=COMMENT; state=failure; desc="owner 级：由研究负责人合入"
+              body="本 PR 改动 contracts/、.github/ 或合并规则（tools/merge_scope.py 判定为 owner 级），按 00§7、00§5.2#10@1.3 由研究负责人合入，自动闸门不放行。" ;;
+            *)
+              echo "未知级别：$LEVEL"; exit 1 ;;
+          esac
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/pulls/${PR}/reviews" -f commit_id="$HEAD_SHA" -f event="$event" \
+            -f body="$body" --silent
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f context=audit -f state="$state" \
+            -f description="$desc" --silent
+      - name: 出错未判定时记为失败
         if: failure() && env.PR != ''
         run: |
           state="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/statuses" \
                     --jq '[.[] | select(.context == "audit")] | first | .state // "none"')"
           if [ "$state" = "pending" ] || [ "$state" = "none" ]; then
             gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" -f context=audit -f state=failure \
-              -f description="审计未完成，按证据不足处理" --silent
+              -f description="闸门未完成判定，不放行" --silent
           fi

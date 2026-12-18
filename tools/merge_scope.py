@@ -6,7 +6,8 @@
 输出一行 JSON：每个文件的级别、整体级别（取最严的一级），以及改了受保护包却没改
 ``PROTECTED_VERSION`` 时的 ``version_bump_missing``。级别从宽到严：
 
-- ``ordinary``：模型、配方、非受保护代码、测试和文档。审计机器人复核、检查全绿后自动合并。
+- ``ordinary``：模型、配方、非受保护代码、测试和文档。即 00§5.2#2@1.3 的「经审定的变更类别」：
+  `audit` 闸门据此批准，检查全绿后自动合并。
 - ``protected``：受保护包（`panel_io.integrity.PROTECTED_DIRS`）、``PROTECTED_VERSION``，以及 1.3 要求
   逐版全量审计的发布链（`tools/publish.py`、`tools/bundle.py`、`tools/offline.py`）和依赖白名单与
   可写白名单及其核查（`pyproject.toml`、`tools/env_policy.py`、`tools/doctor.py`，03§2）。
