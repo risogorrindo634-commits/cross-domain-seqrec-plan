@@ -1,12 +1,9 @@
-# 00§4、§5.2：主干分配审计身份。审计、回写、合入各用独立的临时执行器。
+# 00§4、§5.2：审计只读，回写只能提交评审和状态。合入交给 GitHub 分支保护。
 name: audit
 on:
   workflow_run:
     workflows: [checks]
     types: [completed]
-
-permissions:
-  contents: read
 
 concurrency:
   group: audit-${{ github.event.workflow_run.head_sha }}
@@ -30,7 +27,6 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
-      statuses: read
     timeout-minutes: 25
     outputs:
       level: ${{ steps.scope.outputs.level }}
@@ -48,8 +44,7 @@ jobs:
           git fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pr/head"
           test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
           git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
-          python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA" > "$RUNNER_TEMP/scope.json"
-          python3 .github/audit.py prepare
+          python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA" | python3 .github/audit.py prepare
       - id: review
         if: steps.scope.outputs.level == 'protected' || steps.scope.outputs.level == 'site'
         uses: openai/codex-action@7c536bb5d85a1862fb9196883f1e73ac7f857114 # v1
@@ -80,21 +75,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           LEVEL: ${{ needs.inspect.outputs.level }}
-          REPORT: ${{ needs.inspect.result == 'success' && needs.inspect.outputs.report || '' }}
+          REPORT: ${{ needs.inspect.outputs.report }}
           INSPECT: ${{ needs.inspect.result }}
           SITE_AUDITOR_ID: ${{ vars.SITE_AUDITOR_ID }}
         run: python3 .github/audit.py publish
-
-  merge:
-    needs: publish-review
-    runs-on: ubuntu-latest
-    environment: panel-merge
-    permissions: {}
-    steps:
-      - name: 只让受分支保护约束的维护账号合入已审版本
-        env:
-          GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
-        run: |
-          test "$(gh repo view "$GITHUB_REPOSITORY" --json viewerPermission --jq .viewerPermission)" = WRITE
-          test "$(gh pr view "$PR" -R "$GITHUB_REPOSITORY" --json baseRefOid --jq .baseRefOid)" = "$BASE_SHA"
-          gh pr merge "$PR" -R "$GITHUB_REPOSITORY" --match-head-commit "$HEAD_SHA" --merge --auto

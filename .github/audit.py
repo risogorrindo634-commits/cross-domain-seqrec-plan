@@ -1,15 +1,16 @@
 """00§4、§5.2：主干分配审计，只有独立回写任务能提交评审。"""
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
 import time
 
 
-def api(path, **fields):
+def api(path, *, pages=False, **fields):
     command = ["gh", "api", f"repos/{os.environ['GITHUB_REPOSITORY']}/{path}"]
+    if pages:
+        return [item for page in json.loads(subprocess.check_output(command + ["--paginate", "--slurp"])) for item in page]
     for name, value in fields.items():
         command.extend(["-f", f"{name}={value}"])
     return json.loads(subprocess.check_output(command))
@@ -23,7 +24,7 @@ def current(pr, base, head):
 def prepare(number, base, head):
     if not current(api(f"pulls/{number}"), base, head):
         return
-    scope = json.loads((Path(os.environ["RUNNER_TEMP"]) / "scope.json").read_text())
+    scope = json.load(sys.stdin)
     level = "version" if scope["version_bump_missing"] else scope["level"]
     # 00§4：账号隔离相关的改动，模型结论不能代替目标机验收。
     if level == "protected" and any(name in scope["files"] for name in (
@@ -31,10 +32,8 @@ def prepare(number, base, head):
             "launcher/intake.py", "launcher/round_service.py")):
         level = "site"
     # 同一提交不能靠反复重跑换取批准。
-    reviews = json.loads(subprocess.check_output([
-        "gh", "api", "--paginate", "--slurp",
-        f"repos/{os.environ['GITHUB_REPOSITORY']}/pulls/{number}/reviews?per_page=100"]))
-    if any(r["commit_id"] == head and r["state"] == "CHANGES_REQUESTED" for page in reviews for r in page):
+    reviews = api(f"pulls/{number}/reviews?per_page=100", pages=True)
+    if any(r["commit_id"] == head and r["state"] == "CHANGES_REQUESTED" for r in reviews):
         level = "rejected"
     with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
         print(f"level={level}", file=stream)
@@ -45,7 +44,7 @@ def site_receipt(number, base, head):
     identity = os.getenv("SITE_AUDITOR_ID")
     if not identity or not identity.isdecimal() or identity == str(api(f"pulls/{number}")["user"]["id"]):
         return None
-    for item in api(f"commits/{head}/statuses?per_page=100"):
+    for item in api(f"commits/{head}/statuses?per_page=100", pages=True):
         if item["context"] == f"site/{number}/{base}":
             if (item["state"] == "success" and str(item["creator"]["id"]) == identity
                     and re.fullmatch("[a-f0-9]{64}", item["description"] or "")
