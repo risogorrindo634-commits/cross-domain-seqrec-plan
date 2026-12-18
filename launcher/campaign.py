@@ -187,8 +187,16 @@ def _publish_round(ctx, book):
 
 
 def _halted(ctx, book):
-    """03§4.2@1.2：暂停只停发，在途照常结算，改回 active 自动恢复；撤销写进签名账本，不可恢复。"""
-    current = control.state(ctx.control, ctx.permit["authorization_sha256"])
+    """03§4.2@1.2：暂停只停发，在途照常结算，改回 active 自动恢复；撤销写进签名账本，不可恢复。
+
+    状态文件无法确认时（缺件、替换中途、伪造、绑错审批）同样停发，但按暂停处理、不写终态：
+    异常若穿出账本上下文会被记成 INFRA_ERROR，一次读坏就让整份常设授权永久停机，只能找人恢复。
+    启动时的 `prepare` 仍对坏件直接报错，开跑后的坏件只挡新任务，文件恢复后自动继续。
+    """
+    try:
+        current = control.state(ctx.control, ctx.permit["authorization_sha256"])
+    except core.LaunchError:
+        return True
     if current == "revoked":
         book["stop"] = "revoked"
     return current != "active"

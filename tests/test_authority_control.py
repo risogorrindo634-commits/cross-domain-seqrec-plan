@@ -110,6 +110,23 @@ def test_campaign_pause_keeps_in_flight_settlement(worker):
         assert reservation["job"]["fingerprint"] in book["done"] and book["stop"] is None
 
 
+@pytest.mark.parametrize("fault", ["missing", "torn", "other_approval"])
+def test_campaign_bad_control_pauses_without_terminal_stop(worker, fault):
+    """开跑后读坏状态文件只挡新任务，不在账本里写终态；文件恢复后自动继续，不需要人去重置。"""
+    if fault == "missing":
+        worker.control.unlink()
+    if fault == "torn":
+        worker.control.write_bytes(b'{"authorization_sha256":"' + AUTH.encode()[:10])
+    if fault == "other_approval":
+        set_control(worker.control, "d" * 64)
+    with c.ledger(worker) as book:
+        assert c.claim(worker, book) is None
+        assert book["stop"] is None and not book["pending"] and "registration" not in book
+    set_control(worker.control, AUTH, "active")
+    with c.ledger(worker) as book:
+        assert c.claim(worker, book) and book["stop"] is None
+
+
 def test_campaign_revoke_is_final(worker):
     set_control(worker.control, AUTH, "revoked")
     with c.ledger(worker) as book:
