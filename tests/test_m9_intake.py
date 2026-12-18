@@ -177,11 +177,8 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
         return dict(state="stopped")
 
     monkeypatch.setattr(campaign, "run", execute)
-    control = base / "control"
-    schema.save(control, dict(schema_version="m9-authority-control-v1", state="active",
-                              authorization_sha256=result["authorization_sha256"]))
     argv = ["service", "--slot", "3", "--approval", str(approval), "--authority", str(args.authority),
-            "--key", str(key), "--control", str(control), "--wait-seconds", "1"]
+            "--key", str(key), "--wait-seconds", "1"]
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[],
                                                         stderr=sys.stderr))

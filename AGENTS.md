@@ -58,7 +58,7 @@
 | `ENV_LOCK` 必须写明档位；只有外网档可写 `npu: none`，且实际也不能有卡 | 00§5.1@1.1、03§2@1.1 | `panel_io/integrity.py`；`tests/test_integrity.py` 末尾有反例 |
 | 外网档只从提交生成、只写到仓库外的新目录、生成后按正式口径自核并设只读 | 00§5.1@1.1 | `tools/publish.py`；`tests/test_publish.py` 有工作区改动、覆盖旧目录、有卡缺 CANN、篡改等反例 |
 | 授权按预算编号跨轮合并计数，内容不可改，到期即停 | 03§4.2@1.2 | `rsi/dag_ledger.py` 的 `capacity`；`tests/test_m9_ledger.py` 末尾有反例 |
-| 暂停只停发、在途照常结算、改回 active 自动恢复；撤销记进签名原件，不可恢复；状态文件不可信即停发 | 03§4.2@1.2 | `launcher/control.py`，单轮与连续执行端发起新任务前调用；`tests/test_authority_control.py` 有缺件、伪造、绑错审批、撤销后改回 active 等反例 |
+| 审批目录无标记即照常；`paused` 只停发、在途照常结算、删掉即恢复；`revoked` 记进签名原件，不可恢复；标记须与审批同等只读投递，否则停发且不写终态 | 03§4.2@1.2 | `launcher/control.py`，单轮与连续执行端发起新任务前调用；`tests/test_authority_control.py` 有伪造标记、符号链接、撤销后删标记等反例 |
 | 外网包的契约集版本必须是 1.2，旧版或未知版本拒收 | 00§5.2#9@1.2 | `rsi/handoff.py`；`tests/test_m9_handoff.py` 有 1.1、1.3、空版本反例 |
 | 判定只认经启动器产生、签名有效的产物 | 03§1.1 | `launcher/`；`tests/test_launcher.py` 有换权重、换预测、改记录、断父链、直接运行产物等反例 |
 | 判定前核对读取记录：签名、绑定、推理未挂标签、与自报对照 | 02§6 前提 2 | `evaluator/access.py`，`compare` 里并入前提检查；`tests/test_access_log.py` 有换预测、改记录、换密钥、断父链、推理挂标签、挂载越界等反例 |

@@ -52,9 +52,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for name in ("approval", "authority", "key"):
         parser.add_argument("--" + name, required=True, type=Path)
-    # 03§4.2@1.2：研究负责人的暂停与撤销经受信只读通道投递，执行端每次发起新任务前核对（launcher.control）。
-    parser.add_argument("--control", required=True, type=Path,
-                        help="03§4.2@1.2：授权状态文件（active / paused / revoked），缺失即停发")
     parser.add_argument("--preflight", action="store_true",
                         help="00§5、03§1.1：只核验首轮材料与隔离设备，不投递、不登记、不训练")
     parser.add_argument("--slot", type=int, help="03§4：连续服务使用的本机获批物理卡号")
@@ -80,8 +77,6 @@ def main():
                 if len(workers) != 1:
                     raise core.LaunchError("03§4：未批准的本机卡位")
                 wait_for(Path(workers[0]["lease"]), deadline, expires=record["template"]["expires"])
-                # 状态文件按审批摘要投递，可能晚于审批到达；只等缺件，坏件仍由 launcher.control 拒绝。
-                wait_for(args.control, deadline, expires=record["template"]["expires"])
             result = run(record, args)
         else:
             if args.slot is not None:
