@@ -7,9 +7,9 @@
 | 契约角色 | 落地方式 | 身份 |
 | --- | --- | --- |
 | 研究负责人 | 你：立项、授权、最终验收；合入 `owner` 级 PR（契约同步、工作流和合并规则） | 你的 GitHub 账号 |
-| 独立审计方（普通改动） | `audit` 工作流，即 00§5.2#2 说的「经审定的变更类别和自动闸门」：由 PR 的 `checks` 触发（`workflow_run`），只从主干运行；用 `tools/merge_scope.py` 判定级别，普通级批准，其余不放行。不调用模型，不需要 API key | 工作流的 `GITHUB_TOKEN`（github-actions） |
+| 独立审计方（普通改动） | `audit` 工作流，即 00§5.2#2 说的「经审定的变更类别和自动闸门」：由 PR 的 `checks` 触发（`workflow_run`），只从主干运行；用 `tools/merge_scope.py` 判定级别，只批准普通改动。不调用模型，不需要 API key | 工作流的 `GITHUB_TOKEN`（github-actions） |
 | 独立审计方（受保护改动） | 不是起草者的人逐版复核（00§5.2#2），这类 PR 很少 | 复核人的账号 |
-| 受保护组件维护者 | 普通改动：分支保护 + 自动合并，`checks` 和 `audit` 都通过、批准有效、与主干同步才合入。受保护改动：复核通过后由你合入 | GitHub 本身；你的账号 |
+| 受保护组件维护者 | 普通和受保护改动均由分支保护核对检查、批准和主干同步，满足后自动合入 | GitHub 本身 |
 | 外网发布人 | `publish` 工作流：主干每次更新，按该提交生成外网档可信目录，附构建来源证明 | 工作流的 `GITHUB_TOKEN` |
 | 独立执行与评测服务 | 现有 `launcher/` 跑在目标机上，三类密钥分给不同系统账号 | 目标机系统账号 |
 | 开发会话、RSI 代理 | Agent 会话，只开分支和 PR | 不含管理员权限、也不能改工作流文件的凭据 |
@@ -35,7 +35,7 @@ bash .github/setup-governance.sh <owner/repo>
    - 新提交作废已有批准；
    - 最后一次推送须由推送者以外的人批准，起草者不能自批；
    - 禁止强推和删除主干；
-   - 不对管理员强制，只为让你合入 `owner` 级和复核过的 `protected` 级 PR。
+   - 不对管理员强制，只为让你合入 `owner` 级 PR。
 
 不需要任何 API key。之前按旧版脚本存过的 `ANTHROPIC_API_KEY` 已不再使用，可以在仓库的 Settings → Secrets 里删掉。
 
@@ -54,26 +54,22 @@ bash .github/setup-governance.sh <owner/repo>
 | `panel-exec` | 回执密钥、获批的面板视图 | 运行 `launcher.service` 执行任务、签发回执 |
 | `panel-eval` | 独立标签库、登记目录 | 运行 `panel-eval compare` 判定 |
 
-三个账号互相读不到对方的密钥文件，Agent 的账号一个都读不到。具体挂载和权限见 [M9-SERVICE.md](M9-SERVICE.md)。
+三个账号互相读不到对方的密钥文件，Agent 的账号一个都读不到。具体挂载和权限见 [M9 启动说明](M9-START.md)。
 
 ## 日常流程
 
-1. Agent 开分支、写代码和测试、开 PR，并打开自动合并。
-2. `checks` 跑完整验收，`audit` 按合并级别判定：普通级批准；`protected` 和 `owner` 级不放行，留给你。
-3. 两项都通过、批准仍有效、与主干同步时，GitHub 以起草者身份合入。
-4. 主干的推送事件触发 `publish`，生成外网档可信目录和来源证明。
+1. 普通和受保护 PR 开启 GitHub 自动合并。`checks` 跑完整验收，主干 `audit` 核对分级和版本，只批准普通改动。
+2. 受保护 PR 由非起草者核对变更、反例和适用的现场证据后在 GitHub 批准（00§5.2）。缺证据不批准。治理变更仍由负责人处理。
+3. 分支保护核对当前提交，合入后触发 `publish`。
 
-你只在两类 PR 上动手，这两类 PR 的 `audit` 都按设计失败，你用管理员身份的“不等检查直接合入”：
-
-- `owner` 级（契约同步、工作流和合并规则）：看过即合入。
-- `protected` 级（受保护包和发布链）：由不是起草者的人复核、`PROTECTED_VERSION` 已加一、`checks` 通过后合入。
+可选的 `site` 任务复用 Actions 展示现场证据，不增加必需检查。部署方可用仓库变量 `SITE_RUNNER` 指定隔离的一次性 Linux Runner，通过 `PANEL_SITE_RECEIPT` 只读提供脱敏 JSON（`repo`、字符串 `pr`、两端 SHA `base` 和 `head`、布尔值 `success`、环境锁摘要 `env_id` 和 HTTPS 证据链接 `evidence`）。不得把生产机接入公开仓库。未接入时沿用独立复核，按实际风险核对现场记录。
 
 ## 核对一次
 
 设置完成后，按下面四步各验一次，之后不用再管：
 
 1. 开一个只改文档的 PR：`audit` 应批准，`checks` 通过后自动合入。
-2. 开一个改 `contracts/` 或 `.github/` 的 PR：`audit` 应给出"由研究负责人合入"的评审并失败，不能自动合入。
+2. 开一个改 `contracts/` 或 `.github/` 的 PR：`audit` 应标记为由研究负责人处理并失败，不能自动合入。
 3. 在一个已获批准的 PR 上再推一个提交：原批准应被作废，`audit` 重新运行。
 4. 主干更新后，`publish` 的运行记录里应有 `trusted-<提交>` 构件和来源证明；本地用 `gh attestation verify` 能验过。
 

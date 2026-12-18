@@ -4,7 +4,6 @@ from contextlib import contextmanager
 from copy import copy
 import fcntl
 import hashlib
-import hmac
 import math
 import os
 from pathlib import Path
@@ -82,20 +81,23 @@ def prepare(record, args):
     selected = [w for w in workers if (w["host"], w["slot"]) == (os.uname().nodename, args.slot)]
     require(len(selected) == 1, "03§4：本机卡位不在审批范围")
     worker = selected[0]
+    pool = record["schema_version"] == "m9-campaign-v2"
+    if getattr(args, "wait_seconds", 0):
+        from launcher.service import wait_for
+        wait_for(Path(worker["acceptance" if pool else "lease"]), args.deadline, expires=template["expires"])
     first = dict(template, schema_version="m9-independent-first-v1",
                  paths=dict(record["paths"], acceptance=worker["acceptance"]),
                  site=dict(template["site"], slot=worker["slot"]), acceptance_sha256=worker["acceptance_sha256"],
                  **{k: record[k] for k in ("signature", "key_sha256", "planner_sha256")})
-    pool = record["schema_version"] == "m9-campaign-v2"
     if pool:
         require(first.pop("catalog_sha256") == file_hash(Path(first["paths"]["catalog"])),
                 "01§10：数据目录清单与授权不符")
-    ctx = service._prepare(first, args, station=station(template, worker) if pool else None)
+    ctx = service._prepare(first, args, authorization=digest(record),
+                           station=station(template, worker) if pool else None)
     if pool:
         ctx.backend = "cpu" if args.slot == "cpu" else "npu"
         ctx.workers = workers
         ctx.pin = args.authority
-    ctx.permit["authorization_sha256"] = digest(record)
     ctx.worker, ctx.budget = worker, budget
     return ctx
 
@@ -152,14 +154,12 @@ def ledger(ctx, *, single=False):
         head = approval
         seq = 0
         intent = read(path.with_suffix(".next")) if single and os.path.lexists(path.with_suffix(".next")) else None
-        if intent is not None:
-            require(hmac.compare_digest(intent["signature"], core.sign(intent, secret)),
-                    "03§4.2：不能信任前滚边界")
+        require(intent is None or core.valid_signature(intent, secret), "03§4.2：前滚记录签名不符")
         while True:
             if intent is not None and handle.tell() == intent["offset"]:
                 require(intent["event"]["previous"] == head and intent["event"]["seq"] == seq+1,
                         "03§4.2：前滚链前缀不符")
-                checkpoint.recover(path, handle, approval, secret)
+                checkpoint.recover(path, handle, approval, secret, intent)
                 handle.seek(intent["offset"])
                 intent = None
             line = handle.readline()
@@ -169,7 +169,7 @@ def ledger(ctx, *, single=False):
             seq += 1
             event = decode(line)
             require(event["seq"] == seq and event["previous"] == head
-                    and hmac.compare_digest(event["signature"], core.sign(event, secret)),
+                    and core.valid_signature(event, secret),
                     "03§4.2：预算链签名或顺序异常")
             head = digest(event)
         if not path.exists():
@@ -180,26 +180,28 @@ def ledger(ctx, *, single=False):
         else:
             doc = read(path)
             require(seq and event["snapshot"] == digest(doc) and doc["approval"] == approval
-                    and hmac.compare_digest(doc["signature"], core.sign(doc, secret))
+                    and core.valid_signature(doc, secret)
                     and doc["body"]["budget"] == ctx.budget, "03§4.2：常设审批或账本变化")
             book = doc["body"]
         before = digest(book) if path.exists() else None
 
         def commit():
-            nonlocal seq, head, before
+            nonlocal seq, head, before, snapshot, offset
             # v2 仅调度主机持有写锁。完整历史只在恢复时核对，追加前检查快照未回退。
-            if before != digest(book):
+            after = digest(book)
+            if before != after:
                 if single and seq:
-                    require(digest(read(path)) == previous[0] and os.fstat(handle.fileno()).st_size == previous[1],
+                    require(digest(read(path)) == snapshot and os.fstat(handle.fileno()).st_size == offset,
                             "03§4.2：运行中的账本被替换")
                 doc = dict(approval=approval, body=book)
                 doc["signature"] = core.sign(doc, secret)
-                event = dict(seq=seq+1, previous=head, snapshot=digest(doc), written_at=time.time(),
+                next_snapshot = digest(doc)
+                event = dict(seq=seq+1, previous=head, snapshot=next_snapshot, written_at=time.time(),
                              trials=book["trials"], hours=book["hours"], queries=book["queries"],
                              pending=sorted(book["pending"]), stop=book["stop"])
                 event["signature"] = core.sign(event, secret)
                 if single:
-                    checkpoint.prepare(path, handle, event, doc, previous[0], secret)
+                    checkpoint.prepare(path, handle, event, doc, snapshot, secret)
                 handle.write(canonical(event)+b"\n")
                 handle.flush()
                 os.fsync(handle)
@@ -208,10 +210,10 @@ def ledger(ctx, *, single=False):
                     checkpoint.finish(path)
                 else:
                     checkpoint.sync_dir(state)
-                seq, head, before = seq+1, digest(event), digest(book)
-                previous[:] = [digest(doc), handle.tell()]
+                seq, head, before = seq+1, digest(event), after
+                snapshot, offset = next_snapshot, handle.tell()
 
-        previous = [digest(doc) if seq else None, handle.tell()]
+        snapshot, offset = (event["snapshot"] if seq else None), handle.tell()
         if single:
             yield book, commit
         else:

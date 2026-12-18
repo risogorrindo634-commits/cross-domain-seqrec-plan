@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from launcher import core, round_jobs, round_service, service
+from launcher import core, judge, round_jobs, round_service, service
 from launcher.sandbox import Sandbox
 from rsi import handoff, schema, study
 from test_m9_projections import _study_params
@@ -132,22 +132,39 @@ def test_failures_are_terminal(case, monkeypatch, fault):
 
 
 def test_approval_signature_and_key_separation(tmp_path, monkeypatch):
+    """00§4：执行方只核对指定身份的只读验签回执，不持有审批密钥。"""
+    import os
     root = tmp_path.resolve()
-    auth, key, approval = [root / k for k in ("auth", "key", "approval")]
-    for index, path in enumerate((auth, key)):
-        path.write_bytes(bytes([index])*32)
-        path.chmod(0o600)
-    data = dict(key_sha256=schema.file_hash(key))
-    data["signature"] = core.sign(data, auth.read_bytes())
+    proof, key, approval = [root / k for k in ("proof", "key", "approval")]
+    key.write_bytes(os.urandom(32))
+    key.chmod(0o600)
+    data = dict(key_sha256=schema.file_hash(key), paths=dict(vault=str(root/"vault"), truth=str(root/"truth")))
+    data["signature"] = core.sign(data, os.urandom(32))
     schema.save(approval, data)
+    schema.save(proof, schema.digest(data))
+    for file in (proof, approval):
+        file.chmod(0o440)
+    uid = os.geteuid()
     with pytest.raises(core.LaunchError):
-        service.verify(approval, auth, key)
-    monkeypatch.setattr(service.os, "geteuid", lambda: -1)
+        service.verify(approval, proof, key, uid)
+    old = service.Path.lstat
+    def other(self):
+        info = old(self)
+        if self in (proof, approval):
+            return SimpleNamespace(st_mode=info.st_mode, st_nlink=1, st_uid=uid+1)
+        return info
+    monkeypatch.setattr(service.Path, "lstat", other)
     monkeypatch.setattr(service.os, "access", lambda *args: False)
-    assert service.verify(approval, auth, key) == data
-    schema.save(approval, dict(data, slot=3), replace=True)
+    assert service.verify(approval, proof, key, uid+1) == data
     with pytest.raises(core.LaunchError):
-        service.verify(approval, auth, key)
+        service.verify(approval, proof, key, uid+2)
+    key.write_bytes(os.urandom(32))
+    with pytest.raises(core.LaunchError, match="回执密钥"):
+        service.verify(approval, proof, key, uid+1)
+    schema.save(approval, dict(data, slot=3), replace=True)
+    approval.chmod(0o440)
+    with pytest.raises(core.LaunchError, match="不一致"):
+        service.approved(approval, proof, uid+1)
 
 
 @pytest.mark.parametrize("devices", [0, 1])
@@ -339,7 +356,8 @@ def prepared_service(monkeypatch, tmp_path):
         paths[k].mkdir(mode=0o700)
     for k in ("evidence", "catalog"):
         schema.save(paths[k], settings[k])
-    args = SimpleNamespace(key=base / "key", authority=base / "authority", approval=base / "approval")
+    args = SimpleNamespace(key=base / "key", authority=base / "proof", approval=base / "approval",
+                           eval_socket=base / "judge", eval_uid=12345)
     args.key.write_bytes(b"x"*32)
     args.key.chmod(0o600)
     program = base / "isolation"
@@ -361,6 +379,10 @@ def prepared_service(monkeypatch, tmp_path):
     monkeypatch.setattr(round_service.os, "access", lambda *a: False)
     monkeypatch.setattr(round_service.integrity, "_detect_npu", lambda: "设备")
     monkeypatch.setattr(round_service.integrity, "_detect_cann", lambda: "8.5.2")
+    # 只替代账号间通信，预检在合成面板上执行原有的全部检查。
+    def preflight(self, catalog, truth):
+        round_jobs.preflight_inputs(paths, catalog["views"], truth)
+    monkeypatch.setattr(judge.Client, "preflight", preflight)
     return record, args, paths, graph
 
 
@@ -429,7 +451,7 @@ def test_preflight_never_issues_or_registers(prepared_service, monkeypatch, issu
     def run(box, cmd, req, root):
         assert not req.panels and req.recipe is None and req.model is None
         assert req.out.parent == paths["state"] and req.out.is_dir() and root == paths["code"]
-        assert not any(str(path) in cmd for path in (paths["truth"], paths["vault"], args.key, args.authority))
+        assert not any(str(path) in cmd for path in (paths["truth"], paths["vault"], args.key, args.authority, args.eval_socket))
         assert cmd[1] == "-IB" and cmd[-3:-1] == ["/dev", "0" if box.devices else "cpu"]
         assert Path(cmd[-1]).parent == req.out
         calls.append(box.devices)
@@ -493,7 +515,8 @@ def test_preflight_cli_still_checks_approval(monkeypatch, tmp_path, capsys):
     calls = []
     monkeypatch.setattr(sys, "argv", ["service", "--preflight", "--key", str(tmp_path / "key"),
                                      "--approval", str(tmp_path / "approval"),
-                                     "--authority", str(tmp_path / "authority")])
+                                     "--authority", str(tmp_path / "proof"), "--issuer-uid", "600",
+                                     "--eval-uid", "601", "--eval-socket", str(tmp_path / "judge")])
     monkeypatch.setattr(service.os, "geteuid", lambda: 12345)
     monkeypatch.setattr(service, "sys", SimpleNamespace(argv=sys.argv, flags=SimpleNamespace(isolated=True),
                                                        modules={}, path=[], stderr=sys.stderr))
