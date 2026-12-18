@@ -5,11 +5,18 @@ import numpy as np
 from panel_io.repertoire import FIELDS, LAST_FEATURE
 
 
-def prior_days(person, item, day):
+def _last_week(development):
+    # 01§9：只允许旧三窗和首轮七窗的固定截止期，禁止调用者传任意数字拓展范围。
+    if type(development) is not bool:
+        raise ValueError("01§3、§9：复听截止期必须来自已登记的排布")
+    return 27 if development else LAST_FEATURE
+
+
+def prior_days(person, item, day, *, development=False):
     """每首曲目的同日事件已合并。不同曲目组间留足空隙，保证回看不会串组。"""
     if not (len(person) == len(item) == len(day)) or not len(day):
         raise ValueError("01 §3：历史曲目键为空或未对齐")
-    if (day < 0).any() or (day >= (LAST_FEATURE + 1) * 7).any():
+    if (day < 0).any() or (day >= (_last_week(development) + 1) * 7).any():
         raise ValueError("01 §3：训练侧回看的日期越界")
     if (person[1:] < person[:-1]).any() or (
         (person[1:] == person[:-1]) & (item[1:] < item[:-1])
@@ -22,7 +29,7 @@ def prior_days(person, item, day):
     return np.arange(len(day)) - np.searchsorted(k, k - 28, side="left")
 
 
-def counts(uid, row, time, item, ratio, duration, organic, n):
+def counts(uid, row, time, item, ratio, duration, organic, n, *, development=False):
     """行号对准原始周表，仅在同一个用户、曲目和自然日内合并收听。"""
     vectors = (uid, row, time, item, ratio, duration, organic)
     if (
@@ -31,7 +38,7 @@ def counts(uid, row, time, item, ratio, duration, organic, n):
         or any(x.dtype.kind not in "iu" for x in (uid, row, time, item))
         or (uid < 0).any()
         or (time < 0).any()
-        or (time >= (LAST_FEATURE + 1) * 7 * 86400).any()
+        or (time >= (_last_week(development) + 1) * 7 * 86400).any()
         or n < 0
         or not np.isfinite(ratio).all()
         or not np.isfinite(duration).all()
@@ -63,7 +70,7 @@ def counts(uid, row, time, item, ratio, duration, organic, n):
     left = np.flatnonzero(first)
     index = ix[left]
     freq = np.diff(np.r_[left, len(ix)])
-    prior = prior_days(u[left], it[left], d[left])
+    prior = prior_days(u[left], it[left], d[left], development=development)
     band = np.searchsorted([1, 2, 4], prior, side="right")
     slot = row[index].astype(np.int64) * 7 + day[index] % 7
     source = np.add.reduceat(organic[ix].astype(np.int64), left)
