@@ -297,7 +297,7 @@ def test_cutoff_does_not_excuse_a_test_split_or_an_unsafe_path():
         assert caught.value.code == "PREMISE_FAILED"
 
 
-# ---- 03§4.2@1.1：跨轮常设预算 ----
+# ---- 03§4.2@1.2：跨轮常设授权 ----
 
 STANDING = {"budget_id": "B1", "expires_on": "2999-12-31"}
 
