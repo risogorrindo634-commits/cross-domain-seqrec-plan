@@ -123,7 +123,7 @@ python3 -m rsi.cli status --policy "$POLICY" --round-id second
 
 旧面板的输入版本由元数据决定，报告里的 `contract_target` 仅说明代码面向的接口。合成视图和旧版面板仍需正式适配器的版本及字段审查。现有受保护代码中的 CANN 探测尚未实现，发布附件齐全时也会拒绝正式启动。受保护代码变更需要走 00§5.2。
 
-M8 的脚本、原始配置和专用测试保留在归档标签 [m8-original](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/tree/m8-original)，对应提交 `3eeea2c363d1e2059dc0739187750c1222899c9f`。历史命令使用标签里的 `rsi/`，与当前主干的编排器分开，产物只供复现。编排器、自动生成的配方、测试密钥和结果都不进入模型交付包。
+M8 的脚本、原始配置和专用测试保留在归档标签 [m8-original](https://github.com/risogorrindo634-commits/panel-lab/tree/m8-original)，对应提交 `3eeea2c363d1e2059dc0739187750c1222899c9f`。历史命令使用标签里的 `rsi/`，与当前主干的编排器分开，产物只供复现。编排器、自动生成的配方、测试密钥和结果都不进入模型交付包。
 
 在仓库外指定空目录 `$ARCHIVE`，无需切换当前工作分支。
 

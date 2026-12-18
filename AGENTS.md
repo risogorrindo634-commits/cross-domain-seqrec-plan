@@ -144,7 +144,7 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
   签名密钥和登记目录只从 `panel-eval compare --key / --registry` 显式参数来，缺了就按两档处理——
   哈希清单齐全或 `--formal` 时拒绝判定，开发阶段只记 note 并把 `registrable` 压成 False。
   M9 的 `rsi/` 经启动器训练和推理、经 `evaluator.cli compare` 判定，但只开放 `supervised` + `synthetic` + `cpu`，
-  宿主仍把开发回执标为不可登记（[M9-START.md](M9-START.md)）。M8 已归档到标签 [m8-original](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/tree/m8-original)，仅供独立复现。
+  宿主仍把开发回执标为不可登记（[M9-START.md](M9-START.md)）。M8 已归档到标签 [m8-original](https://github.com/risogorrindo634-commits/panel-lab/tree/m8-original)，仅供独立复现。
   真正的只读挂载、账号隔离和断网要靠部署。
 - 03 §4.1 的单卡显存上限默认是卡容量的 90%，推理吞吐在外网只登记、回内网再测；每轮总卡时由评审人写进
   计划文件（03§4.2）。CPU 的 `memory.peak_bytes` 为 `null`，不能据此通过单卡验收。

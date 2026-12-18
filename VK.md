@@ -1,6 +1,6 @@
 # M7 · VK 单域试验
 
-> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/blob/m8-original/VK.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
+> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/panel-lab/blob/m8-original/VK.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
 
 本入口复用 [Yambda 试验](YAMBDA.md) 的单卡执行器和评测器。两域分别冻结问题、账本和模型。本次只验证 VK 的单域效果。无跨域初始化或自动晋级。
 
