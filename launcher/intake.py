@@ -1,9 +1,7 @@
-"""00§4–5：独立准备账号自动冻结、生成待复核摘要并在外部确认后签发。无执行密钥。"""
+"""00§4–5：准备端冻结草案，独立签发端按复核摘要签名。两个身份分进程运行。"""
 
 import argparse
-import fcntl
 import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
@@ -27,9 +25,9 @@ def _trusted(path):
 
 def _publish(path, value):
     """审批仅在内容和最终权限均准备好后可见，同一地址不能换批次。"""
-    from rsi.schema import canonical, plain, require
-    raw = canonical(value) + b"\n"
-    plain(path)
+    raw = core.canonical(value) + b"\n"
+    if path != path.resolve():
+        raise core.LaunchError("00§5：投递路径不得含别名")
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         src = Path(tmp) / "sealed"
         with src.open("xb") as stream:
@@ -37,18 +35,14 @@ def _publish(path, value):
             stream.flush()
             os.fchmod(stream.fileno(), 0o440)
             os.fsync(stream.fileno())
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+        with core.locked_directory(path.parent) as fd:
             if path.exists():
-                require(path.is_file() and path.stat().st_nlink == 1 and path.read_bytes() == raw,
-                        "03§4.2：已投递的内容不同，禁止覆盖")
+                if not (path.is_file() and path.stat().st_nlink == 1 and path.read_bytes() == raw):
+                    raise core.LaunchError("03§4.2：已投递的内容不同，禁止覆盖")
             else:
-                # 父目录只允许准备账号写。直接改名避免读者在短暂双链接期间拒绝合法审批。
+                # 父目录仅投递账号可写。直接改名避免读者在短暂双链接期间拒绝合法审批。
                 src.rename(path)
                 os.fsync(fd)
-        finally:
-            os.close(fd)
 
 
 def _draft(spec, out, *, deadline=0):
@@ -65,8 +59,8 @@ def _draft(spec, out, *, deadline=0):
     pool = spec["schema_version"] == "m9-intake-v2"
     require(pool or spec["schema_version"] == "m9-intake-v1", "00§5：准备计划版本不符")
     paths = {k: plain(Path(v)) for k, v in spec["paths"].items()}
-    source = plain(Path(spec["source"]))
-    guard.disjoint(source, out, *paths.values())
+    source = spec["source"]
+    guard.disjoint(*freeze.sources(source).values(), out, *paths.values())
     require(paths["code"] == integrity.repo_root() and paths["planner"] == guard.SOURCE,
             "00§5：独立安装或计划路径不符")
     template = spec["template"]
@@ -112,23 +106,24 @@ def _draft(spec, out, *, deadline=0):
     return draft
 
 
-def issue(args):
-    if not sys.flags.isolated or os.geteuid() == 0 or "rsi" in sys.modules:
-        raise core.LaunchError("00§5：签发须在独立非特权账号与隔离解释器中执行")
+def _setup(args):
+    deadline = service.start_isolated(args.wait_seconds)
+    out = args.out
+    if (out != out.resolve() or not out.is_dir() or out.stat().st_uid != os.geteuid()
+            or out.stat().st_mode & 0o027 or os.access(out.parent, os.W_OK)):
+        raise core.LaunchError("00§5：投递目录必须专用且父目录不可写")
+    return deadline
+
+
+def prepare(args):
+    deadline = _setup(args)
     raw = _trusted(args.spec)
-    spec = json.loads(raw)
-    path = Path(spec["paths"]["planner"])
-    service.planner(path, spec["planner_sha256"])
-    sys.path.insert(1, str(path))
+    service.load_planner(json.loads(raw))
     from rsi import guard
-    from rsi.schema import decode, digest, plain, require
+    from rsi.schema import decode, digest, require
     spec = decode(raw)
-    out = plain(args.out)
-    guard.disjoint(out, args.authority, args.review, args.spec)
-    require(out.is_dir() and out.stat().st_uid == os.geteuid() and not out.stat().st_mode & 0o027
-            and not os.access(out.parent, os.W_OK), "00§5：投递目录必须专用且父目录不可写")
-    require(args.wait_seconds >= 0, "03§4：等待时间不能为负")
-    deadline = time.monotonic()+args.wait_seconds
+    out = args.out
+    guard.disjoint(out, args.review, args.spec)
     draft = _draft(spec, out, deadline=deadline)
     _publish(out / "draft.json", draft)
     stamp = digest(draft)
@@ -136,31 +131,63 @@ def issue(args):
     waiting = not os.path.lexists(args.review)
     service.wait_for(args.review, deadline, expires=draft["template"]["expires"])
     require(_trusted(args.review) == (stamp + "\n").encode(), "00§5：复核未确认本次数据和授权范围")
-    service.planner(path, spec["planner_sha256"])
+    service.planner(Path(spec["paths"]["planner"]), spec["planner_sha256"])
     if waiting or draft["schema_version"] == "m9-campaign-v1":
         require(digest(_draft(spec, out)) == stamp, "00§5：复核期间材料改变")
     require(raw == _trusted(args.spec), "00§5：复核期间材料改变")
-    secret = core.read_key(plain(args.authority))
-    require(args.authority.stat().st_nlink == 1 and hashlib.sha256(secret).hexdigest() != draft["key_sha256"],
-            "03§1.1：审批密钥与记录密钥须独立")
-    signed = dict(draft, signature=core.sign(draft, secret))
-    require(time.time() < draft["template"]["expires"], "03§4.2：签发时预算过期")
+    _publish(out / "reviewed.json", draft)
+    return dict(state="reviewed", review_sha256=stamp)
+
+
+def issue(args):
+    """复核摘要来自独立系统目录，不能从起草者的输出推定批准。"""
+    path, out = args.draft, args.out
+    deadline = _setup(args)
+    service.wait_for(path, deadline)
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or path != path.resolve() or info.st_nlink != 1
+            or info.st_uid == os.geteuid() or os.access(path, os.W_OK)):
+        raise core.LaunchError("00§5：草案须由独立账号只读投递")
+    raw = path.read_bytes()
+    draft = json.loads(raw)
+    if (raw != core.canonical(draft) + b"\n" or "signature" in draft
+            or _trusted(args.review) != (core.record_digest(draft) + "\n").encode()):
+        raise core.LaunchError("00§5：草案与独立复核不符")
+    template = draft.get("template", draft)
+    if (draft["schema_version"] not in ("m9-campaign-v1", "m9-campaign-v2", "m9-independent-first-v1")
+            or type(template["expires"]) is not int or template["expires"] <= time.time()
+            or service.visible_truth(draft["paths"])):
+        raise core.LaunchError("00§4、03§4：审批无效、过期或签发端可访问评测数据")
+    secret = service.private_key(args.authority)
+    if hashlib.sha256(secret).hexdigest() == draft["key_sha256"]:
+        raise core.LaunchError("00§4：审批和回执密钥须独立")
     approval = out / "approval.json"
+    signed = dict(draft, signature=core.sign(draft, secret))
     _publish(approval, signed)
-    # 发布设施只接收成功验签后返回的整件摘要，执行器无需持有签发密钥。
-    sealed = decode(approval.read_bytes())
-    require(sealed == signed and hmac.compare_digest(sealed["signature"], core.sign(sealed, secret)),
-            "00§4：投递后签名核对失败")
-    return dict(state="issued", authorization_sha256=digest(sealed))
+    # 只为重新读取且已验签的原件投递摘要。消费端无需 HMAC 密钥，不能签发其他审批。
+    record = json.loads(approval.read_bytes())
+    if record != signed or not core.valid_signature(record, secret):
+        raise core.LaunchError("00§5：审批原件或签名不符")
+    stamp = core.record_digest(record)
+    if draft["schema_version"] != "m9-campaign-v2":
+        _publish(out / "verified.json", stamp)
+    return dict(state="issued", authorization_sha256=stamp)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in ("spec", "review", "authority", "out"):
-        parser.add_argument("--"+name, required=True, type=Path)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--spec", type=Path)
+    source.add_argument("--draft", type=Path)
+    parser.add_argument("--authority", type=Path)
+    parser.add_argument("--review", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--wait-seconds", type=int, default=0)
+    args = parser.parse_args()
+    if bool(args.draft) != bool(args.authority):
+        parser.error("00§4：只有签发身份使用 --draft 和 --authority，准备端只用 --spec")
     try:
-        print(json.dumps(issue(parser.parse_args())))
+        print(json.dumps(issue(args) if args.draft else prepare(args)))
         return 0
     except Exception as error:
         print(f"00§5：冻结或签发中止，{error}", file=sys.stderr)

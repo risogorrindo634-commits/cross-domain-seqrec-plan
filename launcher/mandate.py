@@ -1,15 +1,11 @@
 """03§4.2：只读消费独立部署端的常设授权。不得从某个工作目录推断剩余额度。"""
 
-import hashlib
 import json
 import os
 import time
 
 from launcher import core
-
-
-def sha(value):
-    return hashlib.sha256(core.canonical(value)).hexdigest()
+from launcher.core import record_digest as sha
 
 
 def binding(record):

@@ -3,11 +3,10 @@
 from copy import copy
 import json
 from pathlib import Path
-import hmac
 import os
 import time
 
-from launcher import campaign, core, round_jobs, round_service as service
+from launcher import campaign, checkpoint, core, round_jobs, round_service as service
 from launcher.mandate import current, read_state
 from rsi.schema import digest, read, require, save
 
@@ -18,7 +17,7 @@ def _message(ctx, name):
         return None
     doc = read(path)
     require(doc["approval"] == ctx.permit["authorization_sha256"]
-            and hmac.compare_digest(doc["signature"], core.sign(doc, core.read_key(ctx.key))),
+            and core.valid_signature(doc, core.read_key(ctx.key)),
             "03§4：调度消息签名或授权不符")
     return doc["body"]
 
@@ -47,11 +46,7 @@ def _decide(ctx, r, decision):
         os.link(state / (proposal + ".json"), state / (name + ".json"))
     except FileExistsError:
         return False
-    fd = os.open(state, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    checkpoint.sync_dir(state)
     return True
 
 

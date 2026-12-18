@@ -408,3 +408,60 @@ def test_readonly_input_changed_before_use(tmp_path, monkeypatch, key):
             output=base / "export", truth=base / "panels", vault=base / "held", scratch=base / "work",
         )
     assert not (base / "work").exists()
+
+
+@pytest.mark.parametrize("version", ["1.1", "1.2", "1.3", "1.4", ""])
+def test_preparation_and_execution_target_same_release(tmp_path, version):
+    """00§5：外网包只接收 1.3，保留数据构建依据。"""
+    from types import SimpleNamespace as NS
+    lock = tmp_path / "lock"
+    lock.write_text("")
+    report = NS(status="verified", env=NS(profile="external"), contract=NS(version=version),
+                protected=NS(version="3"))
+    if version != "1.3":
+        with pytest.raises(MetaError, match="1.3"):
+            source._check_release(report, lock)
+    else:
+        source._check_release(report, lock)
+        lock.write_text("# scope: acceptance-only\n")
+        with pytest.raises(MetaError):
+            source._check_release(report, lock)
+
+
+@pytest.mark.parametrize("attack", [None, "清单", "覆盖", "多窗", "错库", "投影"])
+def test_adapter_to_freeze(tmp_path, weekly, attack):
+    """01§4、§10：按真实准备端布局直接冻结，不让宿主拼接标签和投影。"""
+    from launcher import freeze
+    from rsi import schema
+    base = tmp_path.resolve()
+    export, truth, vault = [base / k for k in ("export", "truth", "vault")]
+    inputs = dict(export=str(export), truth=str(truth), vault=str(vault))
+    views = export / "views"
+    summary = evidence()
+    catalog = source._project(weekly, views, truth, vault, "1"*64, summary)
+    names = list(source.ANCHORS)
+    if attack == "清单":
+        catalog["views"][0]["view_sha256"] = "0"*64
+    if attack == "覆盖":
+        summary["data_version"] = "other"
+    if attack == "多窗":
+        (views / "A04").mkdir()
+    if attack == "错库":
+        inputs["vault"] = str(truth)
+    if attack == "投影":
+        (views / "J2/labels.parquet").touch()
+    source.save(export / "catalog.json", catalog)
+    source.save(export / "coverage.json", summary)
+    config = dict(code=Path(__file__).resolve().parents[1], round_id="input-check", max_card_hours=8)
+    root = base / "snapshot"
+    if attack:
+        with pytest.raises(ValueError):
+            freeze.freeze(inputs, root, names, config)
+        assert not root.exists()
+        return
+    result = freeze.freeze(inputs, root, names, config)
+    assert result == freeze.freeze(inputs, root, names, config)
+    assert schema.read(root / "catalog.json") == catalog
+    assert result["study_sha256"] == study.build(**config, evidence=summary, catalog=catalog, views=views)["study_sha256"]
+    assert schema.read(root / "views/J1/meta.json")["contract_version"] == "1.1"
+    assert not (root / "views/J1/labels.parquet").exists()
