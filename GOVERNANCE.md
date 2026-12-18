@@ -77,6 +77,8 @@ bash .github/setup-governance.sh <owner/repo>
 3. 在一个已获批准的 PR 上再推一个提交：原批准应被作废，`audit` 重新运行。
 4. 主干更新后，`publish` 的运行记录里应有 `trusted-<提交>` 构件和来源证明；本地用 `gh attestation verify` 能验过。
 
+2026-12-18 在本仓的核对结果：第 1 步 #84 经闸门批准后自动合入；第 2 步 #85 被判为 owner 级并挡下；第 3 步见本说明所在的 PR：推第二个提交后，第一个提交上的批准应被作废，闸门对新提交重新批准。
+
 ## 已知限制
 
 - **闸门不用 `pull_request_target`。** GitHub 对公开仓库默认禁用这个触发方式，开启还要多设一项 Actions 策略；改用 `workflow_run` 后不需要。
