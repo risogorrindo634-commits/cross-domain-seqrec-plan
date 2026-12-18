@@ -98,7 +98,7 @@ state 为专用持久目录，服务账号所有、0700。inbox 由该账号独�
 | budget | budget_id、rounds、trials、card_hours、cards、prior_trials、prior_card_hours、prior_queries。总次数包含 CPU 训练，卡时包括训练和预测。前三项历史消耗由审批端核账后填入 prior 字段，含共享开发人群、时期的其他分支和人工查询，不能重复授权余额 |
 | workers | 非空数组。各项只含 host（本机 nodename）、slot（物理号）、acceptance（验收文件绝对路径）、acceptance_sha256、lease（外部只读独占租约绝对路径）。同主机不得重复卡位 |
 
-上限为 20 轮、160 卡时、16 张空闲卡。实际用更小的获批额度。首轮 24 次 CPU 选树加 6 次单网训练，之后每轮 6 次单网训练。无历史开销且跑满 20 轮时共 144 次训练，另有 246 次预测和 120 次逐期查询。预算编号、总试验次数、截止时间均由研究负责人写入授权（03§4.2@1.2）。旧试验消耗需要先对账。旧单轮任务继续执行时不得重复分配同一额度。
+上限为 20 轮、160 卡时、16 张空闲卡。实际用更小的获批额度。首轮 24 次 CPU 选树加 6 次单网训练，之后每轮 6 次单网训练。无历史开销且跑满 20 轮时共 144 次训练，另有 246 次预测和 120 次逐期查询。预算编号、总试验次数、截止时间均由研究负责人写入授权（03§4.2@1.3）。旧试验消耗需要先对账。旧单轮任务继续执行时不得重复分配同一额度。
 
 每个获批物理槽位由外部调度器独占整个运行窗口。租约为独立账号只读提供的 JSON 对象，字段仅含 host、slot、exclusive（true）、expires（与审批一致）、authorization_sha256（含签名的审批对象摘要）。申请前核实驱动归属，无法保证独占就不要投递。服务再核对租约、npu-smi 进程、利用率与沙箱映射。卡忙时拒绝上卡，无抢占、容器变更或自动换卡。
 
@@ -155,7 +155,7 @@ state 为专用持久目录，服务账号所有、0700。inbox 由该账号独�
 ```
 
 1. 准备账号自动生成 snapshot 和 freeze.json，后者仅含摘要、版本和锚点信息。独立验收方依据该批次生成上文定义的每卡验收文件。不得用模拟文件或过往其他版本的记录代替。
-2. 准备账号核验后投递 draft.json，输出 review_sha256。独立审计方核对冻结的来源、版本、窗序、内容摘要和范围（00§5.1@1.2）；预算和设备由执行与评测服务按研究负责人的授权自动核对（03§4.2@1.2）。复核通过后由部署方的独立流程将 draft.json 规范 JSON 字节的 SHA-256 小写十六进制和一个 LF 投递到 REVIEW。摘要计算不含文件末尾的 LF。禁止把准备账号打印的值自动回写成独立确认。
+2. 准备账号核验后投递 draft.json，输出 review_sha256。独立审计方核对冻结的来源、版本、窗序、内容摘要和范围（00§5.1@1.3）；预算和设备由执行与评测服务按研究负责人的授权自动核对（03§4.2@1.3）。复核通过后由部署方的独立流程将 draft.json 规范 JSON 字节的 SHA-256 小写十六进制和一个 LF 投递到 REVIEW。摘要计算不含文件末尾的 LF。禁止把准备账号打印的值自动回写成独立确认。
 3. 服务重新核对，使用审批密钥生成 approval.json，发出 authorization_sha256。调度方在真实独占窗口内按该摘要投递各卡位租约。不得让签发端或训练端自行声称设备已独占。
 4. 在各获准节点由独立执行账号预先运行下列命令。审批到达后自动验签，等待本卡租约，再进入连续服务。已有材料立即处理。仅验收可追加 --preflight。等待超时不会登记试验，须核对缺件后再启动。旧的输出文件不能被覆盖，执行端始终复查签名与账本。
 
@@ -183,8 +183,8 @@ state 为专用持久目录，服务账号所有、0700。inbox 由该账号独�
 以下工具只从受信安装运行。首次引入、改动闸门或改变授权边界时，必须由旧控制和独立审计验证，不能用新工具给自己的 PR 签发资格。工具不申请 GitHub 权限，不自动提供审计结论，不允许提交者选择替代审计。仓库镜像及远端分支引用由受信调度端更新，合入须通过平台保护和基线并发检查。
 
 1. 部署端固定受保护目录，文件及祖先归系统管理，非特权身份不可写。policy.json 记录目标摘要 goal、预算编号 budget、截止时间 expires、环境锁摘要 environment、数据范围 data、配方范围 recipes、变更类别 classes、镜像中的 target 和 source 引用、维护与发布 UID maintainer 和 publisher，以及独立审计 UID 数组 auditors。每个角色使用独立权限和凭据，目录、名册及实际请求内容不能由开发端投递。
-2. request.json 绑定同一研究范围、发起 UID author、完整 base 和 candidate 提交、预期 tree、contract 字符串 1.2、受保护 revision、到期时间及 tests 摘要。evidence.json 逐项登记 suite、negative、isolation、ascend、storage、replay 六份只读证据的 SHA-256，原件在 tests 下同名。对象摘要按排序、无空白、UTF-8 规范 JSON 计算，不含末尾 LF。tests 是 evidence.json 的对象摘要。
-3. 受信端调用 tools.release_gate.assign，按研究目标、预算及固定名册确定唯一审计身份。该身份独立获取证据和完整差异，使用其自己的只读提交目录交付规范 JSON 加一个 LF。字段为 request 和 policy 的对象摘要、auditor、tree、revision、verdict，结论限 pass、reject、insufficient。受信归档进程使用下列第一条命令核实文件身份并永久保留首次意见，冲突封锁该案。后两条命令分别由维护和发布身份运行，受信设施把合入前成功输出写为 before.json。实际合入必须是对应的双亲合并提交。
+2. request.json 绑定同一研究范围、发起 UID author、完整 base 和 candidate 提交、预期 tree、contract 字符串 1.3、受保护 revision、到期时间及 tests 摘要。evidence.json 逐项登记 suite、negative、isolation、ascend、storage、replay 六份只读证据的 SHA-256，原件在 tests 下同名。对象摘要按排序、无空白、UTF-8 规范 JSON 计算，不含末尾 LF。tests 是 evidence.json 的对象摘要。
+3. 全量审计时受信端调用 tools.release_gate.assign，按研究目标、预算及固定名册确定唯一审计身份。该身份独立获取证据和完整差异，使用其自己的只读提交目录交付规范 JSON 加一个 LF。字段为 request 和 policy 的对象摘要、auditor、tree、revision、tier（full）、verdict，结论限 pass、reject、insufficient。受信归档进程使用下列第一条命令核实文件身份并永久保留首次意见，冲突封锁该案。后两条命令分别由维护和发布身份运行，受信设施把合入前成功输出写为 before.json。候选必须包含当前基线，且与源分支头完全一致。
 
 ```bash
 python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT" --collect "$DECISION"
@@ -192,25 +192,26 @@ python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT"
 python3 -m tools.release_gate --repo "$MIRROR" --directory "$AUDIT" --merged "$MERGED"
 ```
 
-4. 普通自动闸门只允许已独立登记的既有模型和配方文件，policy.ordinary 为精确路径列表，classes 为其对象摘要。request.kind 填 ordinary。受信闸门提供 ordinary.json，绑定 request、policy、tests 摘要，verdict 为 pass、independent_eval 与 canaries 为 true、unresolved 为 0。默认没有该登记表。混合改动及其他变更走独立审计。普通改动的受保护版本不变。首次引入仓内版本序列从 1 起，既有外网发布编号不重写。
-5. tools.publish external 的 --audit 指向同一受信目录。发布时再次核对目标引用、父提交、合入树、证据、环境锁和受保护版本。只有受信发布服务可将附件置于正式挂载点。基线移动、审计意见冲突或依赖变化时停止，重新独立核验。
+4. 普通自动闸门只允许已独立登记的既有模型、配方文件和 launcher/queue.json，policy.ordinary 为精确路径列表，classes 为其对象摘要。request.kind 填 ordinary。受信闸门提供 ordinary.json，绑定 request、policy、tests 摘要，verdict 为 pass、independent_eval 与 canaries 为 true、unresolved 为 0。默认没有该登记表。闸门按 Git 实际差异判级，混合改动从严。普通改动的受保护版本不变。首次引入仓内版本序列从 1 起，既有外网发布编号不重写。
+5. 等价自动闸门只在独立审定的 policy.equivalent 精确路径内启用。当前实现对既有内核和评测模块核对语法树，版本文件只允许整数递增。独立服务在相同输入上对比原可信基线和候选，投递 equivalent.json，绑定 request、policy、tests 摘要、baseline 和 candidate 提交、inputs 摘要、相等的 baseline_output 和 candidate_output 摘要、all_samples 为 true 及 verdict 为 pass。缺证、结果不等或存在审计记录时转全量审计。正式数据构建、发布链及闸门本身不能使用等价路径。
+6. 若平台强制新提交作废旧批准、合前同步及头提交必需检查，由受信集成设置 policy.platform_enforced 为 true，投递 platform.json，绑定 request 和 policy 摘要、merged、base、head、checks_head，dismiss_stale 和 strict 必须为 true。只接受与当前合入记录一致的证明。未启用时核验双亲合并树或同步后的快进提交。
+7. tools.publish external 的 --audit 指向同一受信目录。发布时再次核对目标引用、平台证明或合入树、证据、环境锁和受保护版本。只有受信发布服务可将附件置于正式挂载点。基线移动、审计意见冲突或依赖变化时停止，重新独立核验。
 
 ## 授权生命周期和版本切换
 
-每份预算由独立控制设施唯一定位到一个权威历史，各端只读消费本机受保护的投递副本。不得以换目录、恢复旧备份、切换版本或更换身份来重发余额。控制设施只允许一个写端。控制文件和历史事件由系统身份保管，研究、训练和执行端均不可写。跨机须提供一致读，不能从任一节点无法及时看见撤销的缓存挂载分发授权。
+每份预算由独立控制设施唯一定位到一个权威历史，各端只读消费本机受保护的投递副本。不得以换目录、恢复旧备份、切换版本或更换身份来重发余额。控制设施只允许一个写端。控制文件和历史事件由系统身份保管，研究、训练和执行端均不可写。跨机须提供一致读，不能从任一节点无法及时看见版本切换的缓存挂载分发授权。
 
 ```bash
-python3 -m tools.mandate --directory "$BUDGET_DIR" --approval "$VERIFIED_COPY" --instruction "$ORDER"
+python3 -m tools.mandate --directory "$BUDGET_DIR" --approval "$VERIFIED_COPY"
 ```
 
-- VERIFIED_COPY 由部署端独立验签后原样投递。ORDER 是独立认证后的负责人指令。必须绑定 action、authorization（整份签批摘要）、scope（launcher.mandate.binding 的输出）、previous（上一事件摘要，初次为 JSON null 的摘要）、receipt（指令证据摘要）。不得使用研究进程提交的任意路径、声明或自行填写的结算值。
-- register 只接受新编号。pause 停发并继续收取在途结算。resume 只恢复同一授权。revoke 在原目录留下不可复用的终止记录。撤销和撤去控制文件均不能通过自动重试恢复。中断时保留原件并独立核账。
-- advance 只在暂停、旧服务停止派发且独立结清后使用。加 `--closing "$CLOSING"`，文件绑定旧 authorization、pause（本次暂停事件摘要）、snapshot（旧版签名账本正文摘要）、closed 为 true、pending 为 0、totals 含 rounds、trials、card_hours 和 queries。receipt 须等于该回执摘要，所有累计值与新版 prior 字段逐项一致。新安装使用新的执行目录，但继承同一预算控制目录、目标、变更边界、数据清单、并发和总量上限、截止时间及调度主机。缺原件或失联未清账不得切换。
-- 新旧代码、凭据和数据不在原运行目录替换。回退只阻止后续派发，保留已用额度和原始失败记录。故障恢复须核查原预算登记、签名链、未决启动和审计意见。
+- VERIFIED_COPY 由部署端独立验签后原样投递。部署端默认根据已核验副本和本机历史生成版本登记指令，无须另行请示。可选的 --instruction 必须绑定 action、authorization（整份签批摘要）、scope（launcher.mandate.binding 的输出）、previous（上一事件摘要，初次为 JSON null 的摘要）、receipt（指令证据摘要）。不得使用研究进程提交的任意路径、声明或自行填写的结算值。
+- register 只接受新预算编号。叫停研究时直接停止执行服务或不再续发授权。同版重启只需原命令、原有效授权和原账本，不需要签发恢复指令。派单中的 cancel 只用于未启动任务的超时回收，不改变研究授权。
+- 同版恢复不做结转。跨版本升级先停止旧调度和工作服务，保留旧目录，由同一调度主机以 `--close` 代替 `--schedule`。执行端取得原写锁，收齐在途结算后输出签名清账原件，未决或评测中断不得结转。独立部署端核对旧版本、签名、最新快照和累计用量。确认停机期间原账未变化后，向 advance 传 `--closing "$CLOSING"`。原件绑定旧 authorization、generation（原登记事件摘要）、snapshot、closed、pending 和 totals。receipt 等于原件摘要。累计 rounds、trials、card_hours 和 queries 必须与新版 prior 逐项相等。已登记未完成的当轮按一轮计。
+- 编排文件 `launcher/queue.json` 随包交付，不纳入受保护清单。只允许 order 为 listed 或 reverse，backoff 为 1 到 30 的整数秒。信任内核解释声明，验证设备、登记、预算和签名，独占启动及结算权限。普通策略不能提供可执行代码、路径、任务或预算。
 
 ### 双端停发与故障恢复
 
-- 部署端按相同的已验签指令向固定节点全集投递。撤销前先在调度端停发。对 revoke 或已暂停的 advance，先在每端执行上述命令并追加 `--stage`，落盘下一编号，让该端旧授权立即失效。仅所有节点返回的规范事件摘要相同才去掉该参数提交同一指令。工作端先提交，调度端最后提交。节点失联或结果不等时禁止确认全局成功，保留已预写事件，重试只补缺失端。断联端未确认前不能推断它已停止。单机目录锁不承担跨机互斥。禁止以共享缓存目录替代本地投递。
-- 暂停后仍收取在途结算，待清空才投递 `closing-<pause>.json`。独立部署设施核对签名原件、暂停摘要和最终账本，再将核验副本投递为 CLOSING。切换前停用旧调度循环。已登记未结束的当轮按一轮结转。旧代码缺少清账功能时，只允许兼容读取旧账并在暂停下出具回执。
+- 跨机升级由独立部署端对每台机器预写同一条 advance（追加 `--stage`）。全员事件摘要一致后去掉该参数提交，工作端在前，调度端最后。失联或不一致时不得切换。禁止将本机目录锁用作跨机互斥。
 - v2 调度端先同步签名 `campaign.next` 及目录，再追加和同步链、替换快照并同步目录，最后清理意图。重启验证原授权、历史前缀、旧快照和待写入字节，仅补全已证明的后缀。此机制不重跑训练或评测。缺失、冲突和未知执行结果仍停发。
 - 验收运行 `python3 -m pytest tests/test_continuity.py tests/test_m9_mandate.py`。支持私有挂载空间和 loop 的隔离 Linux 验收机可在受信代码根目录执行 `bash tests/continuity_ext4.sh "$TMP_PARENT" "$QA_UID" "$QA_GID" "$QA_PYTHON"`。挂载步骤需要特权，合成数据夹具降权运行。只传独立临时目录，不接入业务盘或运行中账本。

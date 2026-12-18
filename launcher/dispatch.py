@@ -1,6 +1,8 @@
 """03§4.2：常设预算由一台调度主机记账。工作进程只交换签名的就绪、派发和结算记录。"""
 
 from copy import copy
+import json
+from pathlib import Path
 import hmac
 import os
 import time
@@ -82,28 +84,45 @@ def _collect(ctx, book):
 
 
 def _closing(ctx, book, control):
-    """03§4.2：暂停并排空在途记录后自动封存余额。未完成的本轮按已消耗一轮计。"""
+    """03§4.2：停机并排空在途记录后自动封存余额。未完成的本轮按已消耗一轮计。"""
     require(not book["stop"] and not book["pending"] and "evaluating" not in book
-            and control["action"] == "pause", "03§4.2：尚未完成核账")
+            and control["authorization"] == ctx.permit["authorization_sha256"], "03§4.2：尚未完成核账")
     rounds = book["budget"].get("prior_rounds", 0) + len(book["history"])
     if "registration" in book or (book["phase"] == "study" and not book["history"]):
         rounds += 1
     totals = dict(rounds=rounds, trials=book["trials"], card_hours=book["hours"], queries=book["queries"])
-    return dict(authorization=ctx.permit["authorization_sha256"], pause=digest(control),
+    return dict(authorization=ctx.permit["authorization_sha256"], generation=digest(control),
                 snapshot=digest(book), pending=0, closed=True, totals=totals)
+
+
+def _close(ctx):
+    """03§4.2：复用唯一写锁，不允许新建空账或在活动调度器旁核销。"""
+    require((ctx.paths["state"]/"campaign.json").is_file(), "03§4.2：缺少待结转账本")
+    with campaign.ledger(ctx, single=True) as (book, commit):
+        control = read_state(ctx.pin, ctx.permit["authorization_sha256"])
+        _collect(ctx, book)
+        commit()
+        closing = _closing(ctx, book, control)
+        name = "closing-"+digest(closing)
+        service._publish(ctx, name, closing)
+        return dict(state="closed", receipt=name, training_authorized=False)
+
+
+def _queue():
+    """00§5.1：编排只提供有限枚举和等待秒数，绝不导入普通代码或接受任务、路径及额度。"""
+    path = Path(__file__).with_name("queue.json")
+    require(not path.is_symlink() and path.stat().st_size <= 512, "03§4：编排文件异常")
+    data = json.loads(path.read_bytes())
+    require(isinstance(data, dict) and set(data) == {"order", "backoff"}
+            and data["order"] in ("listed", "reverse")
+            and type(data["backoff"]) is int and 1 <= data["backoff"] <= 30, "03§4：编排参数越界")
+    return data
 
 
 def _tick(ctx, book, commit):
     _collect(ctx, book)
     if not book["stop"]:
-        control = read_state(ctx.pin, ctx.permit["authorization_sha256"])
-        if control["action"] == "pause":
-            commit()
-            if not book["pending"]:
-                name = "closing-" + digest(control)
-                if not (ctx.paths["inbox"] / (name+".json")).exists():
-                    service._publish(ctx, name, _closing(ctx, book, control))
-            return
+        current(ctx.pin, ctx.permit["authorization_sha256"])
         service._alive(ctx)
         if not book["pending"] and all(j["fingerprint"] in book["done"] for j in book["graph"]["jobs"]):
             # 先登记查询再判定。评测中断时不可重新查询。
@@ -114,7 +133,8 @@ def _tick(ctx, book, commit):
             del book["evaluating"]
             commit()
             return
-        for worker in ctx.workers:
+        workers = ctx.workers if _queue()["order"] == "listed" else reversed(ctx.workers)
+        for worker in workers:
             offer = _message(ctx, "ready-" + digest(worker))
             if not offer or offer["ticket"] in book.get("used", {}) or offer["until"] <= time.time():
                 continue
@@ -170,9 +190,7 @@ def _execute(ctx, ticket, grant):
     if not available or book["stop"] or time.time() >= r["dispatch_until"]:
         _decide(ctx, r, "cancel")
         return
-    if not current(ctx.pin, ctx.permit["authorization_sha256"]):
-        _decide(ctx, r, "cancel")
-        return
+    current(ctx.pin, ctx.permit["authorization_sha256"])
     if _decide(ctx, r, "start"):
         service._alive(ctx)
         ctx.pair = grant["pair"]
@@ -189,6 +207,9 @@ def run(ctx, args):
     """工作端只等待自身资源，调度端不访问其他主机的设备、租约或探针。"""
     if args.schedule:
         require(ctx.worker == ctx.workers[0], "03§4：只能在指定的调度主机写账")
+    if getattr(args, "close", False):
+        require(args.schedule, "03§4.2：结转仅供调度端")
+        return _close(ctx)
     if args.preflight:
         if not _available(ctx):
             return dict(state="blocked", code="RESOURCE_LIMIT_EXCEEDED", training_authorized=False)
@@ -197,6 +218,7 @@ def run(ctx, args):
     if args.schedule:
         service._check_site(ctx)
         return _schedule(ctx)
+    backoff = _queue()["backoff"]
     ticket = None
     checked = False
     retry = 1
@@ -215,16 +237,14 @@ def run(ctx, args):
         if book["stop"]:
             return campaign._status(book)
         if not ticket:
-            if not current(ctx.pin, ctx.permit["authorization_sha256"]):
-                time.sleep(1)
-                continue
+            current(ctx.pin, ctx.permit["authorization_sha256"])
             if not any(j["backend"] == ctx.backend and j["fingerprint"] not in book["done"]
                        and (not j["model"] or j["model"] in book["done"]) for j in book["graph"]["jobs"]):
                 time.sleep(1)
                 continue
             if not _available(ctx):
                 time.sleep(retry)
-                retry = min(30, 2*retry)
+                retry = min(backoff, 2*retry)
                 continue
             if not checked:
                 service._check_site(ctx)

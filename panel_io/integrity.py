@@ -261,6 +261,10 @@ def verify_contracts(root: Path) -> ListResult | None:
     return ListResult(CONTRACT_SUMS, True, version, len(entries))
 
 
+# 00§5.1：只排除不可执行的队列策略，新增启动器模块默认纳入信任内核。
+QUEUE_POLICY = "launcher/queue.json"
+
+
 def protected_files(root: Path) -> set[str]:
     """磁盘上受保护包的全部文件（相对根目录），去掉解释器缓存。"""
     out: set[str] = set()
@@ -278,6 +282,10 @@ def protected_files(root: Path) -> set[str]:
                 continue
             if p.name.endswith(_IGNORED_SUFFIXES):
                 continue
+            if "/".join(rel_parts) == QUEUE_POLICY:
+                if p.is_symlink():
+                    raise IntegrityError("00§5.1：队列策略不能是符号链接")
+                continue
             out.add("/".join(rel_parts))
     return out
 
@@ -290,7 +298,7 @@ def verify_protected(root: Path) -> ListResult | None:
     if not sums.exists():
         return None
     version, entries = parse_sums(sums, "protected")
-    outside = sorted(r for r in entries if r.split("/", 1)[0] not in PROTECTED_DIRS)
+    outside = sorted(r for r in entries if r == QUEUE_POLICY or r.split("/", 1)[0] not in PROTECTED_DIRS)
     on_disk = protected_files(root)
     unlisted = sorted(on_disk - set(entries))
     problems = [f"{r}：不在受保护包范围内" for r in outside]

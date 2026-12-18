@@ -197,7 +197,7 @@ def totals(rows, *, cards=None, round_id=None, budget_id=None):
 
 
 def budget_scope(policy) -> dict:
-    """03§4.2@1.2：常设授权按预算编号跨轮、跨进程、跨版本合并计数，否则按本轮计数。"""
+    """03§4.2@1.3：常设授权按预算编号跨轮、跨进程、跨版本合并计数，否则按本轮计数。"""
     budget = policy["budget"]
     return {"budget_id": budget["budget_id"]} if "budget_id" in budget else {"round_id": policy["round_id"]}
 
@@ -252,9 +252,9 @@ class Journal:
         self.root = plain(runtime.ledger)
         self.policy = policy
         self.header = {**runtime.identity(), "round_id": policy["round_id"], "policy_sha256": digest(policy),
-                       "scope": "development", "protocol": "00–05@1.2"}
+                       "scope": "development", "protocol": "00–05@1.3"}
         if "budget_id" in policy["budget"]:
-            # 每条事件都带预算编号和预算内容摘要，跨轮合并时据此核对授权内容没被改过（03§4.2@1.2）。
+            # 每条事件都带预算编号和预算内容摘要，跨轮合并时据此核对授权内容没被改过（03§4.2@1.3）。
             self.header.update(budget_id=policy["budget"]["budget_id"], budget_sha256=digest(policy["budget"]))
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.events = self.root / "events.jsonl"
@@ -276,7 +276,7 @@ class Journal:
                     and self.header.get("budget_sha256") == digest(cap)
                     and all(r.get("budget_sha256") == self.header["budget_sha256"]
                             for r in rows if r.get("budget_id") == cap["budget_id"]),
-                    "03§4.2@1.2：授权内容在轮次之间被改动", "POLICY_BLOCKED")
+                    "03§4.2@1.3：授权内容在轮次之间被改动", "POLICY_BLOCKED")
 
     def _read(self):
         if not plain(self.events).exists():
@@ -320,14 +320,14 @@ class Journal:
     def ready(self, rows):
         code = halt_reason(rows, self.policy)
         if code:
-            raise Blocked("00§2#7：该轮已停机，由独立执行与评测服务隔离和核账（00§4@1.2）", code)
+            raise Blocked("00§2#7：该轮已停机，由独立执行与评测服务隔离和核账（00§4@1.3）", code)
 
     def check_expiry(self):
         """到期后不得从已预留的队列再发起训练，已启动的任务仍可结算（03§4.2）。"""
         cap = self.policy["budget"]
         if "budget_id" in cap:
             require(datetime.now(timezone.utc).date() <= date.fromisoformat(cap["expires_on"]),
-                    "03§4.2@1.2：授权已到期，需研究负责人重新授权", "BUDGET_EXCEEDED")
+                    "03§4.2@1.3：授权已到期，需研究负责人重新授权", "BUDGET_EXCEEDED")
 
     def capacity(self, rows) -> float:
         """提议前先查一次，预留时在写锁内重查，防止并发超额。"""

@@ -11,7 +11,7 @@
 `tools.bundle --release` 和 `rsi.cli preflight --trust-root` 要的那份独立发布副本。
 
 它不往仓库里写任何东西：仓库的 `contracts/` 仍然只读，三份附件只出现在 `--out` 下。
-00§5.2@1.2：受保护包版本取自受审提交。发布服务须复核合入树和独立审计回执。
+00§5.2@1.3：受保护包版本取自受审提交。发布服务须复核平台证明或合入树，并核验对应分级回执。
 
 `devlock` 生成 DEPLOY.md 里那份本地演练用的开发锁，免得手写表头和传递依赖。它只描述本机，
 带 `# profile: development`，不能代替任何一档的 `ENV_LOCK`。
@@ -200,7 +200,7 @@ def external(repo: Path, rev: str, protected_version: str, out: Path, audit=None
     m = next((integrity._CONTRACT_HEAD.match(ln) for ln in head if ln.startswith("版本 ")), None)
     if m is None:
         raise ValueError("00§7#2：读不到契约集版本")
-    protected = {n: b for n, b in files.items() if not n.startswith(cdir + "/")}
+    protected = {n: b for n, b in files.items() if not n.startswith(cdir + "/") and n != integrity.QUEUE_POLICY}
     # 校验器也在受保护包里。不能用与待发布提交不同的实现给它出具自核结果。
     if protected.get("panel_io/integrity.py") != Path(integrity.__file__).read_bytes():
         raise ValueError("00§5.1：请用与已复核提交一致的核验器生成发布目录")
@@ -212,7 +212,7 @@ def external(repo: Path, rev: str, protected_version: str, out: Path, audit=None
     contract[f"{cdir}/{integrity.ENV_LOCK}"] = lock
     out.mkdir(mode=0o700, parents=True)
     try:
-        for name, body in {**contract, **protected}.items():
+        for name, body in {**files, **contract}.items():
             dest = out / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(body)

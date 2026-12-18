@@ -577,3 +577,12 @@ def test_cann_rejects_matching_placeholders(monkeypatch, invalid):
     module = SimpleNamespace(get_cann_version=lambda name: invalid)
     monkeypatch.setattr(integrity.importlib, "import_module", lambda name: module)
     assert integrity._detect_cann() is None
+
+
+def test_queue_boundary(repo):
+    """00§5.1：普通策略只允许固定的数据文件，不能借同名模块加载代码。"""
+    _write(repo/"launcher/queue.json", '{"order":"listed","backoff":30}')
+    assert check(repo).status == "verified"
+    _write(repo/"launcher/queue.py", "x=1")
+    with pytest.raises(IntegrityError, match="未登记"):
+        check(repo)

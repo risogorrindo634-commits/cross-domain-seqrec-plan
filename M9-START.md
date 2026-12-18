@@ -79,7 +79,7 @@ python3 -m rsi.cli stamp --policy "$POLICY" --work-root "$WORK" --ledger-root "$
 
 ## 一次批准多轮额度
 
-按 03§4.2@1.2，研究负责人在同一份策略的 `budget` 内写明 `budget_id`、`max_card_hours`、`max_trials` 和 `expires_on`（`YYYY-MM-DD`，按 UTC 当日结束）。保留原有的 `soft_fraction`。单轮授权不带编号和到期日，不允许用命令行更改轮次。两种授权的合并计数、原子预留和停发规则相同。
+按 03§4.2@1.3，研究负责人在同一份策略的 `budget` 内写明 `budget_id`、`max_card_hours`、`max_trials` 和 `expires_on`（`YYYY-MM-DD`，按 UTC 当日结束）。保留原有的 `soft_fraction`。单轮授权不带编号和到期日，不允许用命令行更改轮次。两种授权的合并计数、原子预留和停发规则相同。
 
 将获批的常设策略放在代码目录外的一个专用持久目录。每次只换轮次编号，无需复制策略、另建账本或重新批准额度。以下示例只运行内置合成任务。
 

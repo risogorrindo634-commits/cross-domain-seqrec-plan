@@ -43,7 +43,7 @@ def source(repo: Path, ref: str) -> tuple[str, dict[str, bytes], dict[str, str]]
         if host_only(name):
             continue
         # 运行账本、凭据与模型文件即使误提交也不能跟随代码发布。
-        if not (delivered_python(name) or re.fullmatch("recipes/[^/]+[.]json", name)
+        if not (delivered_python(name) or name == "launcher/queue.json" or re.fullmatch("recipes/[^/]+[.]json", name)
                 or (name.startswith(("contracts/", "adapters/")) and name.endswith(".md"))
                 or (name.startswith("evaluator/samples/") and name.endswith(".json"))):
             raise ValueError(f"00§6：交付目录有未授权文件 {name}")
@@ -74,7 +74,7 @@ def release(root: Path, files: dict[str, bytes] | None) -> bytes:
     lock = root / base / trusted.ENV_LOCK
     trusted.parse_env_lock(lock)
     if files is not None:
-        protected = {n for n in files if n.split("/")[0] in trusted.PROTECTED_DIRS}
+        protected = {n for n in files if n != trusted.QUEUE_POLICY and n.split("/")[0] in trusted.PROTECTED_DIRS}
         if protected != trusted.protected_files(root):
             raise ValueError("00§5.2：提交与受保护包文件集不同")
         for name in protected | {f"{base}/{f}" for f in trusted.CONTRACT_SET_FILES}:

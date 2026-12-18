@@ -35,8 +35,8 @@ def verify(approval, authority, key):
 
 
 def check_pin(path, expected, record=None):
-    from launcher.mandate import current, valid
-    valid(current(path, expected, record), "授权已暂停")
+    from launcher.mandate import current
+    current(path, expected, record)
 
 
 def planner(path, expected):
@@ -67,10 +67,13 @@ def main():
                         help="00§5、03§1.1：只核验首轮材料与隔离设备，不投递、不登记、不训练")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--cpu", dest="slot", action="store_const", const="cpu")
+    mode.add_argument("--close", action="store_true", help="03§4.2：停机后核对既有账本，输出版本结转原件")
     mode.add_argument("--schedule", action="store_true")
     mode.add_argument("--slot", type=int, help="03§4：连续服务使用的本机获批物理卡号")
     parser.add_argument("--wait-seconds", type=int, default=0, help="03§4：等待审批和本机租约的总秒数")
     args = parser.parse_args()
+    if args.close:
+        args.schedule = True
     if args.schedule:
         args.slot = "cpu"
     try:
@@ -87,6 +90,8 @@ def main():
         planner(path, record["planner_sha256"])
         sys.path.insert(1, str(path))
         pool = record.get("schema_version") == "m9-campaign-v2"
+        if args.close and (not pool or args.preflight):
+            raise core.LaunchError("03§4.2：结转仅限已停止的资源池")
         if pool or record.get("schema_version") == "m9-campaign-v1":
             if args.slot == "cpu" and not pool:
                 raise core.LaunchError("03§4：旧授权不允许独立 CPU 调度")

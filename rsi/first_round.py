@@ -131,7 +131,7 @@ def propose(code, round_id, max_card_hours, *, evidence=None, catalog=None, view
     target = dict(objective="challenge", mode="strict", expect="更高", delta=0.002, view="oot",
                   per_period=f"mean_d_auc > {CHALLENGE_DELTA_AUC:.3f}", required_references=["frozen", "same_input"],
                   bootstrap_seed=0, n_boot=1000, independent_confirmation=True, check_fusion=False)
-    proposal = dict(schema_version="m9-first-round-v1", round_id=identifier(round_id), contract_set="1.2",
+    proposal = dict(schema_version="m9-first-round-v1", round_id=identifier(round_id), contract_set="1.3",
                     source_sha256=guard.code_digest(code), max_card_hours=max_card_hours, seeds=SEEDS,
                     schedule=layout, coverage_sha256=inspected["evidence_sha256"] if inspected else None,
                     inputs=inputs, objective=target, primary=NETWORKS[0], ablation=NETWORKS[1],

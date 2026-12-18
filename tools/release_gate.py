@@ -4,6 +4,7 @@
 """
 
 import argparse
+import ast
 import hashlib
 import json
 import os
@@ -56,12 +57,52 @@ def assign(policy, request):
     return pool[int(fingerprint([policy["goal"], policy["budget"]]), 16) % len(pool)]
 
 
-def inspect(repo, policy, request, evidence, *, merged=None):
-    """在独立镜像上从受信分支读取最新提交。只允许带两个确定父提交的合并。"""
-    reviewer = assign(policy, request)
+def _tier(repo, policy, base, head):
+    """00§5.2#2：仅从真实差异分类。不能静态证明的内核变更默认全量审计。"""
+    paths = _git(repo, "diff", "--no-renames", "--name-only", "-z", base, head).decode().split("\0")[:-1]
+    check(paths and not any(p == "contracts" or p.startswith("contracts/") for p in paths),
+          "不得自动合入契约变更或空差异")
+    def existing(path):
+        return all(_git(repo, "ls-tree", ref, "--", path).startswith(b"100644 blob ") for ref in (base, head))
+
+    entries = policy.get("ordinary", [])
+    if (fingerprint(entries) == policy["classes"] and all(p in entries and existing(p)
+            and re.fullmatch(r"(model/[A-Za-z0-9_]+[.]py|recipes/[A-Za-z0-9_-]+[.]json|launcher/queue[.]json)", p)
+            for p in paths)):
+        return "ordinary"
+    changes = set(paths) - {"launcher/revision.py"}
+    if not changes or "launcher/revision.py" not in paths or not existing("launcher/revision.py"):
+        return "full"
+    # 版本文件只允许整数递增。即使是等价快路也不能在这里夹带代码。
+    def revision(ref):
+        return _git(repo, "show", ref+":launcher/revision.py")
+    if revision(base).replace(b"REVISION = "+str(_version(repo, base)).encode(),
+                              b"REVISION = "+str(_version(repo, head)).encode()) != revision(head):
+        return "full"
+    for path in changes:
+        if not (path not in ("launcher/freeze.py", "launcher/intake.py")
+                and path in policy.get("equivalent", []) and existing(path)
+                and re.fullmatch(r"(launcher|evaluator)/[A-Za-z0-9_]+[.]py", path)):
+            return "full"
+        try:
+            trees = [ast.dump(ast.parse(_git(repo, "show", ref+":"+path), type_comments=True))
+                     for ref in (base, head)]
+        except (SyntaxError, ValueError, RecursionError):
+            return "full"
+        if trees[0] != trees[1]:
+            return "full"
+    return "equivalent"
+
+
+def inspect(repo, policy, request, evidence, *, merged=None, platform=None):
+    """00§5.2#7：候选必须同步基线，平台未证明强制保护时核对合入树。"""
+    check(request["budget"] == policy["budget"] and request["goal"] == policy["goal"], "目标或预算不符")
+    identities = (request["author"], policy["maintainer"], policy["publisher"])
+    check(all(type(uid) is int and uid > 0 for uid in identities) and len(set(identities)) == 3,
+          "起草、维护和发布身份须隔离")
     base, head = request["base"], request["candidate"]
     check(all(re.fullmatch("[0-9a-f]{40}", k) for k in (base, head, request["tree"])), "须使用完整对象编号")
-    check(request["contract"] == "1.2" and request["expires"] > time.time()
+    check(request["contract"] == "1.3" and request["expires"] > time.time()
           and request["expires"] <= policy["expires"], "契约或有效期不符")
     check(all(_hash(request[k]) for k in ("goal", "environment", "data", "recipes", "tests", "classes")),
           "审计范围缺失")
@@ -70,33 +111,35 @@ def inspect(repo, policy, request, evidence, *, merged=None):
           and all(_hash(v) for v in evidence.values()) and request["tests"] == fingerprint(evidence),
           "验收原件摘要不一致")
     tip = _git(repo, "rev-parse", "--verify", "--end-of-options", policy["target"]+"^{commit}").decode().strip()
+    check(_git(repo, "merge-base", base, head).decode().strip() == base, "候选未同步目标分支")
+    tree = _git(repo, "rev-parse", head+"^{tree}").decode().strip()
     if merged is None:
         check(tip == base, "目标分支已移动")
         current = _git(repo, "rev-parse", "--verify", "--end-of-options", policy["source"]+"^{commit}").decode().strip()
         check(current == head, "候选已移动")
-        tree = _git(repo, "merge-tree", "--write-tree", base, head).decode().strip()
     else:
         check(merged == tip, "实际合入不是目标分支当前提交")
-        tree, *parents = _git(repo, "show", "-s", "--format=%T %P", tip).decode().split()
-        check(parents == [base, head], "合入父提交不符")
-    check(tree == request["tree"], "合入树不符")
-    check(not _git(repo, "diff", "--name-only", base, tree, "--", "contracts"), "不得自动合入契约变更")
+        if platform is not None:
+            check(platform == dict(request=fingerprint(request), policy=fingerprint(policy), merged=tip,
+                  base=base, head=head, dismiss_stale=True, strict=True, checks_head=head),
+                  "平台未证明当前头提交、强制同步或旧批准失效")
+        else:
+            actual, *parents = _git(repo, "show", "-s", "--format=%T %P", tip).decode().split()
+            check(actual == tree and (tip == head or parents == [base, head]), "合入父提交或树不符")
+    check(tree == request["tree"], "候选树不符")
     version = _version(repo, tree)
     prior = _version(repo, base)
-    if request.get("kind") == "ordinary":
-        # 只认受信登记表里逐个列出的既有普通文件。增删、别名、混合改动按受保护处理。
-        paths = _git(repo, "diff", "--no-renames", "--name-only", "-z", base, tree).decode().split("\0")[:-1]
-        entries = policy["ordinary"]
-        check(fingerprint(entries) == request["classes"] and paths and prior > 0 and version == prior,
-              "普通类别未登记或版本变化")
-        for path in paths:
-            check(path in entries and re.fullmatch(r"(model/[A-Za-z0-9_]+[.]py|recipes/[A-Za-z0-9_-]+[.]json)", path)
-                  and all(_git(repo, "ls-tree", ref, "--", path).startswith(b"100644 blob ") for ref in (base, tree)),
-                  "改动超出普通类别登记表")
-        check(request["revision"] == version, "普通改动的受保护版本不符")
+    tier = _tier(repo, policy, base, head)
+    # 允许主动升到全量审计，禁止自报普通或低风险降级。
+    if tier == "equivalent" and request.get("kind") == "full":
+        tier = "full"
+    check(request.get("kind", tier) == tier, "请求类别与实际差异不符")
+    if tier == "ordinary":
+        check(prior > 0 and version == prior == request["revision"], "普通改动的受保护版本不符")
     else:
         check(version == prior+1 == request["revision"], "版本未在受审提交内递增")
-    return dict(request=fingerprint(request), auditor=reviewer, tree=tree, revision=version)
+    reviewer = assign(policy, request) if tier == "full" else None
+    return dict(request=fingerprint(request), auditor=reviewer, tree=tree, revision=version, tier=tier)
 
 
 def gate(repo, directory, *, merged=None):
@@ -107,11 +150,33 @@ def gate(repo, directory, *, merged=None):
     policy, request = load("policy.json"), load("request.json")
     check(os.geteuid() == policy["maintainer" if merged is None else "publisher"], "执行身份不符")
     evidence = load("evidence.json")
-    result = inspect(repo, policy, request, evidence, merged=merged)
+    platform = load("platform.json") if merged and policy.get("platform_enforced") is True else None
+    result = inspect(repo, policy, request, evidence, merged=merged, platform=platform)
     for name, expected in evidence.items():
         check(hashlib.sha256(_trusted(directory / "tests" / name)).hexdigest() == expected,
               "验收原件与独立登记摘要不符")
-    if request.get("kind") == "ordinary":
+    case = directory / result["request"]
+    if result["tier"] == "ordinary":
+        check(not os.path.lexists(case), "已有独立审计记录，禁止自动覆盖")
+    if result["tier"] == "equivalent":
+        # 无可验证的等价回执时使用同一份请求转全量审计，拒绝记录永远优先。
+        try:
+            outcome = load("equivalent.json")
+        except FileNotFoundError:
+            outcome = {}
+        if (not os.path.lexists(case) and isinstance(outcome, dict)
+                and _hash(outcome.get("inputs")) and _hash(outcome.get("baseline_output"))
+                and outcome == dict(request=result["request"], policy=fingerprint(policy),
+                    tests=request["tests"], verdict="pass", all_samples=True, baseline=request["base"],
+                    candidate=request["candidate"], inputs=outcome["inputs"],
+                    baseline_output=outcome["baseline_output"], candidate_output=outcome["baseline_output"])):
+            receipt = dict(result, receipt=fingerprint(outcome), environment=request["environment"])
+            if merged is not None:
+                check(load("before.json") == receipt, "等价核验回执已改变")
+            return receipt
+        result.update(tier="full", auditor=assign(policy, request))
+        check(os.path.lexists(case), "同输入等价证据不足，须全量审计")
+    if result["tier"] == "ordinary":
         outcome = load("ordinary.json")
         check(outcome == dict(request=result["request"], policy=fingerprint(policy),
                               tests=request["tests"], verdict="pass", independent_eval=True,

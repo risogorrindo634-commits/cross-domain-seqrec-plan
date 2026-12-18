@@ -33,7 +33,8 @@ def valid(ok, why):
 
 
 def current(path, expected, record=None):
-    return read_state(path, expected, record)["action"] != "pause"
+    read_state(path, expected, record)
+    return True
 
 
 def read_state(path, expected, record=None):
@@ -46,12 +47,11 @@ def read_state(path, expected, record=None):
               and item["scope"]["expires"] > time.time(), "授权范围、编号或有效期不符")
         if record is not None:
             valid(item["scope"] == binding(record) and item["prior"] == initial(record), "审批与结转不符")
-        # 下一条事件先落盘，再原子切换快照。中断、回退或撤销时不能依据旧的 active 启动。
+        # 下一条事件先落盘，再原子切换快照。中断或回退时不能依据旧的 active 启动。
         n = item["seq"]
         valid(type(n) is int and n > 0 and _trusted(path.with_name(str(n))) == raw
-              and not os.path.lexists(path.with_name(str(n+1)))
-              and not os.path.lexists(path.with_name("revoked")), "授权有更新、回退或已撤销")
-        valid(item["action"] in ("register", "resume", "advance", "pause"), "授权已关闭")
+              and not os.path.lexists(path.with_name(str(n+1))), "授权有更新或回退")
+        valid(item["action"] in ("register", "advance"), "授权已关闭")
         return item
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise core.LaunchError("03§4.2：独立授权记录缺失或损坏") from exc

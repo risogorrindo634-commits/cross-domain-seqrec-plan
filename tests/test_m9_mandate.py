@@ -34,7 +34,7 @@ def register(base, record):
     return root / "active"
 
 
-@pytest.mark.parametrize("attack", ["increase", "unsettled", "reset", "rollback", "reopen", "expired", "none"])
+@pytest.mark.parametrize("attack", ["increase", "unsettled", "reset", "rollback", "stale", "expired", "none"])
 def test_mandate(tmp_path, monkeypatch, attack):
     monkeypatch.setattr("launcher.intake._trusted", lambda p: p.read_bytes())
     record = example()
@@ -43,14 +43,13 @@ def test_mandate(tmp_path, monkeypatch, attack):
     assert current(pin, sha(record), record)
     with pytest.raises(LaunchError):
         change(pin.parent, record, "register")
-    change(pin.parent, record, "pause")
-    assert not current(pin, sha(record))
-    change(pin.parent, record, "resume")
-    change(pin.parent, record, "pause")
+    for invalid in ("pause", "resume", "revoke"):
+        with pytest.raises(LaunchError):
+            change(pin.parent, record, invalid)
     nxt = deepcopy(record)
     nxt["budget"].update(prior_trials=30, prior_card_hours=1.5, prior_queries=6, prior_rounds=1)
     closing = dict(authorization=sha(record), closed=True, pending=0, totals=initial(nxt),
-                   pause=sha(read(pin)), snapshot="f"*64)
+                   generation=sha(read(pin)), snapshot="f"*64)
     if attack == "increase":
         nxt["budget"]["cards"] += 1
     if attack == "unsettled":
@@ -59,7 +58,9 @@ def test_mandate(tmp_path, monkeypatch, attack):
         nxt["budget"]["prior_trials"] = 0
     if attack == "expired":
         nxt["template"]["expires"] = 10
-    if attack in ("increase", "unsettled", "reset", "expired"):
+    if attack == "stale":
+        closing["generation"] = "0"*64
+    if attack in ("stale", "increase", "unsettled", "reset", "expired"):
         with pytest.raises(LaunchError):
             change(pin.parent, nxt, "advance", closing)
         return
@@ -73,11 +74,6 @@ def test_mandate(tmp_path, monkeypatch, attack):
         with pytest.raises(LaunchError):
             current(pin, sha(record))
         return
-    change(pin.parent, nxt, "revoke")
-    with pytest.raises(LaunchError):
-        current(pin, sha(nxt))
-    with pytest.raises(LaunchError):
-        change(pin.parent, nxt, "resume")
 
 
 def test_reserved_mapping_even_without_compute(tmp_path):
@@ -89,3 +85,18 @@ def test_reserved_mapping_even_without_compute(tmp_path):
                                       "ns_id 2 identify 0 root_tgid 99 dev_num 1\nlogic id\n0 1\n")
     assert eligible(tmp_path, 0)
     assert not eligible(tmp_path, 1) and not eligible(tmp_path, 2)
+
+
+def test_verified_copy_no_extra_order(tmp_path):
+    record = example()
+    root = tmp_path.resolve()/"research"
+    root.mkdir()
+    old = apply(root, record)
+    assert old["action"] == "register"
+    nxt = deepcopy(record)
+    nxt["budget"]["prior_trials"] = 1
+    with pytest.raises(LaunchError):
+        apply(root, nxt)
+    closing = dict(authorization=sha(record), generation=sha(old), pending=0, closed=True,
+                   totals=initial(nxt), snapshot="f"*64)
+    assert apply(root, nxt, closing=closing)["action"] == "advance"

@@ -191,10 +191,22 @@ def test_disable_after_grant(pool):
     from launcher.core import LaunchError
     cpu, a, _ = pool
     ticket, grant = _grant(pool)
-    cpu.pin.with_name("revoked").touch()
+    cpu.pin.with_name("2").touch()
     with pytest.raises(LaunchError):
         d._execute(a, ticket, grant)
     with c.ledger(cpu, single=True) as (book, commit):
         with pytest.raises(LaunchError):
             d._tick(cpu, book, commit)
     assert not a.logs
+
+
+@pytest.mark.parametrize("body", ['{"order":"listed","backoff":0}', '{"order":"listed","backoff":true}',
+                                  '{"order":"shell","backoff":2}', '{"order":"listed","backoff":3,"cards":8}'])
+def test_queue_limit(tmp_path, monkeypatch, body):
+    monkeypatch.setattr(d, "__file__", str(tmp_path/"dispatch.py"))
+    path = tmp_path/"queue.json"
+    path.write_text('{"order":"reverse","backoff":5}')
+    assert d._queue()["order"] == "reverse"
+    path.write_text(body)
+    with pytest.raises(schema.Blocked):
+        d._queue()

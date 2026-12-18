@@ -42,7 +42,7 @@ def audit(tmp_path, monkeypatch):
     for name in ("suite", "negative", "isolation", "ascend", "storage", "replay"):
         (root/"tests"/name).write_text(name)
         evidence[name] = hashlib.sha256(name.encode()).hexdigest()
-    request = dict(**scope, base=base, candidate=head, author=15, revision=1, contract="1.2",
+    request = dict(**scope, base=base, candidate=head, author=15, revision=1, contract="1.3",
                    tree=git("merge-tree", "--write-tree", base, head), tests=g.fingerprint(evidence))
     result = g.inspect(repo, policy, request, evidence)
     decision = dict(result, policy=g.fingerprint(policy), verdict="pass")
@@ -107,3 +107,63 @@ def test_refuse(audit, attack):
         request["goal"] = "0"*64
     with pytest.raises(ValueError):
         g.inspect(repo, policy, request, evidence)
+
+
+def test_platform_binding(audit):
+    root, repo, policy, request, evidence, git, _ = audit
+    git("merge", "--squash", "candidate")
+    git("commit", "-qm", "merged")
+    tip = git("rev-parse", "HEAD")
+    proof = dict(request=g.fingerprint(request), policy=g.fingerprint(policy), merged=tip,
+                 base=request["base"], head=request["candidate"], dismiss_stale=True,
+                 strict=True, checks_head=request["candidate"])
+    assert g.inspect(repo, policy, request, evidence, merged=tip, platform=proof)["tier"] == "full"
+    for key in proof:
+        with pytest.raises(ValueError):
+            g.inspect(repo, policy, request, evidence, merged=tip, platform=dict(proof, **{key: False}))
+
+
+@pytest.mark.parametrize("variant", ["queue", "comment", "logic", "gate"])
+def test_tiers(audit, variant):
+    root, repo, policy, request, evidence, git, _ = audit
+    git("merge", "--ff-only", "candidate")
+    queue = repo/"launcher/queue.json"
+    queue.write_text('{"order":"listed","backoff":10}')
+    module = repo/"launcher/core.py"
+    module.write_text("a = 1\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    request["base"] = git("rev-parse", "HEAD")
+    git("checkout", "-qB", "candidate")
+    policy["ordinary"] = ["launcher/queue.json"]
+    policy["classes"] = request["classes"] = g.fingerprint(policy["ordinary"])
+    policy["equivalent"] = ["launcher/core.py", "tools/release_gate.py"]
+    if variant == "queue":
+        queue.write_text('{"order":"reverse","backoff":10}')
+    else:
+        request["revision"] = 2
+        (repo/"launcher/revision.py").write_text('"""受保护版本"""\nREVISION = 2\n')
+        module.write_text("a = 2\n" if variant == "logic" else "a = 1  # 仅注释\n")
+        if variant == "gate":
+            (repo/"tools").mkdir()
+            (repo/"tools/release_gate.py").write_text("# 不能自批\n")
+    git("add", ".")
+    git("commit", "-qm", "next")
+    request.update(candidate=git("rev-parse", "HEAD"), tree=git("rev-parse", "HEAD^{tree}"))
+    result = g.inspect(repo, policy, request, evidence)
+    assert result["tier"] == {"comment": "equivalent", "queue": "ordinary"}.get(variant, "full")
+    if variant == "comment":
+        for name, value in (("policy", policy), ("request", request)):
+            (root/(name+".json")).write_bytes(g.core_bytes(value))
+        outcome = dict(request=result["request"], policy=g.fingerprint(policy), tests=request["tests"],
+                       verdict="pass", all_samples=True, baseline=request["base"], candidate=request["candidate"],
+                       inputs="c"*64, baseline_output="d"*64, candidate_output="d"*64)
+        path = root/"equivalent.json"
+        path.write_bytes(g.core_bytes(outcome))
+        assert g.gate(repo, root)["tier"] == "equivalent"
+        path.write_bytes(g.core_bytes(dict(outcome, candidate_output="f"*64)))
+        with pytest.raises(ValueError, match="全量审计"):
+            g.gate(repo, root)
+    if variant in ("logic", "gate"):
+        with pytest.raises(ValueError):
+            g.inspect(repo, policy, dict(request, kind="equivalent"), evidence)

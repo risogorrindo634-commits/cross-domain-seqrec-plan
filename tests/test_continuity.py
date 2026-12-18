@@ -48,20 +48,19 @@ def test_rollover(tmp_path, monkeypatch):
         commit()
         charge(ctx, book)
         commit()
-        for _ in range(2):
-            pause = change(control, a, "pause")
-            dispatch._tick(ctx, book, commit)
-            name = "closing-"+digest(pause)
-            closing = dispatch._message(ctx, name)
-            assert closing == read(ctx.paths["inbox"]/(name+".json"))
-            assert closing["snapshot"] == digest(book)
-            b = example("B", closing["totals"])
-            if not _:
-                stale = closing
-                change(control, a, "resume")
+        with pytest.raises(BlockingIOError):
+            dispatch._close(ctx)
+    # 直接停进程、原账重开，没有暂停、恢复审批。
+    with campaign.ledger(ctx, single=True) as (book, commit):
+        assert book["trials"] == 1
+    name = dispatch._close(ctx)["receipt"]
+    closing = dispatch._message(ctx, name)
+    assert closing == read(ctx.paths["inbox"]/(name+".json"))
+    assert closing["snapshot"] == digest(book)
+    b = example("B", closing["totals"])
     assert closing["totals"] == dict(rounds=1, trials=1, card_hours=.01, queries=2)
     with pytest.raises(LaunchError):
-        change(control, b, "advance", stale)
+        change(control, b, "advance", dict(closing, generation="0"*64))
     change(control, b, "advance", closing, stage=True)
     with pytest.raises(LaunchError):
         current(ctx.pin, sha(a))
@@ -74,49 +73,23 @@ def test_rollover(tmp_path, monkeypatch):
         charge(nxt, book)
         commit()
         assert (book["trials"], book["hours"], book["queries"]) == (2, .02, 4)
-    change(control, b, "revoke", stage=True)
-    with pytest.raises(LaunchError):
-        current(ctx.pin, sha(b))
-    with pytest.raises(LaunchError):
-        change(control, b, "pause")
-    (control/"revoked").touch()
-    change(control, b, "revoke")
-    with pytest.raises(LaunchError):
-        current(ctx.pin, sha(b))
 
 
-def test_revoke_two_nodes(tmp_path, monkeypatch):
-    """先让一个端点暂时落后，核对预写屏障与真实工作入口拒绝旧票。"""
+def test_pending_on_restart(tmp_path, monkeypatch):
     monkeypatch.setattr("launcher.intake._trusted", lambda p: p.read_bytes())
-    record = example()
-    roots = [tmp_path.resolve()/str(i) for i in range(2)]
-    for root in roots:
-        root.mkdir()
-        control = root/"synthetic"
-        change(control, record, "register")
-    events = []
-    for i, root in enumerate(roots):
-        control = root/"synthetic"
-        assert current(control/"active", sha(record))
-        events.append(change(control, record, "revoke", stage=True))
-        with pytest.raises(LaunchError):
-            current(control/"active", sha(record))
-        if i == 0:
-            assert current(roots[1]/"synthetic/active", sha(record))
-    assert events[0] == events[1]
-    for root in roots:
-        control = root/"synthetic"
-        change(control, record, "revoke")
-        ctx = setup(root, record, True)
-        ctx.pin = control/"active"
-        ctx.backend = "cpu"
-        ctx.worker = dict(host="fixture", slot="cpu")
-        ctx.tune["jobs"][0]["backend"] = "cpu"
-        with campaign.ledger(ctx, single=True) as (book, commit):
-            r = campaign.claim(ctx, book)
-            commit()
-            grant = dict(reservation=r, pair=book["proposal"]["pair"])
-            dispatch.service._signed(ctx, "grant-"+r["ticket"], grant)
-            with pytest.raises(LaunchError, match="授权"):
-                dispatch._execute(ctx, r["ticket"], dispatch._message(ctx, "grant-"+r["ticket"]))
-            assert dispatch._message(ctx, "decision-"+r["ticket"]) is None
+    root = tmp_path.resolve()
+    a = example()
+    change(root/"synthetic", a, "register")
+    ctx = setup(root, a, True)
+    ctx.pin = root/"synthetic/active"
+    with campaign.ledger(ctx, single=True) as (book, commit):
+        reservation = campaign.claim(ctx, book)
+        commit()
+    with pytest.raises(Blocked, match="尚未完成核账"):
+        dispatch._close(ctx)
+    with campaign.ledger(ctx, single=True) as (book, commit):
+        assert list(book["pending"].values()) == [reservation]
+        assert book["trials"] == 1 and campaign.claim(ctx, book) is None
+        campaign.settle(ctx, book, reservation, dict(card_hours=.01, exit_code=0))
+        commit()
+    assert dispatch._close(ctx)["state"] == "closed"
