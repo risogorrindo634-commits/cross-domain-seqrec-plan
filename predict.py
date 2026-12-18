@@ -161,7 +161,22 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     # 1. 清单先读、先核 sha256（02 §2.2、01 §8）。它决定了要给谁打分。
-    eval_users = load_eval_users(meta, ledger.source_of(meta), args.task)
+    source = ledger.source_of(meta)
+    spec = meta.tasks[args.task].eval_users
+    if spec is None:
+        # 01§5：投影不带总体统计。文件由视图回执绑定，ID 摘要由独立端与预登记值再核对。
+        if not prepared:
+            raise PredictError("01§8：缺少推理视图回执")
+        frame = source.eval_users(args.task)
+        if frame is None or list(frame) != ["user_id"] or frame.user_id.isna().any():
+            raise PredictError("01§8：应评名单缺失或格式错误")
+        eval_users = [str(u).strip() for u in frame.user_id]
+        if not all(eval_users) or len(set(eval_users)) != len(eval_users):
+            raise PredictError("01§8：清单用户为空或重复")
+        roster = {"sha256": source.eval_users_sha256(args.task)}
+    else:
+        eval_users = load_eval_users(meta, source, args.task)
+        roster = dict(file=spec.file, source=spec.source, sha256=spec.sha256)
 
     if "estimator" in config_payload:
         from gbdt.control import predict_control
@@ -212,11 +227,7 @@ def main(argv: list[str] | None = None) -> int:
         # 03 §1：模型 data_usage 中最晚的截止期。
         "model_latest_cutoff": latest_cutoff_in(data_usage),
         "model_dataset": config_payload.get("panel"),
-        "eval_users": {
-            "file": meta.tasks[args.task].eval_users.file,
-            "source": meta.tasks[args.task].eval_users.source,
-            "sha256": meta.tasks[args.task].eval_users.sha256,
-        },
+        "eval_users": roster,
         "device": str(device),
         "result_file": RESULT_FILE,
     }

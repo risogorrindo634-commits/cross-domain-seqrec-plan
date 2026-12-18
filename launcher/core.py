@@ -218,7 +218,7 @@ def panel_mounts(view: Path, role: Literal["train", "inference"], *, task: str |
     """
     if view.is_symlink() or not view.is_dir():
         raise LaunchError(f"01§4：{view} 不是面板目录")
-    meta = PanelMeta.load(view)
+    meta = PanelMeta.load(view, allow_view=True)
     try:
         ok = verify_view(view, meta.panel_id, role)
     except ValueError as exc:
@@ -424,6 +424,11 @@ def _seal(out: Path) -> None:
 
 def launch(req: LaunchRequest, *, root: Path | None = None) -> dict[str, Any]:
     """经启动器运行一次 train 或 predict，返回签好名的读取记录。子进程失败也返回记录。"""
+    return _launch(req, root=root)
+
+
+def _launch(req, *, root=None, sandbox=None):
+    """03§1.1：仅独立服务持有隔离执行器，公开入口不接受计费或执行覆盖。"""
     root = integrity.repo_root() if root is None else root
     # 子进程的工作目录是 --out，所以全部路径先变成绝对路径（不解析符号链接，符号链接另有检查）。
     absolute = lambda p: None if p is None else Path(os.path.abspath(p))  # noqa: E731
@@ -465,9 +470,12 @@ def launch(req: LaunchRequest, *, root: Path | None = None) -> dict[str, Any]:
     req.out.mkdir(parents=True, exist_ok=True)
     started = datetime.now(timezone.utc).isoformat(timespec="seconds")
     t0 = time.monotonic()
-    proc = subprocess.run(_command(req, root, extra_args), cwd=req.out, check=False)
+    cmd = _command(req, root, extra_args)
+    devices = req.devices if sandbox is None else sandbox.devices
+    proc = (subprocess.run(cmd, cwd=req.out, check=False) if sandbox is None
+            else sandbox.run(cmd, req, root))
     wall = time.monotonic() - t0
-    card_hours = round(req.devices * wall / 3600.0, 6)
+    card_hours = round(devices * wall / 3600.0, 6)
 
     # 03§4.2：只要启动过 train，不论产物校验是否异常，都必须在登记目录记下本次试验和卡时。
     trial_recorded = False
@@ -501,7 +509,7 @@ def launch(req: LaunchRequest, *, root: Path | None = None) -> dict[str, Any]:
             "question_id": req.question_id,
             "task": req.task,
             "seed": req.seed,
-            "devices": req.devices,
+            "devices": devices,
             "extra_args": extra_args,
             "code_sha256": code_before,
             "recipe_sha256": recipe_before,

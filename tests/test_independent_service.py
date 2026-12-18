@@ -1,0 +1,320 @@
+"""00§5、03§4.2：只在临时目录模拟设备与独立账号，图、投递、登记、选参和核账走真实接口。"""
+
+import hashlib
+from types import SimpleNamespace
+import time
+
+import pytest
+
+from launcher import core, round_jobs, round_service, service
+from launcher.sandbox import Sandbox
+from rsi import handoff, schema, study
+from test_m9_projections import _study_params
+
+
+@pytest.fixture
+def case(tmp_path, monkeypatch):
+    base = tmp_path.resolve()
+    settings, _, _ = _study_params(base)
+    graph = study.build(**settings)
+    paths = {k: base / k for k in ("state", "work", "inbox", "evidence", "catalog", "trust", "ledger")}
+    paths.update(code=settings["code"], views=settings["views"])
+    for k in ("evidence", "catalog"):
+        schema.save(paths[k], settings[k])
+    for k in ("inbox", "state", "work"):
+        paths[k].mkdir()
+    key = base / "key"
+    key.write_bytes(b"x"*32)
+    key.chmod(0o600)
+    release = dict(env_id="a"*64, protected_sha256="b"*64, version="0000000-1", protected_version="rc")
+    permit = dict(schema_version="m9-allocation-v1", scope="development", include_vq=False, **release,
+                  authorization_sha256="c"*64, round_id=graph["round_id"], study_sha256=graph["study_sha256"],
+                  max_card_hours=graph["max_card_hours"])
+    ctx = SimpleNamespace(paths=paths, settings=settings, permit=permit, tune=graph, key=key, logs={}, queries=[],
+                          record=dict(**release, site=dict(seconds=120), expires=int(time.time())+10000))
+    monkeypatch.setattr(handoff, "_immutable", lambda p: None)
+    monkeypatch.setattr(handoff, "_external", lambda *a: dict(**release, test_only=False))
+
+    def execute(ctx, job, seconds):
+        req = round_jobs.request(ctx, job)
+        assert req.formal and req.question_id not in ctx.logs and 0 < seconds <= 120
+        assert len(req.panels) == (5 if job["role"] == "train" else 1)
+        parents = [dict(record_sha256=core.record_digest(ctx.logs[job["model"]]))] if job["model"] else []
+        log = dict(run_id="r"+req.question_id, exit_code=0, parents=parents,
+                   card_hours=0 if job["backend"] == "cpu" else 0.01)
+        ctx.logs[req.question_id] = log
+        return log
+
+    def inspect(ctx, job):
+        return ctx.logs[job["fingerprint"]], dict(anchors=[], training_population={}, val_split=dict(sha256="d"*64),
+                                                  metrics=dict(val_auc=0.65))
+
+    def evaluate(ctx, q, *args):
+        assert (paths["state"] / ("query-" + q["request_sha256"] + ".json")).is_file()
+        ctx.queries.append(q)
+        return dict(judgement=dict(expect="更高", verdict="证据不足", direction="证据不足", n_pairs=3, delta=0.002,
+                                   sigma0=0.001, threshold=0.003, mean_d_auc=0.0001, mean_d_ap=0.0))
+
+    monkeypatch.setattr(round_jobs.ParquetSource, "eval_users_sha256",
+                        lambda self, task: next(r["eval_users_sha256"] for r in settings["catalog"]["views"]
+                                                if r["anchor"] == self.root.name))
+    monkeypatch.setattr(round_jobs, "execute", execute)
+    monkeypatch.setattr(round_jobs, "inspect", inspect)
+    monkeypatch.setattr(round_jobs, "evaluate", evaluate)
+    ctx.host = lambda: handoff.advance(**{k: v for k, v in paths.items() if k != "state"})
+    assert round_service._step(ctx)["state"] == "awaiting_tune"
+    assert ctx.host()["state"] == "awaiting_tune"
+    return ctx
+
+
+def test_complete_and_replay(case):
+    assert round_service._step(case)["state"] == "awaiting_study"
+    assert len(case.logs) == 24 and not case.queries
+    assert case.host()["state"] == "awaiting_study"
+    for _ in range(2):
+        assert round_service._step(case)["state"] == "delivered"
+        result = case.host()
+        assert result["state"] == "draft_checked" and not result["training_authorized"]
+        assert result["usage"]["trials"] == 30 and result["usage"]["predictions"] == 18
+        assert len(case.logs) == 48 and len(case.queries) == 6
+
+
+@pytest.mark.parametrize("attack", ["extra", "budget", "early", "lost", "interrupted", "link"])
+def test_refuse_changed_or_missing_requests(case, attack):
+    path = case.paths["work"] / "tune.json"
+    req = schema.read(path)
+    if attack == "extra":
+        req["graph"]["jobs"][0]["command"] = "other"
+        schema.save(path, req, replace=True)
+    if attack == "budget":
+        req["graph"]["max_card_hours"] = 100
+        schema.save(path, req, replace=True)
+    if attack == "early":
+        schema.save(path.with_name("study.json"), {})
+    if attack == "lost":
+        round_service._step(case)
+        (case.paths["inbox"] / "tune-response.json").unlink()
+    if attack == "interrupted":
+        round_service._signed(case, "tune", req)
+    if attack == "link":
+        path.rename(path.with_suffix(".other"))
+        path.symlink_to(path.with_suffix(".other"))
+    with pytest.raises(schema.Blocked):
+        round_service._step(case)
+    assert len(case.logs) == (24 if attack == "lost" else 0)
+
+
+@pytest.mark.parametrize("fault", ["timeout", "expiry", "overrun"])
+def test_failures_are_terminal(case, monkeypatch, fault):
+    first = round_jobs.execute
+    if fault == "expiry":
+        case.record["expires"] = 0
+    if fault == "overrun":
+        round_service._step(case)
+        case.host()
+
+    def fail(*args):
+        record = first(*args)
+        if fault == "overrun":
+            record["card_hours"] = 100
+        else:
+            record["exit_code"] = 124
+        return record
+
+    monkeypatch.setattr(round_jobs, "execute", fail)
+    for _ in range(2):
+        result = round_service._step(case)
+        assert result["state"] == "blocked"
+        assert result["code"] == dict(timeout="TIMEOUT", expiry="POLICY_BLOCKED", overrun="BUDGET_EXCEEDED")[fault]
+        assert len(case.logs) == dict(timeout=1, expiry=0, overrun=25)[fault]
+        assert not case.queries
+
+
+def test_approval_signature_and_key_separation(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    auth, key, approval = [root / k for k in ("auth", "key", "approval")]
+    for index, path in enumerate((auth, key)):
+        path.write_bytes(bytes([index])*32)
+        path.chmod(0o600)
+    data = dict(key_sha256=schema.file_hash(key))
+    data["signature"] = core.sign(data, auth.read_bytes())
+    schema.save(approval, data)
+    with pytest.raises(core.LaunchError):
+        service.verify(approval, auth, key)
+    monkeypatch.setattr(service.os, "geteuid", lambda: -1)
+    monkeypatch.setattr(service.os, "access", lambda *args: False)
+    assert service.verify(approval, auth, key) == data
+    schema.save(approval, dict(data, slot=3), replace=True)
+    with pytest.raises(core.LaunchError):
+        service.verify(approval, auth, key)
+
+
+@pytest.mark.parametrize("devices", [0, 1])
+def test_private_mounts_and_device_selection(case, tmp_path, devices):
+    program = tmp_path / "bwrap"
+    program.write_bytes(b"")
+    site = dict(bwrap=str(program), bwrap_sha256=hashlib.sha256(b"").hexdigest(), slot=2,
+                runtime=[], env={}, dev="/dev", proc="/proc")
+    sandbox = Sandbox(site, devices, 10, case.record["expires"])
+    req = round_jobs.request(case, case.tune["jobs"][0])
+    cmd = sandbox.command(["python"], req, case.paths["code"])
+    assert ("--dev-bind" in cmd) == bool(devices)
+    assert str(req.key) not in cmd and str(req.registry) not in cmd
+    assert "--unshare-all" in cmd and "--clearenv" in cmd and cmd.count("--bind") == 1
+    site["env"]["LD_PRELOAD"] = "forbidden"
+    with pytest.raises(core.LaunchError):
+        sandbox.command([], req, case.paths["code"])
+
+
+def test_projected_meta_never_substitutes_full_meta(case):
+    from panel_io.meta import MetaError, PanelMeta
+    from ledger.usage import UsageLedger
+    row = case.settings["catalog"]["views"][0]
+    view = case.paths["views"] / row["anchor"]
+    assert UsageLedger().register(view).tasks[round_jobs.TASK].eval_users is None
+    with pytest.raises(MetaError):
+        PanelMeta.load(view)
+    raw = schema.read(view / "meta.json")
+    raw["tasks"][0]["positive_rate"] = 0.5
+    schema.save(view / "meta.json", raw, replace=True)
+    with pytest.raises(MetaError, match="任务统计"):
+        UsageLedger().register(view)
+
+
+@pytest.mark.parametrize("attack", ["correct", "changed", "duplicate", "train", "missing_class"])
+def test_vault_bound_to_panel(attack):
+    import pandas as pd
+    from evaluator.development_vault import _verify_test
+    data = pd.DataFrame(dict(user_id=["b", "a"], split=["test", "test"], task=pd.Series([1, 0], dtype="Int8")))
+    expected = dict(n=2, sha256=hashlib.sha256(b'["a",0]\n["b",1]\n').hexdigest())
+    if attack == "correct":
+        _verify_test(data, "task", expected)
+        return
+    if attack == "duplicate":
+        data.loc[1, "user_id"] = "b"
+    elif attack == "train":
+        data.loc[0, "split"] = "train"
+    elif attack == "missing_class":
+        data.loc[0, "task"] = 0
+    else:
+        expected["sha256"] = "0"*64
+    with pytest.raises(ValueError, match="标签库"):
+        _verify_test(data, "task", expected)
+
+
+def test_cpu_projected_training_and_separate_vault(tmp_path, monkeypatch):
+    """真实合成 parquet、CPU 树训练、推理与独立校验。测试进程不冒充正式沙箱。"""
+    import subprocess
+    import pandas as pd
+    pytest.importorskip("torch")
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("safetensors")
+    pytest.importorskip("pyarrow")
+    from evaluator.development_vault import validated
+    from panel_io.synth import SynthConfig, make_panel
+    from panel_io.views import manifest
+    from rsi.first_round import tree_recipe
+
+    root = tmp_path.resolve()
+    task = round_jobs.TASK
+    vault = root / "vault" / "J1"
+    vault.mkdir(parents=True)
+    panels = []
+    for name, end in (("A01", 11), ("A02", 19), ("J1", 23)):
+        view = root / "views" / name
+        panel = root / "panels" / name
+        data = make_panel(SynthConfig(n_users=480, anchor=name, feature_start=end-11, dataset="yambda_5b",
+                                      contract_version="1.1", tasks=(task,), n_static_numeric=0, n_static_enum=0))
+        data.meta_json.update(fitted=[], schema_version="panel-2")
+        train = data.labels[data.labels.split == "train"].copy()
+        held = data.labels[data.labels.split == "test"].copy()
+        train[task] = train[task].astype("Int8")
+        held[task] = held[task].astype("Int8")
+        data.labels = train
+        if name == "J1":
+            held.to_parquet(vault / "test_labels.parquet", index=False)
+            values = held.dropna(subset=[task]).sort_values("user_id")
+            raw = b"".join(schema.canonical([u, int(y)]) + b"\n" for u, y in zip(values.user_id, values[task]))
+            data.meta_json["tasks"][0]["test_labels"] = dict(n=len(values), sha256=hashlib.sha256(raw).hexdigest())
+            data.write(panel)
+            data.labels = None
+        else:
+            panels.append(view)
+            data.eval_users.clear()
+        data.meta_json["tasks"] = [{k: t[k] for k in ("name", "label_start", "label_end", "available_at")}
+                                   for t in data.meta_json["tasks"]]
+        data.write(view)
+        schema.save(view / "receipt.json", dict(files=manifest(view), validated="yambda_5b/"+name,
+                                                 role="inference" if name == "J1" else "train"))
+    key = root / "key"
+    key.write_bytes(b"s"*32)
+    key.chmod(0o600)
+    common = dict(key=key, task=task, registry=root / "registry", extra_args=["--quiet"])
+    recipe = root / "tree.json"
+    schema.save(recipe, dict(tree_recipe("history", 31), rounds=5, threads=1, min_data_in_leaf=8))
+    fit = core.LaunchRequest(role="train", panels=panels, out=root / "model", recipe=recipe, seed=17, **common)
+    pred = core.LaunchRequest(role="predict", panels=[view], out=root / "scores", model=fit.out, **common)
+    monkeypatch.setattr(Sandbox, "run", lambda self, cmd, req, code: subprocess.run(cmd, cwd=req.out, check=False))
+    for req in (fit, pred):
+        log = core._launch(req, sandbox=Sandbox({}, 0, 120, int(time.time())+120))
+        assert log["exit_code"] == log["devices"] == log["card_hours"] == 0
+        assert core.verify_access_log(req.out, core.read_key(key), req.registry) == log
+    frozen = schema.digest(dict(panel=manifest(panel), vault=core.tree_digests(vault)))
+    visible = schema.read(view / "receipt.json")["files"]
+    with pytest.raises(ValueError, match="标签库"):
+        validated(panel, vault, task, "0"*64, visible)
+    meta, src = validated(panel, vault, task, frozen, visible)
+    assert set(src.labels().split) == {"test"}
+    assert schema.read(pred.out / "predict_report.json")["eval_users"]["sha256"] == meta.tasks[task].eval_users.sha256
+    assert not (view / "labels.parquet").exists()
+
+
+def test_planner_byte_pinning_and_no_import_sidecars(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    schema.save(root / "rsi" / "__init__.py", b"")
+    expected = schema.digest(core.tree_digests(root))
+    monkeypatch.setattr(service.os, "access", lambda *a: False)
+    service.planner(root, expected)
+    schema.save(root / "rsi" / "__init__.py", b"# 1\n", replace=True)
+    with pytest.raises(core.LaunchError):
+        service.planner(root, expected)
+    schema.save(root / "rsi" / "other.so", b"")
+    with pytest.raises(core.LaunchError):
+        service.planner(root, schema.digest(core.tree_digests(root)))
+
+
+def test_preflight_reconstructs_release_and_rejects_test_package(case, monkeypatch, tmp_path):
+    from rsi import guard
+    base = tmp_path.resolve()
+    paths = {k: v for k, v in case.paths.items() if k != "ledger"}
+    paths.update({k: base / k for k in ("planner", "truth", "vault", "acceptance")})
+    paths["state"].chmod(0o700)
+    paths["inbox"].chmod(0o750)
+    args = SimpleNamespace(key=case.key, authority=base / "authority", approval=base / "approval")
+    program = base / "isolation"
+    program.write_bytes(b"")
+    runtime = base / "runtime"
+    runtime.mkdir()
+    p = case.permit
+    release = {k: p[k] for k in ("env_id", "protected_sha256", "protected_version", "version")}
+    schema.save(paths["acceptance"], dict(env_id=p["env_id"], protected_sha256=p["protected_sha256"],
+                study_sha256=p["study_sha256"], isolation=True, canaries=True, reproducibility=True, exclusive_slot=0))
+    record = dict(**release, schema_version="m9-independent-first-v1", signature="d"*64, key_sha256="e"*64,
+                  paths={k: str(v) for k, v in paths.items()}, round_id=p["round_id"], study_sha256=p["study_sha256"],
+                  max_card_hours=p["max_card_hours"], memory_bytes=1000, expires=case.record["expires"],
+                  planner_sha256="d"*64, acceptance_sha256=schema.file_hash(paths["acceptance"]),
+                  site=dict(runtime=[str(runtime)], bwrap=str(program), bwrap_sha256=schema.file_hash(program),
+                            dev="/dev", proc="/proc", env={}, slot=0, seconds=30),
+                  truth_sha256={r["anchor"]: "f"*64 for r in case.settings["catalog"]["views"][-2:]})
+    monkeypatch.setattr(guard, "SOURCE", paths["planner"])
+    monkeypatch.setattr(round_service.os, "access", lambda *a: False)
+    monkeypatch.setattr(round_service.integrity, "_detect_npu", lambda: "设备")
+    monkeypatch.setattr(round_service.integrity, "_detect_cann", lambda: "8.5.2")
+    assert round_service._prepare(record, args).tune == case.tune
+    with pytest.raises(schema.Blocked):
+        round_service._prepare(dict(record, study_sha256="0"*64), args)
+    with pytest.raises(schema.Blocked):
+        round_service._prepare(dict(record, site=dict(record["site"], runtime=[str(paths["state"])])), args)
+    monkeypatch.setattr(handoff, "_external", lambda *a: dict(release, test_only=True))
+    with pytest.raises(schema.Blocked, match="验收包"):
+        round_service._prepare(record, args)
