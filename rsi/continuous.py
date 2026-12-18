@@ -17,6 +17,28 @@ GRID = (
 )
 
 
+def _search(history, best):
+    """04§3：先探索未试因素，再按相对父代的最弱期改善排序。相同时优先便宜的实验。"""
+    axes = (("model", "residual", ("gated", "plain", "off")), GRID[3],
+            ("model", "hinge", (False, True)), *GRID[:3], *GRID[4:])
+    parents = {r["graph"]: r for r in history}
+    observations = {}
+    for row in history[1:]:
+        section, field, _ = row["proposal"]["change"]
+        parent = parents[row["proposal"]["parent"]]
+        observations.setdefault((section, field), []).append(
+            (row["floor"] - parent["floor"], -row["own_hours"]))
+
+    def priority(axis):
+        trials = observations.get(axis[:2], [])
+        return (len(trials), *max(trials, default=(0, 0)))
+
+    # 如果专家路由在某一期削弱了主臂，先检验时间层，保持两臂的路由差异不变。
+    if best["moe_floor"] <= 0:
+        axes = (axes[1], axes[0], *axes[2:])
+    return sorted(axes, key=priority)
+
+
 def propose(code, history):
     """只使用已核账的开发反馈。以双期、双树中最弱的一项作搜索排序，不作晋级判定。"""
     if not history:
@@ -24,12 +46,19 @@ def propose(code, history):
         return dict(pair=pair, parent=None, change="moe", feedback=None)
     best = max(history, key=lambda row: row["floor"])
     seen = {digest(row["proposal"]["pair"]) for row in history}
-    for offset in range(len(GRID)):
-        section, field, values = GRID[(len(history)-1+offset) % len(GRID)]
+    start = (len(history)-1) % len(GRID)
+    axes = _search(history, best) if "moe_floor" in best else GRID[start:] + GRID[:start]
+    for section, field, values in axes:
         for value in values:
+            original = best["proposal"]["pair"][first_round.NETWORKS[0]][section]
+            if original.get(field, "off") == value:
+                continue
             pair = deepcopy(best["proposal"]["pair"])
             for arm in pair.values():
-                arm[section][field] = value
+                if field == "residual" and value == "off":
+                    arm[section].pop(field, None)
+                else:
+                    arm[section][field] = value
                 recipe(arm)
             if digest(pair) not in seen:
                 return dict(pair=pair, parent=best["graph"], change=[section, field, value],

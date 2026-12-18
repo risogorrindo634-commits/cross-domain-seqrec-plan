@@ -54,9 +54,14 @@ def main():
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--preflight", action="store_true",
                         help="00§5、03§1.1：只核验首轮材料与隔离设备，不投递、不登记、不训练")
-    parser.add_argument("--slot", type=int, help="03§4：连续服务使用的本机获批物理卡号")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cpu", dest="slot", action="store_const", const="cpu")
+    mode.add_argument("--schedule", action="store_true")
+    mode.add_argument("--slot", type=int, help="03§4：连续服务使用的本机获批物理卡号")
     parser.add_argument("--wait-seconds", type=int, default=0, help="03§4：等待审批和本机租约的总秒数")
     args = parser.parse_args()
+    if args.schedule:
+        args.slot = "cpu"
     try:
         if not sys.flags.isolated or os.geteuid() == 0 or "rsi" in sys.modules:
             raise core.LaunchError("00§5：需要独立非特权账号与隔离解释器")
@@ -69,14 +74,18 @@ def main():
         path = Path(record["paths"]["planner"])
         planner(path, record["planner_sha256"])
         sys.path.insert(1, str(path))
-        if record.get("schema_version") == "m9-campaign-v1":
+        pool = record.get("schema_version") == "m9-campaign-v2"
+        if pool or record.get("schema_version") == "m9-campaign-v1":
+            if args.slot == "cpu" and not pool:
+                raise core.LaunchError("03§4：旧授权不允许独立 CPU 调度")
             from launcher.campaign import run
             if args.wait_seconds:
                 workers = [w for w in record["workers"]
                            if (w["host"], w["slot"]) == (os.uname().nodename, args.slot)]
                 if len(workers) != 1:
                     raise core.LaunchError("03§4：未批准的本机卡位")
-                wait_for(Path(workers[0]["lease"]), deadline, expires=record["template"]["expires"])
+                item = "acceptance" if pool else "lease"
+                wait_for(Path(workers[0][item]), deadline, expires=record["template"]["expires"])
             result = run(record, args)
         else:
             if args.slot is not None:
