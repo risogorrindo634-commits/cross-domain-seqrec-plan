@@ -19,13 +19,26 @@ def verify(approval, authority, key):
     if (any(p != p.resolve() or p.stat().st_nlink != 1 for p in (approval, authority, key))
             or os.access(approval, os.W_OK) or approval.stat().st_uid == os.geteuid()):
         raise core.LaunchError("00§5：审批必须由独立账号只读投递")
-    secret = core.read_key(authority)
     raw = approval.read_bytes()
     record = json.loads(raw)
-    if (raw != core.canonical(record) + b"\n" or not hmac.compare_digest(record["signature"], core.sign(record, secret))
-            or secret == core.read_key(key) or record["key_sha256"] != hashlib.sha256(core.read_key(key)).hexdigest()):
-        raise core.LaunchError("00§5：审批签名或独立回执密钥不符")
+    if (raw != core.canonical(record) + b"\n"
+            or record["key_sha256"] != hashlib.sha256(core.read_key(key)).hexdigest()):
+        raise core.LaunchError("00§5：审批格式或独立回执密钥不符")
+    if record.get("schema_version") == "m9-campaign-v2":
+        # 00§4：审批密钥只留在签发端。部署方钉住含签名的完整授权，执行端不能替换。
+        check_pin(authority, hashlib.sha256(raw[:-1]).hexdigest())
+    else:
+        secret = core.read_key(authority)
+        if not hmac.compare_digest(record["signature"], core.sign(record, secret)) or secret == core.read_key(key):
+            raise core.LaunchError("00§5：审批签名或独立回执密钥不符")
     return record
+
+
+def check_pin(path, expected):
+    """00§4、03§4.2：只接收部署方在独立校验签名后投递的有效授权摘要。"""
+    from launcher.intake import _trusted
+    if not hmac.compare_digest(_trusted(path), (expected+"\n").encode()):
+        raise core.LaunchError("00§5：独立签批摘要不匹配或授权已停用")
 
 
 def planner(path, expected):
@@ -70,6 +83,7 @@ def main():
             if args.slot is None or args.wait_seconds < 0:
                 raise core.LaunchError("03§4：自动等待仅供已配置卡位的连续服务")
             wait_for(args.approval, deadline)
+            wait_for(args.authority, deadline)
         record = verify(args.approval, args.authority, args.key)
         path = Path(record["paths"]["planner"])
         planner(path, record["planner_sha256"])

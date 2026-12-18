@@ -165,7 +165,13 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     draft = schema.read(data.out/"draft.json")
     args.review.write_text(schema.digest(draft)+"\n")
     result = intake.issue(args)
-    signed = service.verify(approval, args.authority, key)
+    authority = args.authority
+    if pool:
+        authority = base / "pin"
+        authority.write_text(result["authorization_sha256"]+"\n")
+        with pytest.raises(core.LaunchError):
+            service.verify(approval, args.authority, key)
+    signed = service.verify(approval, authority, key)
     assert result["authorization_sha256"] == schema.digest(signed)
     assert intake.issue(args) == result
     assert not any(path.name == "key" for path in data.out.rglob("*"))
@@ -185,7 +191,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         return dict(state="stopped")
 
     monkeypatch.setattr(campaign, "run", execute)
-    argv = ["service", "--slot", "3", "--approval", str(approval), "--authority", str(args.authority),
+    argv = ["service", "--slot", "3", "--approval", str(approval), "--authority", str(authority),
             "--key", str(key), "--wait-seconds", "1"]
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[],

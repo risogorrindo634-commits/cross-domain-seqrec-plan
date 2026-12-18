@@ -84,6 +84,7 @@ def prepare(record, args):
     if pool:
         ctx.backend = "cpu" if args.slot == "cpu" else "npu"
         ctx.workers = workers
+        ctx.pin = args.authority
     ctx.permit["authorization_sha256"] = digest(record)
     ctx.worker, ctx.budget = worker, budget
     return ctx

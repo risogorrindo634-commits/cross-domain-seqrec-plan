@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -142,8 +143,13 @@ def issue(args):
             "03§1.1：审批密钥与记录密钥须独立")
     signed = dict(draft, signature=core.sign(draft, secret))
     require(time.time() < draft["template"]["expires"], "03§4.2：签发时预算过期")
-    _publish(out / "approval.json", signed)
-    return dict(state="issued", authorization_sha256=digest(signed))
+    approval = out / "approval.json"
+    _publish(approval, signed)
+    # 发布设施只接收成功验签后返回的整件摘要，执行器无需持有签发密钥。
+    sealed = decode(approval.read_bytes())
+    require(sealed == signed and hmac.compare_digest(sealed["signature"], core.sign(sealed, secret)),
+            "00§4：投递后签名核对失败")
+    return dict(state="issued", authorization_sha256=digest(sealed))
 
 
 def main():

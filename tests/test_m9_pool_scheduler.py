@@ -13,7 +13,10 @@ from test_m9_campaign import worker
 
 
 @pytest.fixture
-def pool(worker):
+def pool(worker, monkeypatch):
+    worker.pin = worker.key.with_name("pin")
+    worker.pin.write_text(worker.permit["authorization_sha256"]+"\n")
+    monkeypatch.setattr("launcher.intake._trusted", lambda p: p.read_bytes())
     worker.workers = [dict(host="a", slot="cpu"), dict(host="a", slot=0), dict(host="b", slot=0)]
     worker.budget.update(cards=1, rounds=1)
     nodes = []
@@ -181,3 +184,16 @@ def test_replayed_start_and_duplicate_coordinator(pool):
     with c.ledger(cpu, single=True):
         with pytest.raises(BlockingIOError), c.ledger(cpu, single=True):
             pass
+
+
+def test_disable_after_grant(pool):
+    from launcher.core import LaunchError
+    cpu, a, _ = pool
+    ticket, grant = _grant(pool)
+    cpu.pin.write_text("revoked\n")
+    with pytest.raises(LaunchError):
+        d._execute(a, ticket, grant)
+    with c.ledger(cpu, single=True) as (book, commit):
+        with pytest.raises(LaunchError):
+            d._tick(cpu, book, commit)
+    assert not a.logs

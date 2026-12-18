@@ -6,6 +6,7 @@ import os
 import time
 
 from launcher import campaign, core, round_jobs, round_service as service
+from launcher.service import check_pin
 from rsi.schema import digest, read, require, save
 
 
@@ -83,6 +84,7 @@ def _collect(ctx, book):
 def _tick(ctx, book, commit):
     _collect(ctx, book)
     if not book["stop"]:
+        check_pin(ctx.pin, ctx.permit["authorization_sha256"])
         service._alive(ctx)
         if not book["pending"] and all(j["fingerprint"] in book["done"] for j in book["graph"]["jobs"]):
             # 先登记查询再判定。评测中断时不可重新查询。
@@ -149,6 +151,7 @@ def _execute(ctx, ticket, grant):
     if not available or book["stop"] or time.time() >= r["dispatch_until"]:
         _decide(ctx, r, "cancel")
         return
+    check_pin(ctx.pin, ctx.permit["authorization_sha256"])
     if _decide(ctx, r, "start"):
         service._alive(ctx)
         ctx.pair = grant["pair"]
