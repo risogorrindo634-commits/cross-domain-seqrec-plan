@@ -33,7 +33,7 @@ def plan_hash(row: dict) -> str:
 
 
 def _sound(ok):
-    require(ok, "03§5.1：开发事件链、依赖关系或结算记录不完整，需人工对账", "PREMISE_FAILED")
+    require(ok, "03§5.1：开发事件链、依赖关系或结算记录不完整，停止发新任务，交独立执行与评测服务核账", "PREMISE_FAILED")
 
 
 def _check(row, state: dict) -> None:

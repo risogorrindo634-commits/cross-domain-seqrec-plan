@@ -17,51 +17,27 @@
 
 ## 一次性设置（研究负责人做一次）
 
-前提：本说明所在的 PR 已合入主干，三个工作流已在主干上。下面的命令里，`$REPO` 是 `owner/name`。
-
-**1. 审计用的模型密钥。** 在仓库 Settings → Secrets and variables → Actions 里新建 `ANTHROPIC_API_KEY`。这个密钥只给 `audit` 工作流用，不要放进任何文件。
-
-**2. 允许工作流提交批准评审，默认只读。**
+仓库设置只能由管理员改，Agent 会话改不了，所以这一步要你在自己的电脑上跑一次。前提是本说明所在的 PR 已合入主干。
 
 ```bash
-gh api -X PUT "repos/$REPO/actions/permissions/workflow" -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
+bash .github/setup-governance.sh <owner/repo>
 ```
 
-**3. 打开自动合并，合并后删除分支。**
+脚本做四件事，可重复运行，只收紧设置：
 
-```bash
-gh api -X PATCH "repos/$REPO" -F allow_auto_merge=true -F delete_branch_on_merge=true
-```
+1. 交互读入 `ANTHROPIC_API_KEY`，存为仓库密钥，只给 `audit` 工作流用。已设置过时，第二个参数传 `--skip-secret`。
+2. 工作流默认只读，允许提交批准评审。
+3. 打开自动合并，合并后删除分支。
+4. 主干分支保护：
+   - 必需检查 `checks`、`audit`，合并前须与主干同步（`strict`），合入结果就是受审内容（00§5.2#7@1.3）；
+   - 新提交作废已有批准；
+   - 最后一次推送须由推送者以外的人批准，起草者不能自批；
+   - 禁止强推和删除主干；
+   - 不对管理员强制，只为让你合入 `owner` 级 PR。
 
-**4. 主干分支保护。**
+**Agent 的凭据不能有管理员权限。** 这是独立性的关键。Agent 会话如果持有管理员权限或能绕过分支保护，上面的设置对它就不起作用。请确认 Agent 用的 GitHub 凭据最多只有 `contents: write` 和 `pull-requests: write`，没有 `administration`，也不在分支保护的绕过名单里。
 
-```bash
-gh api -X PUT "repos/$REPO/branches/main/protection" --input - <<'JSON'
-{
-  "required_status_checks": {"strict": true, "contexts": ["checks", "audit"]},
-  "enforce_admins": false,
-  "required_pull_request_reviews": {
-    "required_approving_review_count": 1,
-    "dismiss_stale_reviews": true,
-    "require_last_push_approval": true
-  },
-  "restrictions": null,
-  "allow_force_pushes": false,
-  "allow_deletions": false,
-  "required_conversation_resolution": true
-}
-JSON
-```
-
-这几个设置分别对应契约里的要求：
-- `strict`：合并前必须与主干同步，合入结果就是受审内容（00§5.2#7@1.3）。
-- `dismiss_stale_reviews`：新提交作废已有批准。
-- `require_last_push_approval`：最后一次推送须由推送者以外的人批准，起草者不能自批。
-- `enforce_admins: false`：只为让你以管理员身份合入 `owner` 级 PR。
-
-**5. Agent 的凭据不能有管理员权限。** 这是独立性的关键。Agent 会话如果持有管理员权限或能绕过分支保护，上面的设置对它就不起作用。请确认 Agent 用的 GitHub 凭据最多只有 `contents: write` 和 `pull-requests: write`，没有 `administration`，也不在分支保护的绕过名单里。
-
-**6. 执行端的密钥分离（在目标机上）。** 00§4 要求签批密钥、回执密钥和评测数据不落在同一个执行身份上。
+**执行端的密钥分离（在目标机上）。** 00§4 要求签批密钥、回执密钥和评测数据不落在同一个执行身份上。
 
 | 系统账号 | 能读 | 用途 |
 | --- | --- | --- |
@@ -70,6 +46,15 @@ JSON
 | `panel-eval` | 独立标签库、登记目录 | 运行 `panel-eval compare` 判定 |
 
 三个账号互相读不到对方的密钥文件，Agent 的账号一个都读不到。具体挂载和权限见 [M9-SERVICE.md](M9-SERVICE.md)。
+
+## 日常流程
+
+1. Agent 开分支、写代码和测试、开 PR，并打开自动合并。
+2. `checks` 跑完整验收，`audit` 按合并级别审计；`owner` 级直接失败，留给你合入。
+3. 两项都通过、批准仍有效、与主干同步时，GitHub 以起草者身份合入。
+4. 主干的推送事件触发 `publish`，生成外网档可信目录和来源证明。
+
+你只在 `owner` 级 PR（契约同步、工作流和合并规则）上合并一次：这类 PR 的 `audit` 检查按设计失败，用管理员身份的“不等检查直接合并”合入。
 
 ## 核对一次
 
@@ -86,3 +71,17 @@ JSON
 - **受保护改动一律全量审计。** 1.3 允许的轻量级还没有等价性闸门。
 - **外网档以外的发布不在这里。** 回网档仍由内网发布（00§5.1）。
 - **`launcher/` 还没拆出信任内核**（AGENTS.md 第八节）。
+- **外网档的 `ENV_LOCK` 记录发布机的实际环境。** 托管机只代表无卡 CPU 环境。目标是昇腾机时，在与目标一致的构建机上注册自托管 runner，并把仓库变量 `PUBLISH_RUNNER` 设为它的标签。
+- **Agent 会话目前用的是你的账号。** 它有管理员权限，能绕过分支保护，审计机器人的独立性对它不成立。要让独立性真正生效，须给 Agent 换一个不含管理员权限的身份（单独的机器人账号或 GitHub App），这一步只能你来做。
+
+## 目标机上的其他独立角色
+
+连续研究服务（M9-SERVICE.md）里还有三份由"独立方投递"的材料。按契约它们都不需要真人，但要在目标机上部署对应的自动化：
+
+| 材料 | 契约角色 | 自动化方式 |
+| --- | --- | --- |
+| `REVIEW`：冻结批次的复核摘要 | 独立审计方（00§5.1@1.3） | 目标机上的审计任务，用独立账号核对冻结快照后投递摘要 |
+| 每卡验收文件 | 独立执行与评测服务（00§4@1.3） | 部署时的验收脚本，用独立账号跑设备、隔离和金丝雀检查后投递 |
+| 独占租约 | 调度方（03§4） | 集群调度器按授权分配卡位后投递 |
+
+这三项涉及受保护的启动器协议和目标机账号，要在目标机上部署，不在本仓库的 CI 里。

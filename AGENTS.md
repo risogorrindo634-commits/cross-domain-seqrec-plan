@@ -125,7 +125,7 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 1. 开分支，分支名带里程碑号，像 `m3-train-predict-skeleton`。
 2. 写代码**和测试**。每条新的不变量配一个故意违规的反例测试，不然它只是注释。
 3. 跑上面那四条命令。
-4. 开 PR。PR 正文按仓库现有的 Before / After / How 形状写，并单列一节说清自己替方案拍的决定。
+4. 开 PR 并打开自动合并。PR 正文按仓库现有的 Before / After / How 形状写，并单列一节说清自己替方案拍的决定。自动合并只在下列闸门全部满足时生效；由起草者的身份合入，主干的推送事件才会触发 `publish`。
 5. **通过下列闸门后，PR 由分支保护自动合入主干（00§5.2#8@1.3）。** 必须走 PR，禁止自批、直接推主干或绕过分支保护。合并只更新仓库，不切换在跑任务的版本、不晋级；发布由 `publish` 工作流按合入的提交另行生成。三个工作流和一次性设置见 [GOVERNANCE.md](GOVERNANCE.md)。
 
 ### 自主发起试验
@@ -148,8 +148,8 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 | 级别 | 范围 | 谁放行 |
 | --- | --- | --- |
 | `ordinary` 普通 | 模型、配方、非受保护代码、测试和文档 | `checks` 全绿 + 审计机器人批准，自动合并 |
-| `protected` 受保护 | 受保护包（`launcher`、`evaluator`、`panel_io`、`adapters`）和 `PROTECTED_VERSION` | 同上，审计机器人按 00§5.2#2@1.3 全量审计；`PROTECTED_VERSION` 须在本 PR 内加一 |
-| `owner` 研究负责人 | `contracts/`、`.github/`、`tools/merge_scope.py`、本文件 | 研究负责人合入。契约只接受审批版原文同步（00§7）；闸门和合并规则不能由待审版本自行放行（00§5.2#10@1.3） |
+| `protected` 受保护 | 受保护包（`launcher`、`evaluator`、`panel_io`、`adapters`）、`PROTECTED_VERSION`、发布链（`tools/publish.py`、`bundle.py`、`offline.py`）、`pyproject.toml`、`tools/env_policy.py` 与 `tools/doctor.py` | 同上，审计机器人按 00§5.2#2@1.3 全量审计；`PROTECTED_VERSION` 须在本 PR 内加一 |
+| `owner` 研究负责人 | `contracts/`、`.github/`、`tools/merge_scope.py`、`tools/check.py`、本文件 | 研究负责人合入。契约只接受审批版原文同步（00§7）；闸门和合并规则不能由待审版本自行放行（00§5.2#10@1.3） |
 
 以下条件须全部满足，由分支保护强制，缺项时保留 PR：
 

@@ -2,7 +2,7 @@
 
 两个子命令：
 
-    python3 -m tools.publish external --repo . --rev <提交> --protected-version <版本> --out <可信目录> [--code-out <代码包>]
+    python3 -m tools.publish external --repo . --rev <提交> --out <可信目录> [--protected-version <版本>] [--code-out <代码包>]
     python3 -m tools.publish devlock --out <开发锁文件>
 
 `external` 给外网发布人（00§4@1.1）用：从一个已复核的 Git 提交取出契约集六个文件和受保护包，
@@ -11,7 +11,8 @@
 `tools.bundle --release` 和 `rsi.cli preflight --trust-root` 要的那份独立发布副本。
 
 它不往仓库里写任何东西：仓库的 `contracts/` 仍然只读，三份附件只出现在 `--out` 下。
-受保护包的版本号由人给（00§5.2#2：复核通过后维护者加一），工具不猜。
+受保护包的版本号默认取该提交里的 `PROTECTED_VERSION`（00§5.2#2@1.3：版本号在受审提交内加一），
+不需要人填。显式传 `--protected-version` 时必须与提交里的一致，不一致就拒绝，免得同一提交发出两个版本号。
 
 `devlock` 生成 DEPLOY.md 里那份本地演练用的开发锁，免得手写表头和传递依赖。它只描述本机，
 带 `# profile: development`，不能代替任何一档的 `ENV_LOCK`。
@@ -147,6 +148,23 @@ def _blobs(repo: Path, rev: str, paths: list[str]) -> tuple[str, dict[str, bytes
     return commit, files
 
 
+VERSION_FILE = "PROTECTED_VERSION"
+
+
+def committed_version(repo: Path, rev: str, given: str | None = None) -> str:
+    """00§5.2#2@1.3：从受审提交读受保护包版本号。提交里没有就要求显式给出（旧提交）。"""
+    _, files = _blobs(repo, rev, [VERSION_FILE])
+    body = files.get(VERSION_FILE)
+    if body is None:
+        if given is None:
+            raise ValueError("00§5.2#2：提交里没有 PROTECTED_VERSION，须用 --protected-version 显式给出")
+        return given
+    version = body.decode("utf-8").strip()
+    if given is not None and given != version:
+        raise ValueError(f"00§5.2#2：--protected-version {given} 与提交里的 {version} 不一致")
+    return version
+
+
 def _sums(header: str, base: str, files: dict[str, bytes]) -> bytes:
     import hashlib
 
@@ -229,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     ext = sub.add_parser("external", help="外网发布人生成外网档可信目录（00§5.1@1.1）")
     ext.add_argument("--repo", type=Path, required=True)
     ext.add_argument("--rev", default="HEAD")
-    ext.add_argument("--protected-version", required=True, help="复核通过后的受保护包版本号（00§5.2#2）")
+    ext.add_argument("--protected-version", help="可选；默认取该提交里的 PROTECTED_VERSION（00§5.2#2@1.3）")
     ext.add_argument("--out", type=Path, required=True, help="新的可信目录，必须不存在")
     ext.add_argument("--code-out", type=Path, help="可选，用本次核验的同一提交和可信副本同时打代码包")
     ext.add_argument("--serial", type=int, default=1, help="该提交的代码发布序号，默认 1")
@@ -244,7 +262,8 @@ def main(argv: list[str] | None = None) -> int:
                 if (args.serial < 1 or target.exists() or target.is_relative_to(trust)
                         or trust.is_relative_to(target)):
                     raise ValueError("07§1.6：序号须为正，代码包须是独立于可信目录的新文件")
-            result = external(args.repo, args.rev, args.protected_version, args.out)
+            version = committed_version(args.repo, args.rev, args.protected_version)
+            result = external(args.repo, args.rev, version, args.out)
             if args.code_out is not None:
                 from tools import bundle
                 # 不能再解析一次 HEAD。审核后到打包之间主干可能已经前进。

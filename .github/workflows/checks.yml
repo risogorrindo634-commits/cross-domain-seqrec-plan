@@ -21,6 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0  # 合并级别要算 merge-base，浅克隆算不出
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -34,7 +35,7 @@ jobs:
       - name: 合并级别（只作记录，放行由 audit 工作流判定）
         if: github.event_name == 'pull_request'
         run: |
-          git fetch --no-tags --depth=200 origin "${{ github.base_ref }}"
+          git fetch --no-tags origin "${{ github.base_ref }}"
           python3 -m tools.merge_scope --base "origin/${{ github.base_ref }}" --head HEAD | tee -a "$GITHUB_STEP_SUMMARY"
       - name: 完整验收
         run: python3 -m tools.check --full

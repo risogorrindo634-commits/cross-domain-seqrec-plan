@@ -17,6 +17,13 @@ from tools import merge_scope
     ("panel_io/integrity.py", "protected"),
     ("adapters/yambda.py", "protected"),
     ("PROTECTED_VERSION", "protected"),
+    ("tools/publish.py", "protected"),
+    ("tools/bundle.py", "protected"),
+    ("tools/offline.py", "protected"),
+    ("tools/env_policy.py", "protected"),
+    ("pyproject.toml", "protected"),
+    ("tools/doctor.py", "protected"),
+    ("tools/check.py", "owner"),
     ("contracts/00_constitution.md", "owner"),
     (".github/workflows/audit.yml", "owner"),
     ("tools/merge_scope.py", "owner"),
@@ -39,6 +46,14 @@ def test_mixed_change_takes_strictest_level():
     result = merge_scope.classify(["model/net.py", "launcher/core.py"])
     assert result["level"] == "protected"
     assert merge_scope.classify(["model/net.py", "launcher/core.py", ".github/x.yml"])["level"] == "owner"
+
+
+def test_protected_package_change_needs_version_bump():
+    assert merge_scope.classify(["launcher/core.py"])["version_bump_missing"] is True
+    assert merge_scope.classify(["launcher/core.py", "PROTECTED_VERSION"])["version_bump_missing"] is False
+    # 发布链和白名单不在 PROTECTED_SHA256SUMS 里，不要求加版本号。
+    assert merge_scope.classify(["tools/publish.py"])["version_bump_missing"] is False
+    assert merge_scope.classify(["model/net.py"])["version_bump_missing"] is False
 
 
 def test_empty_diff_is_refused():
@@ -68,3 +83,12 @@ def test_rename_counts_both_paths(tmp_path):
         os.chdir(cwd)
     assert set(files) == {"launcher/core.py", "orchestration.py"}
     assert merge_scope.classify(files)["level"] == "protected"
+
+
+def test_runs_without_business_dependencies():
+    # 审计工作流不装依赖：判定脚本不能经 panel_io 的 __init__ 带进 pandas 等包。
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    code = "import sys, tools.merge_scope; bad = {'pandas', 'numpy', 'pyarrow', 'torch'} & set(sys.modules); assert not bad, bad"
+    subprocess.run([sys.executable, "-c", code], cwd=root, check=True)

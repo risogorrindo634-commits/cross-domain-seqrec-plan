@@ -17,7 +17,7 @@ from rsi.schema import Blocked, digest, file_hash, identifier, read, require
 
 
 def invoke(cmd, root, log_path, timeout):
-    """只终止本次创建的进程组。超时后无签名回执的尝试要留给人工对账。"""
+    """只终止本次创建的进程组。超时后无签名回执的尝试照计失败、保留原件，由独立执行与评测服务核账（00§4@1.3）。"""
     log_path = plain(log_path)
     log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with log_path.open("xb") as log:

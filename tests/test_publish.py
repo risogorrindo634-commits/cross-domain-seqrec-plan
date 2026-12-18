@@ -275,3 +275,20 @@ def test_optional_code_bundle_pins_the_reviewed_commit(repo, tmp_path, monkeypat
     info = json.loads(capsys.readouterr().out)
     assert info["commit"] == info["code"]["commit"] != publish._git(repo, "rev-parse", "HEAD").decode().strip()
     assert offline.verify(target, info["code"]["sha256"])["env_id"] == info["env_id"]
+
+
+def test_protected_version_comes_from_the_reviewed_commit(repo: Path) -> None:
+    """00§5.2#2@1.3：版本号在受审提交内确定，发布时不用人填；显式给的必须与提交一致。"""
+    with pytest.raises(ValueError, match="没有 PROTECTED_VERSION"):
+        publish.committed_version(repo, "HEAD")
+    assert publish.committed_version(repo, "HEAD", "legacy") == "legacy"
+    (repo / "PROTECTED_VERSION").write_text("5\n")
+    for args in (["add", "."], ["-c", "user.name=test", "-c", "user.email=test@invalid", "commit", "-qm", "v5"]):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+    assert publish.committed_version(repo, "HEAD") == "5"
+    assert publish.committed_version(repo, "HEAD", "5") == "5"
+    with pytest.raises(ValueError, match="不一致"):
+        publish.committed_version(repo, "HEAD", "6")
+    # 旧提交里没有这个文件，不能拿新提交的版本号去冒充。
+    with pytest.raises(ValueError, match="没有 PROTECTED_VERSION"):
+        publish.committed_version(repo, "HEAD~1")
