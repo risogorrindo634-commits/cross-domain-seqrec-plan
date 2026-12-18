@@ -3,10 +3,8 @@
 from pathlib import Path
 
 from evaluator.access import check_access_logs
-from evaluator.compare import compare
-from evaluator.development_vault import check_snapshot, validated
-from evaluator.premise import RunDir, parse_data_usage
-from evaluator.verdict import Expect
+from evaluator.development_vault import check_snapshot
+from evaluator.premise import RunDir
 from launcher import core
 from launcher.sandbox import Sandbox
 from panel_io import integrity, taste
@@ -127,29 +125,30 @@ def population(report):
 
 
 def evaluate(ctx, question, jobs, records):
-    checked = integrity.require("evaluator", formal=True)
+    """02§6：签名与父链在回执端核验，只将已核实的六份预测交给独立评测账号。"""
     anchor = question["panel"].split("/")[1]
-    panel = plain(ctx.paths["truth"] / anchor)
-    vault = plain(ctx.paths["vault"] / anchor)
-    row = next(r for r in ctx.settings["catalog"]["views"][-2:] if r["anchor"] == anchor)
-    meta, source = validated(panel, vault, TASK, ctx.record["truth_sha256"][anchor],
-                             plain(ctx.paths["views"] / anchor), row["view_sha256"], question["eval_users_sha256"])
-    require(meta.panel_id == question["panel"] and meta.tasks[TASK].eval_users.sha256 == question["eval_users_sha256"],
-            "02§6：应评名单不符")
-    protocol = question["protocol"]
-    runs, access = [], []
+    meta = PanelMeta.load(plain(ctx.paths["views"] / anchor), allow_view=True)
+    sides, files = {}, []
     for side in ("candidate", "reference"):
         keys = question["predictions"][side]
-        reports = tuple(records[jobs[k]["model"]][1] for k in keys)
-        usage = tuple(u for report in reports for u in parse_data_usage(report["data_usage"]))
-        run = RunDir(name=side, seeds=tuple(jobs[k]["seed"] for k in keys), usage=usage, reports=reports,
+        seeds = [jobs[k]["seed"] for k in keys]
+        require(seeds == question["protocol"]["seeds"] and len(seeds) == 3, "02§6：预测种子不匹配")
+        reports = [records[jobs[k]["model"]][1] for k in keys]
+        run = RunDir(name=side, seeds=tuple(seeds), usage=(), reports=tuple(reports),
                      prediction_paths=tuple(ctx.paths["state"] / "outputs" / k for k in keys))
-        runs.append(run)
-        access.append(check_access_logs(run, meta, side=side, view=protocol["view"], key_path=ctx.key,
-                                        registry=ctx.paths["state"] / "registry", strict=True, task=TASK,
-                                        require_verified_integrity=True, expected_env_id=ctx.record["env_id"]))
-    value = compare(meta, source, *runs, task=TASK, view=protocol["view"], access=access,
-                    expect=Expect(protocol["expect"], delta=protocol["delta"]), n_boot=protocol["n_boot"],
-                    seed=protocol["bootstrap_seed"], integrity_status=checked.status)
-    require(value.registrable and value.coverage.ok and len(value.pairs) == 3, "02§6：不可登记或种子不齐")
-    return value.to_json()
+        access = check_access_logs(run, meta, side=side, view=question["protocol"]["view"], key_path=ctx.key,
+                                   registry=ctx.paths["state"] / "registry", strict=True, task=TASK,
+                                   require_verified_integrity=True, expected_env_id=ctx.record["env_id"])
+        require(access.verified and not access.failures and [r["question_id"] for r in access.runs] == keys,
+                "02§6：读取记录未通过核验", "PREMISE_FAILED")
+        hashes = []
+        for key, path in zip(keys, run.prediction_paths, strict=True):
+            log = records[key][0]
+            require(core.record_digest(log) == core.record_digest(core.load_log(path))
+                    and set(path.glob("result_*.csv")) == {path / "result_0.csv"},
+                    "03§1.1：预测签名记录或文件集改变")
+            hashes.append(log["artifacts"]["result_0.csv"])
+            files.append(path / "result_0.csv")
+        sides[side] = dict(access=access.to_json(), hashes=hashes,
+                           reports=[dict(data_usage=r["data_usage"]) for r in reports])
+    return ctx.judge.compare(question, sides, files)

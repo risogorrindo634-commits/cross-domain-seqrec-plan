@@ -19,7 +19,7 @@ from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, file_hash, number, plain, read, require, save
 
 
-def _prepare(record, args):
+def _prepare(record, args, *, authorization=None):
     fields(record, "schema_version signature key_sha256 paths planner_sha256 site round_id max_card_hours "
                    "study_sha256 version env_id protected_version protected_sha256 expires memory_bytes "
                    "truth_sha256 acceptance_sha256")
@@ -42,7 +42,7 @@ def _prepare(record, args):
     require(all(original == str(resolved) or Path(original).parts in ((os.sep, "lib"), (os.sep, "lib64"))
                 for original, resolved in zip(site["runtime"], runtime, strict=True)),
             "03§1：未经批准的运行时路径别名")
-    guard.disjoint(*paths.values(), args.approval, args.key, args.authority, *runtime)
+    guard.disjoint(*paths.values(), args.approval, args.key, args.proof, args.eval_socket, *runtime)
     require(all(len(p.parts) > 1 and p.exists() and not os.access(p, os.W_OK) and p.parts[1] not in ("dev", "proc", "sys", "run")
                 for p in runtime) and file_hash(Path(site["bwrap"])) == valid_hash(site["bwrap_sha256"]),
             "03§1：隔离程序或运行库不可信")
@@ -61,7 +61,7 @@ def _prepare(record, args):
     require(not release["test_only"] and npu and cann,
             "00§5、03§2：验收包、无卡或未知 CANN 不能运行正式首轮")
     permit = dict(schema_version="m9-allocation-v1", scope="development", include_vq=False,
-                  authorization_sha256=digest(record), **{k: record[k] for k in (
+                  authorization_sha256=authorization or digest(record), **{k: record[k] for k in (
                       "version", "env_id", "protected_version", "protected_sha256",
                       "round_id", "study_sha256", "max_card_hours")})
     handoff._check_allocation(permit, release)
@@ -74,16 +74,19 @@ def _prepare(record, args):
     require(set(record["truth_sha256"]) == set(anchors) and all(
         valid_hash(record["truth_sha256"][a])
         for a in anchors), "01§10：评测端两期真值快照不符")
-    require(all(paths[k].is_dir() and all((paths[k] / a).is_dir() for a in anchors)
-                for k in ("truth", "vault")), "01§4、§10：两期开发面板或独立标签库未就绪", "PREMISE_FAILED")
-    round_jobs.preflight_inputs(paths, settings["catalog"]["views"], record["truth_sha256"])
+    # 00§4：任何可遍历的真值目录都拒绝，避免执行账号同时持有回执密钥和评测数据。
+    require(not any(os.access(paths[k], os.R_OK) or os.access(paths[k], os.X_OK)
+                    for k in ("truth", "vault")), "00§4：执行账号可访问评测材料", "POLICY_BLOCKED")
+    from launcher.judge import Client
+    judge = Client(args.eval_socket, args.eval_uid, permit["authorization_sha256"], record["expires"])
+    judge.preflight(settings["catalog"], record["truth_sha256"])
     state, inbox = paths["state"], paths["inbox"]
     require(paths["work"].is_dir() and not os.access(paths["work"], os.W_OK)
             and all(p.is_dir() and p.stat().st_uid == os.geteuid() and not os.access(p.parent, os.W_OK)
                 for p in (state, inbox))
             and not state.stat().st_mode & 0o077 and not inbox.stat().st_mode & 0o022,
             "00§5：账本、请求或投递目录权限不符")
-    return SimpleNamespace(record=record, paths=paths, key=args.key, permit=permit, settings=settings, tune=graph,
+    return SimpleNamespace(record=record, paths=paths, key=args.key, judge=judge, permit=permit, settings=settings, tune=graph,
                            npu=npu, cann=cann)
 
 

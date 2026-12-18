@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from launcher import campaign, core, freeze, intake, service
+from launcher import campaign, core, freeze, intake, issuer, judge, service
 from rsi import guard, handoff, schema
 from test_m9_development_views import make_views
 
@@ -90,7 +90,7 @@ def test_exclusive_delivery(tmp_path):
     path = tmp_path.resolve() / "approval"
     intake._publish(path, dict(a=1))
     intake._publish(path, dict(a=1))
-    with pytest.raises(schema.Blocked):
+    with pytest.raises(core.LaunchError):
         intake._publish(path, dict(a=2))
     assert schema.read(path) == dict(a=1) and path.stat().st_nlink == 1
 
@@ -110,7 +110,11 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
     for path in (key, args.authority):
         path.write_bytes(os.urandom(32))
         path.chmod(0o600)
-    approval = data.out/"approval.json"
+    issued = base / "issuer"
+    issued.mkdir(mode=0o750)
+    approval, proof = issued/"approval.json", issued/"verified.json"
+    seal = SimpleNamespace(draft=data.out/"reviewed.json", review=args.review, authority=args.authority,
+                           out=issued, wait_seconds=0)
     accepted = base/"acceptance"
     worker = dict(host=os.uname().nodename, slot=3, acceptance=str(accepted), lease=str(base/"lease"))
     budget = dict(budget_id="state", rounds=20, trials=144, cards=16, card_hours=160,
@@ -129,22 +133,32 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
     monkeypatch.setattr(intake, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
     monkeypatch.setattr(intake, "_trusted", lambda p: p.read_bytes())
     monkeypatch.setattr(service, "planner", lambda *a: None)
+    monkeypatch.setattr(issuer, "sys", intake.sys)
     access = os.access
-    monkeypatch.setattr(os, "access", lambda p, mode: False if p in (base, accepted, approval) else access(p, mode))
-    uid = os.geteuid()
-    monkeypatch.setattr(os, "geteuid", lambda: uid or 12345)
+    def restricted(p, mode):
+        if p in (base, accepted, approval, seal.draft, issued, proof) or str(p).endswith(("/truth", "/vault")):
+            return False
+        return access(p, mode)
+
+    monkeypatch.setattr(os, "access", restricted)
+    uid = os.geteuid() or 12345
+    role = [uid]
+    monkeypatch.setattr(os, "geteuid", lambda: role[0])
     original = Path.stat
 
     def stat(path, *a, **kw):
         info = original(path, *a, **kw)
-        if path in (accepted, approval, data.out):
-            return SimpleNamespace(st_uid=(os.geteuid() if path == data.out else 0),
+        if path in (Path(paths["state"]), Path(paths["inbox"])):
+            return SimpleNamespace(st_uid=uid+2, st_nlink=info.st_nlink, st_mode=info.st_mode)
+        if path in (accepted, approval, proof, data.out, issued, seal.draft, key, args.authority):
+            owner = 0 if path == accepted else uid if path in (data.out, seal.draft) else uid+2 if path == key else uid+1
+            return SimpleNamespace(st_uid=owner,
                                    st_nlink=info.st_nlink, st_mode=info.st_mode)
         return info
 
     monkeypatch.setattr(Path, "stat", stat)
     with pytest.raises(core.LaunchError, match="等待"):
-        intake.issue(args)
+        intake.prepare(args)
     frozen = schema.read(data.out/"freeze.json")
     assert not approval.exists()
     schema.save(accepted, dict(env_id=release["env_id"], protected_sha256=release["protected_sha256"],
@@ -152,14 +166,32 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
                                reproducibility=True, exclusive_slot=3))
     args.review.write_text("0"*64+"\n")
     with pytest.raises(schema.Blocked, match="复核"):
-        intake.issue(args)
+        intake.prepare(args)
     assert not approval.exists()
     draft = schema.read(data.out/"draft.json")
     args.review.write_text(schema.digest(draft)+"\n")
-    result = intake.issue(args)
-    signed = service.verify(approval, args.authority, key)
+    assert intake.prepare(args)["state"] == "reviewed"
+    assert not approval.exists()
+    role[0] = uid+1
+    args.review.write_text("0"*64+"\n")
+    with pytest.raises(core.LaunchError, match="复核"):
+        issuer.issue(seal)
+    args.review.write_text(schema.digest(draft)+"\n")
+    with monkeypatch.context() as exposed:
+        exposed.setattr(os, "access", lambda p, mode: str(p).endswith("/vault") and mode == os.X_OK)
+        with pytest.raises(core.LaunchError, match="评测数据"):
+            issuer.issue(seal)
+    with monkeypatch.context() as same_key:
+        same_key.setattr(core, "read_key", lambda p: key.read_bytes())
+        with pytest.raises(core.LaunchError, match="密钥须独立"):
+            issuer.issue(seal)
+    assert not approval.exists() and not proof.exists()
+    result = issuer.issue(seal)
+    assert issuer.issue(seal) == result
+    role[0] = uid+2
+    signed = service.verify(approval, proof, key, uid+1)
     assert result["authorization_sha256"] == schema.digest(signed)
-    assert intake.issue(args) == result
+    assert signed["signature"] == core.sign(draft, args.authority.read_bytes())
     assert not any(path.name == "key" for path in data.out.rglob("*"))
     # 用正式执行端从签批原件重新生成任务图。只替代环境、权限和最后的设备执行。
     for name in ("work", "state", "inbox"):
@@ -169,6 +201,13 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
     monkeypatch.setattr(campaign.service.integrity, "_detect_cann", lambda: "合成环境")
     calls = []
 
+    endpoint = base / "judge"
+    endpoint.touch()
+    def preflight(self, catalog, truth):
+        assert self.approval == result["authorization_sha256"]
+        campaign.round_jobs.preflight_inputs({k: data.root/k for k in ("views","truth","vault")},
+                                             catalog["views"], truth)
+    monkeypatch.setattr(judge.Client, "preflight", preflight)
     def execute(record, options):
         ctx = campaign.prepare(record, options)
         assert ctx.tune["study_sha256"] == frozen["study_sha256"]
@@ -177,7 +216,8 @@ def test_intake_issue_and_automatic_start(data, monkeypatch):
         return dict(state="stopped")
 
     monkeypatch.setattr(campaign, "run", execute)
-    argv = ["service", "--slot", "3", "--approval", str(approval), "--authority", str(args.authority),
+    argv = ["service", "--slot", "3", "--approval", str(approval), "--proof", str(proof),
+            "--issuer-uid", str(uid+1), "--eval-uid", str(uid+3), "--eval-socket", str(endpoint),
             "--key", str(key), "--wait-seconds", "1"]
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[],

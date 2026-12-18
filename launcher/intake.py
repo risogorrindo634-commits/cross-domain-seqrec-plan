@@ -1,8 +1,7 @@
-"""00§4–5：独立准备账号自动冻结、生成待复核摘要并在外部确认后签发。无执行密钥。"""
+"""00§4–5：独立准备账号自动冻结并投递复核过的草案，不持有任何密钥。"""
 
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,9 +25,9 @@ def _trusted(path):
 
 def _publish(path, value):
     """审批仅在内容和最终权限均准备好后可见，同一地址不能换批次。"""
-    from rsi.schema import canonical, plain, require
-    raw = canonical(value) + b"\n"
-    plain(path)
+    raw = core.canonical(value) + b"\n"
+    if path != path.resolve():
+        raise core.LaunchError("00§5：投递路径不得含别名")
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
         src = Path(tmp) / "sealed"
         with src.open("xb") as stream:
@@ -40,8 +39,8 @@ def _publish(path, value):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
             if path.exists():
-                require(path.is_file() and path.stat().st_nlink == 1 and path.read_bytes() == raw,
-                        "03§4.2：已投递的内容不同，禁止覆盖")
+                if not (path.is_file() and path.stat().st_nlink == 1 and path.read_bytes() == raw):
+                    raise core.LaunchError("03§4.2：已投递的内容不同，禁止覆盖")
             else:
                 # 父目录只允许准备账号写。直接改名避免读者在短暂双链接期间拒绝合法审批。
                 src.rename(path)
@@ -103,9 +102,9 @@ def _draft(spec, out, *, deadline=0):
     return draft
 
 
-def issue(args):
+def prepare(args):
     if not sys.flags.isolated or os.geteuid() == 0 or "rsi" in sys.modules:
-        raise core.LaunchError("00§5：签发须在独立非特权账号与隔离解释器中执行")
+        raise core.LaunchError("00§5：准备须在独立非特权账号与隔离解释器中执行")
     raw = _trusted(args.spec)
     spec = json.loads(raw)
     path = Path(spec["paths"]["planner"])
@@ -115,7 +114,7 @@ def issue(args):
     from rsi.schema import decode, digest, plain, require
     spec = decode(raw)
     out = plain(args.out)
-    guard.disjoint(out, args.authority, args.review, args.spec)
+    guard.disjoint(out, args.review, args.spec)
     require(out.is_dir() and out.stat().st_uid == os.geteuid() and not out.stat().st_mode & 0o027
             and not os.access(out.parent, os.W_OK), "00§5：投递目录必须专用且父目录不可写")
     require(args.wait_seconds >= 0, "03§4：等待时间不能为负")
@@ -128,23 +127,18 @@ def issue(args):
     require(_trusted(args.review) == (stamp + "\n").encode(), "00§5：复核未确认本次数据和授权范围")
     service.planner(path, spec["planner_sha256"])
     require(raw == _trusted(args.spec) and digest(_draft(spec, out)) == stamp, "00§5：复核期间材料改变")
-    secret = core.read_key(plain(args.authority))
-    require(args.authority.stat().st_nlink == 1 and hashlib.sha256(secret).hexdigest() != draft["key_sha256"],
-            "03§1.1：审批密钥与记录密钥须独立")
-    signed = dict(draft, signature=core.sign(draft, secret))
-    require(time.time() < draft["template"]["expires"], "03§4.2：签发时预算过期")
-    _publish(out / "approval.json", signed)
-    return dict(state="issued", authorization_sha256=digest(signed))
+    _publish(out / "reviewed.json", draft)
+    return dict(state="reviewed", review_sha256=stamp)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in ("spec", "review", "authority", "out"):
+    for name in ("spec", "review", "out"):
         parser.add_argument("--"+name, required=True, type=Path)
     parser.add_argument("--wait-seconds", type=int, default=0)
     try:
-        print(json.dumps(issue(parser.parse_args())))
+        print(json.dumps(prepare(parser.parse_args())))
         return 0
     except Exception as error:
-        print(f"00§5：冻结或签发中止，{error}", file=sys.stderr)
+        print(f"00§5：冻结或复核中止，{error}", file=sys.stderr)
         return 2

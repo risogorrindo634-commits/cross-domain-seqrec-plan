@@ -5,7 +5,7 @@
 
 import argparse
 import hashlib
-import hmac
+import stat
 import json
 import os
 from pathlib import Path
@@ -15,16 +15,31 @@ import time
 from launcher import core
 
 
-def verify(approval, authority, key):
-    if (any(p != p.resolve() or p.stat().st_nlink != 1 for p in (approval, authority, key))
-            or os.access(approval, os.W_OK) or approval.stat().st_uid == os.geteuid()):
-        raise core.LaunchError("00§5：审批必须由独立账号只读投递")
-    secret = core.read_key(authority)
+def approved(approval, proof, issuer_uid):
+    """00§4：验签在签发账号完成，消费端核对该身份只读投递的完整签名原件摘要。"""
+    if issuer_uid <= 0 or issuer_uid == os.geteuid():
+        raise core.LaunchError("00§4：签发身份必须独立")
+    for path in (approval, proof):
+        info = path.lstat()
+        if (path != path.resolve() or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or info.st_uid != issuer_uid or info.st_mode & 0o222
+                or os.access(path, os.W_OK) or os.access(path.parent, os.W_OK)):
+            raise core.LaunchError("00§5：审批及验签回执须由指定签发账号只读投递")
     raw = approval.read_bytes()
     record = json.loads(raw)
-    if (raw != core.canonical(record) + b"\n" or not hmac.compare_digest(record["signature"], core.sign(record, secret))
-            or secret == core.read_key(key) or record["key_sha256"] != hashlib.sha256(core.read_key(key)).hexdigest()):
-        raise core.LaunchError("00§5：审批签名或独立回执密钥不符")
+    if (raw != core.canonical(record) + b"\n" or not record.get("signature")
+            or proof.read_bytes() != core.canonical(core.record_digest(record)) + b"\n"):
+        raise core.LaunchError("00§5：审批与验签回执不一致")
+    return record
+
+
+def verify(approval, proof, key, issuer_uid):
+    record = approved(approval, proof, issuer_uid)
+    if any(os.access(record["paths"][k], bit) for k in ("truth", "vault") for bit in (os.R_OK, os.X_OK)):
+        raise core.LaunchError("00§4：执行账号可访问评测材料，拒绝打开回执密钥")
+    if (key != key.resolve() or key.stat().st_nlink != 1 or key.stat().st_uid != os.geteuid()
+            or record["key_sha256"] != hashlib.sha256(core.read_key(key)).hexdigest()):
+        raise core.LaunchError("00§4：回执密钥与签批范围不符")
     return record
 
 
@@ -50,8 +65,10 @@ def wait_for(path, deadline, *, expires=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in ("approval", "authority", "key"):
+    for name in ("approval", "proof", "key", "eval-socket"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--issuer-uid", type=int, required=True)
+    parser.add_argument("--eval-uid", type=int, required=True)
     parser.add_argument("--preflight", action="store_true",
                         help="00§5、03§1.1：只核验首轮材料与隔离设备，不投递、不登记、不训练")
     parser.add_argument("--slot", type=int, help="03§4：连续服务使用的本机获批物理卡号")
@@ -64,8 +81,11 @@ def main():
         if args.wait_seconds:
             if args.slot is None or args.wait_seconds < 0:
                 raise core.LaunchError("03§4：自动等待仅供已配置卡位的连续服务")
-            wait_for(args.approval, deadline)
-        record = verify(args.approval, args.authority, args.key)
+            wait_for(args.proof, deadline)
+            wait_for(args.eval_socket, deadline)
+        if args.eval_uid <= 0 or args.eval_uid in (args.issuer_uid, os.geteuid()):
+            raise core.LaunchError("00§4：评测、签发与执行身份须分离")
+        record = verify(args.approval, args.proof, args.key, args.issuer_uid)
         path = Path(record["paths"]["planner"])
         planner(path, record["planner_sha256"])
         sys.path.insert(1, str(path))

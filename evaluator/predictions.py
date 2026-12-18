@@ -71,7 +71,11 @@ def _result_files(path: Path) -> list[Path]:
 
 def load_predictions(path: Path, task: str) -> PredictionSet:
     """读 `result_<i>.csv`（或单个 CSV），按 02 §1、§2.1 清理。"""
-    files = _result_files(path)
+    return _read_predictions(_result_files(path), task, path)
+
+
+def _read_predictions(files, task, path):
+    """02§1：本地文件与独立执行端传来的只读文件共用解析和校验。"""
     frames: list[pd.DataFrame] = []
     for f in files:
         frame = pd.read_csv(f, dtype={"USER_ID": str})

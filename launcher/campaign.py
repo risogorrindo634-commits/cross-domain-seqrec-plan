@@ -51,8 +51,7 @@ def prepare(record, args):
                  paths=dict(record["paths"], acceptance=worker["acceptance"]),
                  site=dict(template["site"], slot=worker["slot"]), acceptance_sha256=worker["acceptance_sha256"],
                  **{k: record[k] for k in ("signature", "key_sha256", "planner_sha256")})
-    ctx = service._prepare(first, args)
-    ctx.permit["authorization_sha256"] = digest(record)
+    ctx = service._prepare(first, args, authorization=digest(record))
     ctx.worker, ctx.budget = worker, budget
     return ctx
 
