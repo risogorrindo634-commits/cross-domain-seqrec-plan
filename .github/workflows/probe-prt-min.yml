@@ -1,0 +1,10 @@
+name: probe-prt-min
+on:
+  pull_request_target:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
