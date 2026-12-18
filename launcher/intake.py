@@ -3,6 +3,7 @@
 import argparse
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -61,7 +62,8 @@ def _draft(spec, out, *, deadline=0):
     fields(spec["paths"], "code planner trust state inbox work")
     fields(spec["template"], "round_id max_card_hours expires memory_bytes site")
     fields(spec["template"]["site"], "runtime bwrap bwrap_sha256 dev proc env seconds")
-    require(spec["schema_version"] == "m9-intake-v1", "00§5：准备计划版本不符")
+    pool = spec["schema_version"] == "m9-intake-v2"
+    require(pool or spec["schema_version"] == "m9-intake-v1", "00§5：准备计划版本不符")
     paths = {k: plain(Path(v)) for k, v in spec["paths"].items()}
     source = plain(Path(spec["source"]))
     guard.disjoint(source, out, *paths.values())
@@ -84,6 +86,11 @@ def _draft(spec, out, *, deadline=0):
     workers = []
     for worker in spec["workers"]:
         fields(worker, "host slot acceptance lease")
+        if pool:
+            # 签批绑定可接入范围，不能据此推定某台设备已经通过验收。
+            expected = campaign.station_hash(dict(template, **release), worker)
+            workers.append(dict(worker, acceptance_sha256=expected))
+            continue
         acceptance = Path(worker["acceptance"])
         require(acceptance.is_absolute() and Path(worker["lease"]).is_absolute(),
                 "03§1：验收文件和租约须使用绝对路径")
@@ -96,9 +103,11 @@ def _draft(spec, out, *, deadline=0):
                 and acceptance.stat().st_nlink == 1 and digest(read(acceptance)) == digest(proof),
                 "03§3：独立验收不匹配")
         workers.append(dict(worker, acceptance_sha256=file_hash(acceptance)))
-    draft = dict(schema_version="m9-campaign-v1", key_sha256=spec["key_sha256"],
+    draft = dict(schema_version="m9-campaign-v2" if pool else "m9-campaign-v1", key_sha256=spec["key_sha256"],
                  planner_sha256=spec["planner_sha256"], paths={k: str(v) for k, v in paths.items()},
                  template=dict(template, **release, **frozen), workers=workers, budget=spec["budget"])
+    if pool:
+        draft["template"]["catalog_sha256"] = file_hash(paths["catalog"])
     campaign.limits(draft)
     return draft
 
@@ -124,17 +133,25 @@ def issue(args):
     _publish(out / "draft.json", draft)
     stamp = digest(draft)
     print(json.dumps(dict(state="awaiting_review", review_sha256=stamp)), flush=True)
+    waiting = not os.path.lexists(args.review)
     service.wait_for(args.review, deadline, expires=draft["template"]["expires"])
     require(_trusted(args.review) == (stamp + "\n").encode(), "00§5：复核未确认本次数据和授权范围")
     service.planner(path, spec["planner_sha256"])
-    require(raw == _trusted(args.spec) and digest(_draft(spec, out)) == stamp, "00§5：复核期间材料改变")
+    if waiting or draft["schema_version"] == "m9-campaign-v1":
+        require(digest(_draft(spec, out)) == stamp, "00§5：复核期间材料改变")
+    require(raw == _trusted(args.spec), "00§5：复核期间材料改变")
     secret = core.read_key(plain(args.authority))
     require(args.authority.stat().st_nlink == 1 and hashlib.sha256(secret).hexdigest() != draft["key_sha256"],
             "03§1.1：审批密钥与记录密钥须独立")
     signed = dict(draft, signature=core.sign(draft, secret))
     require(time.time() < draft["template"]["expires"], "03§4.2：签发时预算过期")
-    _publish(out / "approval.json", signed)
-    return dict(state="issued", authorization_sha256=digest(signed))
+    approval = out / "approval.json"
+    _publish(approval, signed)
+    # 发布设施只接收成功验签后返回的整件摘要，执行器无需持有签发密钥。
+    sealed = decode(approval.read_bytes())
+    require(sealed == signed and hmac.compare_digest(sealed["signature"], core.sign(sealed, secret)),
+            "00§4：投递后签名核对失败")
+    return dict(state="issued", authorization_sha256=digest(sealed))
 
 
 def main():

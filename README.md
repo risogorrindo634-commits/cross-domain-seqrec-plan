@@ -2,7 +2,7 @@
 
 仓库原名 `cross-domain-seqrec-plan`。序列推荐方案已作废，跨域迁移也只是次要问题，因此改用与包名、`panel-*` 命令一致的名字。公开数据集 Yambda-5B 与 VK-LSVD 在这里只作桥数据集。
 
-当前以[契约集 1.3](contracts/README.md)为准，代码以 1.3 为目标；合并与发布按 [GOVERNANCE.md](GOVERNANCE.md) 自动执行；人工决策只在立项、授权和最终验收三个时点（00§4），尚未部署的机制见 AGENTS.md 第八节。科研挑战要求纯单网相对冻结强树、同输入强树在每个判定期及独立锁定期的绝对 ΔAUC 都严格大于 0.200。迁移与上线另行登记。旧方案中的融合目标只保留作历史背景。
+当前以[契约集 1.3](contracts/README.md)为准，代码以 1.3 为目标，新登记的研究统一核对 1.3，旧版外网包不得改号追认；合并与发布按 [GOVERNANCE.md](GOVERNANCE.md) 自动执行；人工决策只在立项、授权和最终验收三个时点（00§4），尚未部署的机制见 AGENTS.md 第八节。科研挑战要求纯单网相对冻结强树、同输入强树在每个判定期及独立锁定期的绝对 ΔAUC 都严格大于 0.200。迁移与上线另行登记。旧方案中的融合目标只保留作历史背景。
 
 [离线部署](DEPLOY.md)说明如何独立制作、安装和回退代码包与环境包。开发演练与正式发布使用不同的锁，切换时校验完整环境编号。桥数据设计见[面板格式实验方案](./面板格式实验方案.md)，已按契约 1.0 重写。
 
@@ -43,7 +43,7 @@
 | [m8-original](https://github.com/risogorrindo634-commits/panel-lab/tree/m8-original) | M8 历史 | 只复现旧批次与[历史预算](YAMBDA.md#在同一轮累计试验次数和卡时)，不随模型包交付 |
 | [`model/`](./model/) | M4 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
 | `train.py` / `predict.py` | M3 | 03 §1 的两个入口；`train_report.json` 与 `predict_report.json` |
-| [`launcher/`](./launcher/) | 受保护 | 03§1.1 的启动器：只收隔离视图，生成并签名 `access_log.json`，登记试验与卡时，封存产物（`python3 -m launcher`） |
+| [`launcher/`](./launcher/) | 信任内核受保护 | 队列顺序及退避在普通文件 [queue.json](launcher/queue.json) 配置。03§1.1 内核只收隔离视图，生成并签名 `access_log.json`，登记试验与卡时，封存产物（`python3 -m launcher`） |
 | [`recipes/`](./recipes/) | M3 | 超参数和训练流程（只有 JSON，白名单里没有 yaml）；`auto/` 留给 M9 |
 | [`tests/`](./tests/) | — | 校验器每条规则一个反例；02 §8 的七个判定样例加三个前提样例全部复现 |
 

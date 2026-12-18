@@ -19,7 +19,7 @@ from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, file_hash, number, plain, read, require, save
 
 
-def _prepare(record, args):
+def _prepare(record, args, *, station=None):
     fields(record, "schema_version signature key_sha256 paths planner_sha256 site round_id max_card_hours "
                    "study_sha256 version env_id protected_version protected_sha256 expires memory_bytes "
                    "truth_sha256 acceptance_sha256")
@@ -31,7 +31,9 @@ def _prepare(record, args):
     paths = {k: plain(Path(v)) for k, v in record["paths"].items()}
     site = record["site"]
     fields(site, "runtime bwrap bwrap_sha256 dev proc slot env seconds")
-    number(site["slot"], integer=True)
+    cpu = station is not None and site["slot"] == "cpu"
+    if not cpu:
+        number(site["slot"], integer=True)
     number(site["seconds"], integer=True, minimum=1)
     require(all(Path(site[k]).parts == (os.sep, k) for k in ("dev", "proc"))
             and isinstance(site["runtime"], list) and site["runtime"], "03§1：运行时挂载不符")
@@ -54,11 +56,15 @@ def _prepare(record, args):
     required = dict(env_id=record["env_id"], protected_sha256=record["protected_sha256"],
                     study_sha256=record["study_sha256"], isolation=True, canaries=True,
                     reproducibility=True, exclusive_slot=site["slot"])
+    if station is not None:
+        required = station
+        require(paths["acceptance"].stat().st_uid == 0 and paths["acceptance"].stat().st_nlink == 1,
+                "03§3：验收须由独立部署方只读投递")
     require(canonical(acceptance) == canonical(required),
             "03§3、§5：缺少独立隔离、金丝雀、复现与资源验收")
     release = handoff._external(paths["code"], paths["trust"])
-    npu, cann = integrity._detect_npu(), integrity._detect_cann()
-    require(not release["test_only"] and npu and cann,
+    npu, cann = (None, None) if cpu else (integrity._detect_npu(), integrity._detect_cann())
+    require(not release["test_only"] and (cpu or (npu and cann)),
             "00§5、03§2：验收包、无卡或未知 CANN 不能运行正式首轮")
     permit = dict(schema_version="m9-allocation-v1", scope="development", include_vq=False,
                   authorization_sha256=digest(record), **{k: record[k] for k in (
@@ -141,7 +147,8 @@ def _alive(ctx):
 def _check_site(ctx):
     """03§1.1：验收文件是过去的快照。登记前确认当前的树和网络沙箱都能工作。"""
     site = ctx.record["site"]
-    for devices in (0, 1):
+    backend = getattr(ctx, "backend", None)
+    for devices in ((0, 1) if backend is None else (int(backend == "npu"),)):
         box = Sandbox(site, devices, min(_alive(ctx), site["seconds"]), ctx.record["expires"])
         box.probe(ctx.paths["code"], ctx.paths["state"], npu=ctx.npu, cann=ctx.cann)
     _alive(ctx)

@@ -4,14 +4,14 @@
 
 ## 准备输入
 
-正式构建用 `--release "$TRUSTED"`。目录由发布方只读提供，分外网档和回网档（00§5.1@1.1）。外网档由外网发布人在目标环境上从已复核的提交生成，受保护包版本号取自该提交里的 `PROTECTED_VERSION`。日常由 `publish` 工作流在主干更新后自动执行（[GOVERNANCE.md](GOVERNANCE.md)）；手工补发时：
+正式构建用 `--release "$TRUSTED"`。目录由发布方只读提供，分外网档和回网档（00§5.1@1.3）。外网档由独立发布端在目标环境上从已核验的实际合入提交生成，受保护包版本号取自该提交里的 `PROTECTED_VERSION`，这是受保护包唯一的版本号（[独立审计和发布](M9-SERVICE.md#独立审计和发布)）。日常由 `publish` 工作流在主干更新后自动执行（[GOVERNANCE.md](GOVERNANCE.md)）；手工补发时：
 
 ```bash
 python3 -m tools.publish external --repo . --rev "$REVIEWED_COMMIT" \
   --out "$TRUSTED" --code-out "$CODE_ZIP"
 ```
 
-它按本机实际环境写 `# profile: external` 的 `ENV_LOCK`（没有 NPU 时 `npu`、`cann` 为 `none`），生成两份清单，按正式口径自核后把目录设为只读，不往仓库写任何文件。有 NPU 但探测不到 CANN 时拒绝生成。回网档的附件仍由契约负责人和受保护包维护者提供。两档的目录含契约原文、`contracts/ENV_LOCK`、`contracts/SHA256SUMS`、受保护包和 `PROTECTED_SHA256SUMS`。工具核对两份清单，逐字节比对提交中的契约集与受保护文件。构建机不生成审批附件。安装目标另需核对实际平台和依赖并落实独立账号、只读挂载、隔离与断网。00§5 的独立复核由 `audit` 工作流承担，外网档发布由 `publish` 工作流承担（00§4@1.3）。
+它按本机实际环境写 `# profile: external` 的 `ENV_LOCK`（没有 NPU 时 `npu`、`cann` 为 `none`），生成两份清单，按正式口径自核后把目录设为只读，不往仓库写任何文件。有 NPU 但探测不到 CANN 时拒绝生成。回网档的附件仍由契约负责人和受保护包维护者提供。两档的目录含契约原文、`contracts/ENV_LOCK`、`contracts/SHA256SUMS`、受保护包和 `PROTECTED_SHA256SUMS`。工具核对两份清单，逐字节比对提交中的契约集与受保护文件。普通编排文件 launcher/queue.json 随代码包交付，由包清单校验，受保护清单不登记它。构建机不生成审批附件。安装目标另需核对实际平台和依赖并落实独立账号、只读挂载、隔离与断网。00§5 的独立复核由 `audit` 工作流承担，外网档发布由 `publish` 工作流承担（00§4@1.3），禁止用待审版本给自己放行。
 
 `--code-out` 可选。传入时用同一提交打代码包，即使分支已前移也不会引入新代码。序号默认 1，同一提交再次发布须显式递增 `--serial`。两个输出都须位于仓库外，彼此独立且未被占用。只要环境编号不变，直接复用已安装的环境，跳过下面两条构建命令。若可信副本已生成但代码包失败，可核对发布副本后单独重打代码包。
 

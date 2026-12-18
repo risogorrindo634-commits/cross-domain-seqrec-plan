@@ -32,16 +32,16 @@ def check(policy: dict) -> None:
     number(policy["bootstrap_seed"], integer=True)
     require(number(policy["delta"]) < 1, "02§6.3：退化幅度无效")
     budget, limits, gates = policy["budget"], policy["limits"], policy["gates"]
-    # 03§4.2@1.2：研究负责人可批准单轮授权或跨轮常设授权。常设授权带编号和到期日；不带就是只管本轮的预算。
+    # 03§4.2@1.3：研究负责人可批准单轮授权或跨轮常设授权。常设授权带编号和到期日；不带就是只管本轮的预算。
     standing = "budget_id" in budget
     fields(budget, "max_card_hours max_trials soft_fraction" + (" budget_id expires_on" if standing else ""))
     if standing:
         identifier(budget["budget_id"])
         try:
             expiry = date.fromisoformat(budget["expires_on"])
-            require(expiry.isoformat() == budget["expires_on"], "03§4.2@1.2：到期日须写成 YYYY-MM-DD")
+            require(expiry.isoformat() == budget["expires_on"], "03§4.2@1.3：到期日须写成 YYYY-MM-DD")
         except (TypeError, ValueError):
-            require(False, "03§4.2@1.2：常设授权的到期日须写成 YYYY-MM-DD")
+            require(False, "03§4.2@1.3：常设授权的到期日须写成 YYYY-MM-DD")
     fields(limits, "memory_bytes timeout_seconds max_parallel")
     # 旧合成演练的策略和摘要原样复验。新自治计划必须在只读策略中明确无进展上限。
     progress = "no_progress_trials" in gates

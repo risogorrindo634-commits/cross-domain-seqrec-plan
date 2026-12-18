@@ -19,13 +19,24 @@ def verify(approval, authority, key):
     if (any(p != p.resolve() or p.stat().st_nlink != 1 for p in (approval, authority, key))
             or os.access(approval, os.W_OK) or approval.stat().st_uid == os.geteuid()):
         raise core.LaunchError("00§5：审批必须由独立账号只读投递")
-    secret = core.read_key(authority)
     raw = approval.read_bytes()
     record = json.loads(raw)
-    if (raw != core.canonical(record) + b"\n" or not hmac.compare_digest(record["signature"], core.sign(record, secret))
-            or secret == core.read_key(key) or record["key_sha256"] != hashlib.sha256(core.read_key(key)).hexdigest()):
-        raise core.LaunchError("00§5：审批签名或独立回执密钥不符")
+    if (raw != core.canonical(record) + b"\n"
+            or record["key_sha256"] != hashlib.sha256(core.read_key(key)).hexdigest()):
+        raise core.LaunchError("00§5：审批格式或独立回执密钥不符")
+    if record.get("schema_version") == "m9-campaign-v2":
+        # 00§4：审批密钥只留在签发端。部署方钉住含签名的完整授权，执行端不能替换。
+        check_pin(authority, hashlib.sha256(raw[:-1]).hexdigest(), record)
+    else:
+        secret = core.read_key(authority)
+        if not hmac.compare_digest(record["signature"], core.sign(record, secret)) or secret == core.read_key(key):
+            raise core.LaunchError("00§5：审批签名或独立回执密钥不符")
     return record
+
+
+def check_pin(path, expected, record=None):
+    from launcher.mandate import current
+    current(path, expected, record)
 
 
 def planner(path, expected):
@@ -54,9 +65,17 @@ def main():
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--preflight", action="store_true",
                         help="00§5、03§1.1：只核验首轮材料与隔离设备，不投递、不登记、不训练")
-    parser.add_argument("--slot", type=int, help="03§4：连续服务使用的本机获批物理卡号")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cpu", dest="slot", action="store_const", const="cpu")
+    mode.add_argument("--close", action="store_true", help="03§4.2：停机后核对既有账本，输出版本结转原件")
+    mode.add_argument("--schedule", action="store_true")
+    mode.add_argument("--slot", type=int, help="03§4：连续服务使用的本机获批物理卡号")
     parser.add_argument("--wait-seconds", type=int, default=0, help="03§4：等待审批和本机租约的总秒数")
     args = parser.parse_args()
+    if args.close:
+        args.schedule = True
+    if args.schedule:
+        args.slot = "cpu"
     try:
         if not sys.flags.isolated or os.geteuid() == 0 or "rsi" in sys.modules:
             raise core.LaunchError("00§5：需要独立非特权账号与隔离解释器")
@@ -65,18 +84,25 @@ def main():
             if args.slot is None or args.wait_seconds < 0:
                 raise core.LaunchError("03§4：自动等待仅供已配置卡位的连续服务")
             wait_for(args.approval, deadline)
+            wait_for(args.authority, deadline)
         record = verify(args.approval, args.authority, args.key)
         path = Path(record["paths"]["planner"])
         planner(path, record["planner_sha256"])
         sys.path.insert(1, str(path))
-        if record.get("schema_version") == "m9-campaign-v1":
+        pool = record.get("schema_version") == "m9-campaign-v2"
+        if args.close and (not pool or args.preflight):
+            raise core.LaunchError("03§4.2：结转仅限已停止的资源池")
+        if pool or record.get("schema_version") == "m9-campaign-v1":
+            if args.slot == "cpu" and not pool:
+                raise core.LaunchError("03§4：旧授权不允许独立 CPU 调度")
             from launcher.campaign import run
             if args.wait_seconds:
                 workers = [w for w in record["workers"]
                            if (w["host"], w["slot"]) == (os.uname().nodename, args.slot)]
                 if len(workers) != 1:
                     raise core.LaunchError("03§4：未批准的本机卡位")
-                wait_for(Path(workers[0]["lease"]), deadline, expires=record["template"]["expires"])
+                item = "acceptance" if pool else "lease"
+                wait_for(Path(workers[0][item]), deadline, expires=record["template"]["expires"])
             result = run(record, args)
         else:
             if args.slot is not None:

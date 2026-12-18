@@ -38,6 +38,7 @@ packages = ["panel_io", "evaluator", "ledger", "model", "tools", "adapters", "rs
 py-modules = ["train", "predict"]
 
 [tool.setuptools.package-data]
+launcher = ["queue.json"]
 rsi = ["policy.example.json"]
 
 [tool.pytest.ini_options]

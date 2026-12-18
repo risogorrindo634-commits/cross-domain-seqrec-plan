@@ -4,7 +4,7 @@ from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
-import shutil
+import hashlib
 import tempfile
 
 from evaluator.development_vault import _projection
@@ -16,17 +16,22 @@ from rsi import guard, study, windows
 from rsi.schema import digest, file_hash, plain, read, require, save
 
 
-def _copy(src, dst):
+def _copy(src, dst, expected=None):
     """不复用源文件 inode。拒绝特殊文件和复制期间发生的输入变化。"""
     plain(src)
     require(src.is_file() and src.stat().st_nlink == 1, "01§4：冻结输入须为独立普通文件")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    before = file_hash(src)
+    before = expected or file_hash(src)
+    copied = hashlib.sha256()
     with src.open("rb") as source, dst.open("xb") as target:
-        shutil.copyfileobj(source, target, length=1024*1024)
+        while chunk := source.read(1024*1024):
+            copied.update(chunk)
+            target.write(chunk)
         target.flush()
         os.fsync(target.fileno())
-    require(file_hash(dst) == before == file_hash(src), "01§10：冻结期间文件变动")
+    # 有目录清单时由整树复查源文件，单独的证据文件仍在这里读回。
+    require(file_hash(dst) == copied.hexdigest() == before
+            and (expected is not None or file_hash(src) == before), "01§10：冻结期间文件变动")
 
 
 def _snapshot(root, name):
@@ -58,16 +63,18 @@ def _build(source, root, names):
         view = root / "views" / name
         full = root / "truth" / name
         for rel in expected - {"receipt.json"}:
-            _copy(panel / rel, (view if training else full) / rel)
+            _copy(panel / rel, (view if training else full) / rel, files[rel])
         if not training:
             vault = plain(source / "vault" / name)
-            require(set(core.tree_digests(vault)) == {"test_labels.parquet"}, "01§4：标签库文件集不符")
-            _copy(vault / "test_labels.parquet", root / "vault" / name / "test_labels.parquet")
+            vault_files = core.tree_digests(vault)
+            require(set(vault_files) == {"test_labels.parquet"}, "01§4：标签库文件集不符")
+            _copy(vault / "test_labels.parquet", root / "vault" / name / "test_labels.parquet", vault_files["test_labels.parquet"])
             for rel in [*features, roster]:
-                _copy(full / rel, view / rel)
+                _copy(full / rel, view / rel, files[rel])
             truth[name] = digest(dict(panel=core.tree_digests(full), vault=core.tree_digests(root / "vault" / name)))
             require(truth[name] == _snapshot(source, name), "01§10：判定面板或标签库变化")
-        require(files == core.tree_digests(panel), "01§10：冻结期间面板变化")
+        if training:
+            require(files == core.tree_digests(panel), "01§10：冻结期间面板变化")
         raw = read((view if training else full) / "meta.json")
         save(view / "meta.json", _projection(raw), replace=True)
         save(view / "receipt.json", dict(validated="yambda_5b/"+name, role=role, files=manifest(view)))
