@@ -4,7 +4,6 @@
 只读预测文件描述符。真值路径来自本端核验的审批，不接受调用者指定的路径或命令。
 """
 
-import argparse
 from contextlib import ExitStack
 import fcntl
 import hashlib
@@ -131,7 +130,7 @@ def _compare(paths, catalog, template, body, files, status):
 def handle(record, request, files):
     from launcher import round_jobs
     from panel_io import integrity
-    from rsi.schema import plain, read, file_hash
+    from rsi.schema import plain, decode
 
     template = record.get("template", record)
     _check(request["approval"] == core.record_digest(record) and template["expires"] > time.time())
@@ -143,9 +142,10 @@ def handle(record, request, files):
            and checked.env.profile == "external" and checked.contract.version == "1.3"
            and checked.protected.version == template["protected_version"]
            and integrity.sha256_file(integrity.repo_root() / integrity.PROTECTED_SUMS) == template["protected_sha256"])
+    raw = paths["catalog"].read_bytes()
     if record["schema_version"] == "m9-campaign-v2":
-        _check(file_hash(paths["catalog"]) == template["catalog_sha256"])
-    catalog = read(paths["catalog"])
+        _check(hashlib.sha256(raw).hexdigest() == template["catalog_sha256"])
+    catalog = decode(raw)
     body = request["body"]
     if not files:
         _check(body == dict(catalog=core.record_digest(catalog), truth=template["truth_sha256"]))
@@ -166,24 +166,18 @@ def serve_one(conn, uid, record):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    for name in ("approval", "proof", "eval-socket"):
-        parser.add_argument("--" + name, required=True, type=Path)
-    for name in ("issuer-uid", "exec-uid"):
-        parser.add_argument("--" + name, required=True, type=int)
-    parser.add_argument("--wait-seconds", type=int, default=0)
+    parser = service.approval_parser(__doc__)
+    parser.add_argument("--eval-socket", required=True, type=Path)
+    parser.add_argument("--exec-uid", required=True, type=int)
     args = parser.parse_args()
-    _check(sys.flags.isolated and os.geteuid() != 0 and "rsi" not in sys.modules
-           and args.exec_uid > 0 and args.exec_uid not in (args.issuer_uid, os.geteuid()))
-    deadline = time.monotonic() + args.wait_seconds
+    deadline = service.start_isolated(args.wait_seconds)
+    _check(args.exec_uid > 0 and args.exec_uid not in (args.issuer_uid, os.geteuid()))
     service.wait_for(args.approval, deadline)
-    service.wait_for(args.proof, deadline)
-    record = service.approved(args.approval, args.proof, args.issuer_uid)
+    service.wait_for(args.authority, deadline)
+    record = service.approved(args.approval, args.authority, args.issuer_uid)
     if record["schema_version"] == "m9-campaign-v2":
         _check(record["workers"][0]["host"] == os.uname().nodename)
-    path = Path(record["paths"]["planner"])
-    service.planner(path, record["planner_sha256"])
-    sys.path.insert(1, str(path))
+    service.load_planner(record)
     endpoint = args.eval_socket
     _check(endpoint == endpoint.resolve() and endpoint.parent.stat().st_uid == os.geteuid()
            and not endpoint.parent.stat().st_mode & 0o022 and hasattr(socket, "SO_PEERCRED"))
@@ -202,7 +196,7 @@ def main():
                 with conn:
                     try:
                         conn.settimeout(max(1, expires - time.time()))
-                        _check(service.approved(args.approval, args.proof, args.issuer_uid) == record)
+                        _check(service.approved(args.approval, args.authority, args.issuer_uid) == record)
                         serve_one(conn, args.exec_uid, record)
                     except Exception as error:
                         print(f"02§6：独立评测拒绝请求，{error}", file=sys.stderr)

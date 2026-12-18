@@ -356,7 +356,7 @@ def prepared_service(monkeypatch, tmp_path):
         paths[k].mkdir(mode=0o700)
     for k in ("evidence", "catalog"):
         schema.save(paths[k], settings[k])
-    args = SimpleNamespace(key=base / "key", proof=base / "proof", approval=base / "approval",
+    args = SimpleNamespace(key=base / "key", authority=base / "proof", approval=base / "approval",
                            eval_socket=base / "judge", eval_uid=12345)
     args.key.write_bytes(b"x"*32)
     args.key.chmod(0o600)
@@ -451,7 +451,7 @@ def test_preflight_never_issues_or_registers(prepared_service, monkeypatch, issu
     def run(box, cmd, req, root):
         assert not req.panels and req.recipe is None and req.model is None
         assert req.out.parent == paths["state"] and req.out.is_dir() and root == paths["code"]
-        assert not any(str(path) in cmd for path in (paths["truth"], paths["vault"], args.key, args.proof, args.eval_socket))
+        assert not any(str(path) in cmd for path in (paths["truth"], paths["vault"], args.key, args.authority, args.eval_socket))
         assert cmd[1] == "-IB" and cmd[-3:-1] == ["/dev", "0" if box.devices else "cpu"]
         assert Path(cmd[-1]).parent == req.out
         calls.append(box.devices)
@@ -515,7 +515,7 @@ def test_preflight_cli_still_checks_approval(monkeypatch, tmp_path, capsys):
     calls = []
     monkeypatch.setattr(sys, "argv", ["service", "--preflight", "--key", str(tmp_path / "key"),
                                      "--approval", str(tmp_path / "approval"),
-                                     "--proof", str(tmp_path / "proof"), "--issuer-uid", "600",
+                                     "--authority", str(tmp_path / "proof"), "--issuer-uid", "600",
                                      "--eval-uid", "601", "--eval-socket", str(tmp_path / "judge")])
     monkeypatch.setattr(service.os, "geteuid", lambda: 12345)
     monkeypatch.setattr(service, "sys", SimpleNamespace(argv=sys.argv, flags=SimpleNamespace(isolated=True),

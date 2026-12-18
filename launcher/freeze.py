@@ -1,7 +1,5 @@
 """00§5.1、01§8：仅在受保护准备端冻结已构建的七个开发面板，不解码独立标签库。"""
 
-from contextlib import contextmanager
-import fcntl
 import os
 from pathlib import Path
 import hashlib
@@ -91,17 +89,17 @@ def _build(source, root, names):
             _copy(vault / "test_labels.parquet", root / "vault" / name / "test_labels.parquet", vault_files["test_labels.parquet"])
             for rel in [*features, roster]:
                 _copy(full / rel, view / rel, files[rel])
-            truth[name] = digest(dict(panel=core.tree_digests(full), vault=core.tree_digests(root / "vault" / name)))
-            require(truth[name] == digest(dict(panel=core.tree_digests(panel), vault=core.tree_digests(vault))), "01§10：判定面板或标签库变化")
-        if training:
-            require(files == core.tree_digests(panel), "01§10：冻结期间面板变化")
+            # _copy 已逐文件读回，inspect 还会独立核对落盘的完整快照。
+            truth[name] = digest(dict(panel=files, vault=vault_files))
+            require(vault_files == core.tree_digests(vault), "01§10：冻结期间标签库变化")
+        require(files == core.tree_digests(panel), "01§10：冻结期间面板变化")
         raw = read((view if training else full) / "meta.json")
         save(view / "meta.json", _projection(raw), replace=True)
         save(view / "receipt.json", dict(validated="yambda_5b/"+name, role=role, files=manifest(view)))
+        receipt = view_digest(view)
         if split:
-            # 从完整面板重建推理投影，必须与实际交给宿主的那一份逐文件相同。
-            require(view_digest(view) == view_digest(projected), "01§10：交付投影与冻结内容不一致")
-        rows.append(dict(anchor=name, role=role, feature_end=end, view_sha256=view_digest(view),
+            require(receipt == view_digest(projected), "01§10：交付投影与冻结内容不一致")
+        rows.append(dict(anchor=name, role=role, feature_end=end, view_sha256=receipt,
                          eval_users_sha256=None if training else ParquetSource(view).eval_users_sha256(round_jobs.TASK)))
     catalog = dict(evidence_sha256=digest(evidence), views=rows)
     if split:
@@ -121,22 +119,12 @@ def inspect(root, settings):
     return dict(study_sha256=graph["study_sha256"], truth_sha256=truth)
 
 
-@contextmanager
-def _directory(path):
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        yield fd
-    finally:
-        os.close(fd)
-
-
 def freeze(source, root, names, settings):
     """原子发布只读候选。新版本使用新目录，旧版本只能复验。"""
     source, root = sources(source), plain(root)
     guard.disjoint(*source.values(), root)
     origin = str(source["legacy"]) if "legacy" in source else {k: str(v) for k, v in source.items()}
-    with _directory(root.parent) as fd:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with core.locked_directory(root.parent) as fd:
         if root.exists():
             require(all(not p.stat().st_mode & 0o222 and not p.is_symlink()
                         for p in [root, *root.rglob("*")]), "01§10：已冻结目录出现写权限或链接")

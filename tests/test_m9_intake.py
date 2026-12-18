@@ -9,9 +9,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from launcher import campaign, core, freeze, intake, issuer, judge, service
+from launcher import campaign, core, freeze, intake, judge, service
 from rsi import guard, handoff, schema
 from test_m9_development_views import make_views
+
+
+@pytest.mark.parametrize("source", [
+    ["--spec", "plan", "--authority", "key"], ["--draft", "draft"],
+    ["--spec", "plan", "--draft", "draft", "--authority", "key"],
+])
+def test_separate_commands(monkeypatch, source):
+    monkeypatch.setattr(sys, "argv", ["intake", "--out", "delivery", "--review", "review", *source])
+    with pytest.raises(SystemExit) as err:
+        intake.main()
+    assert err.value.code == 2
 
 
 @pytest.fixture
@@ -105,16 +116,16 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     monkeypatch.setattr(guard, "SOURCE", Path(paths["planner"]))
     release = dict(env_id="a"*64, protected_sha256="b"*64, version="release", protected_version="1")
     monkeypatch.setattr(handoff, "_external", lambda *a: dict(release, test_only=False))
-    args = SimpleNamespace(spec=base/"spec", review=base/"review", authority=base/"authority",
+    args = SimpleNamespace(spec=base/"spec", review=base/"review",
                            out=data.out, wait_seconds=0)
-    key = base/"key"
-    for path in (key, args.authority):
+    key, authority = base/"key", base/"authority"
+    for path in (key, authority):
         path.write_bytes(os.urandom(32))
         path.chmod(0o600)
     issued = base / "issuer"
     issued.mkdir(mode=0o750)
     approval, proof = issued/"approval.json", issued/"verified.json"
-    seal = SimpleNamespace(draft=data.out/"reviewed.json", review=args.review, authority=args.authority,
+    seal = SimpleNamespace(draft=data.out/"reviewed.json", review=args.review, authority=authority,
                            out=issued, wait_seconds=0)
     accepted = base/"acceptance"
     worker = dict(host=os.uname().nodename, slot=3, acceptance=str(accepted), lease=str(base/"lease"))
@@ -136,10 +147,9 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
             dict(worker, slot="cpu", lease=None, acceptance=str(base/"cpu")),
             worker, dict(worker, host="other", acceptance=str(base/"other"), lease=str(base/"other-lease"))])
     schema.save(args.spec, spec)
-    monkeypatch.setattr(intake, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
+    monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
     monkeypatch.setattr(intake, "_trusted", lambda p: p.read_bytes())
     monkeypatch.setattr(service, "planner", lambda *a: None)
-    monkeypatch.setattr(issuer, "sys", intake.sys)
     access = os.access
     def restricted(p, mode):
         if p in (base, accepted, approval, seal.draft, issued, proof) or str(p).endswith(("/truth", "/vault")):
@@ -156,7 +166,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         info = original(path, *a, **kw)
         if path in (Path(paths["state"]), Path(paths["inbox"])):
             return SimpleNamespace(st_uid=uid+2, st_nlink=info.st_nlink, st_mode=info.st_mode)
-        if path in (accepted, base/"cpu", approval, proof, data.out, issued, seal.draft, key, args.authority):
+        if path in (accepted, base/"cpu", approval, proof, data.out, issued, seal.draft, key, authority):
             owner = 0 if path in (accepted, base/"cpu") else uid if path in (data.out, seal.draft) else uid+2 if path == key else uid+1
             return SimpleNamespace(st_uid=owner,
                                    st_nlink=info.st_nlink, st_mode=info.st_mode)
@@ -184,31 +194,31 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     role[0] = uid+1
     args.review.write_text("0"*64+"\n")
     with pytest.raises(core.LaunchError, match="复核"):
-        issuer.issue(seal)
+        intake.issue(seal)
     args.review.write_text(schema.digest(draft)+"\n")
     with monkeypatch.context() as exposed:
         exposed.setattr(os, "access", lambda p, mode: str(p).endswith("/vault") and mode == os.X_OK)
         with pytest.raises(core.LaunchError, match="评测数据"):
-            issuer.issue(seal)
+            intake.issue(seal)
     with monkeypatch.context() as same_key:
         same_key.setattr(core, "read_key", lambda p: key.read_bytes())
         with pytest.raises(core.LaunchError, match="密钥须独立"):
-            issuer.issue(seal)
+            intake.issue(seal)
     assert not approval.exists() and not proof.exists()
-    result = issuer.issue(seal)
-    assert issuer.issue(seal) == result
+    result = intake.issue(seal)
+    assert intake.issue(seal) == result
     role[0] = uid+2
     if pool:
         from test_m9_mandate import register
         assert not proof.exists()
         with pytest.raises(core.LaunchError):
-            service.verify(approval, args.authority, key, uid+1)
+            service.verify(approval, authority, key, uid+1)
         role[0] = uid
         proof = register(base / "control", schema.read(approval))
         role[0] = uid+2
     signed = service.verify(approval, proof, key, uid+1)
     assert result["authorization_sha256"] == schema.digest(signed)
-    assert signed["signature"] == core.sign(draft, args.authority.read_bytes())
+    assert signed["signature"] == core.sign(draft, authority.read_bytes())
     assert not any(path.name == "key" for path in data.out.rglob("*"))
     # 用正式执行端从签批原件重新生成任务图。只替代环境、权限和最后的设备执行。
     for name in ("work", "state", "inbox"):

@@ -1,6 +1,5 @@
 """03§4.2：单写者预算的前滚恢复。只修复可由原始签名逐字节证明的中断。"""
 
-import hmac
 import os
 
 from launcher import core
@@ -31,16 +30,11 @@ def finish(path):
     sync_dir(path.parent)
 
 
-def recover(path, handle, approval, secret):
-    tmp = path.with_suffix(".next")
-    if not os.path.lexists(tmp):
-        return
-    intent = read(tmp)
-    require(hmac.compare_digest(intent["signature"], core.sign(intent, secret)),
-            "03§4.2：前滚记录签名不符")
+def recover(path, handle, approval, secret, intent):
+    """复用调用方已验签并核对链前缀的记录，避免重复读取。"""
     doc, event, offset = intent["snapshot"], intent["event"], intent["offset"]
     require(doc["approval"] == approval and event["snapshot"] == digest(doc)
-            and doc["signature"] == core.sign(doc, secret) and event["signature"] == core.sign(event, secret),
+            and core.valid_signature(doc, secret) and core.valid_signature(event, secret),
             "03§4.2：不能跨授权恢复")
     prior = digest(read(path)) if path.exists() else None
     handle.seek(offset)

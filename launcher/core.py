@@ -35,6 +35,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -135,7 +136,24 @@ def sign(payload: dict[str, Any], key: bytes) -> str:
     return hmac.new(key, canonical(body), hashlib.sha256).hexdigest()
 
 
-def record_digest(log: dict[str, Any]) -> str:
+def valid_signature(record: dict[str, Any], key: bytes) -> bool:
+    """03§1.1：审批、账本和读取记录按同一规范验签。"""
+    sig = record.get("signature")
+    return isinstance(sig, str) and bool(re.fullmatch("[0-9a-f]{64}", sig)) and hmac.compare_digest(sig, sign(record, key))
+
+
+@contextmanager
+def locked_directory(path: Path, *, blocking=True):
+    """持锁至原子投递和目录同步结束，单轮发令冲突时立即退出。"""
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def record_digest(log: Any) -> str:
     """一份读取记录（含签名）的摘要，父记录按它引用。"""
     return hashlib.sha256(canonical(log)).hexdigest()
 
@@ -278,8 +296,7 @@ def verify_record(log: dict[str, Any], key: bytes, registry: Path, *, _depth: in
     """只核对记录本身：签名、登记目录副本一致、父记录链（03§1.1 第 5 条）。"""
     if _depth > 64:
         raise LaunchError("03§1.1：继承链过长或成环")
-    sig = log.get("signature")
-    if not isinstance(sig, str) or not re.fullmatch("[0-9a-f]{64}", sig) or not hmac.compare_digest(sig, sign(log, key)):
+    if not valid_signature(log, key):
         raise LaunchError("03§1.1：读取记录签名不符")
     rid = _safe_run_id(log.get("run_id"))
     copy = registry / RUNS_DIR / f"{rid}.json"

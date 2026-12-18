@@ -40,7 +40,7 @@ run_m9_service() {
 }
 
 run_m9_service intake --spec "$SPEC" --review "$REVIEW" --out "$DELIVERY" --wait-seconds "$WAIT"
-run_m9_service issuer --draft "$DELIVERY/reviewed.json" --review "$REVIEW" \
+run_m9_service intake --draft "$DELIVERY/reviewed.json" --review "$REVIEW" \
   --authority "$ISSUER_KEY" --out "$ISSUED" --wait-seconds "$WAIT"
 ```
 
@@ -57,7 +57,7 @@ python3 -m tools.mandate --directory "$BUDGET_DIR" --approval "$VERIFIED_COPY"
 ```bash
 approval="$ISSUED/approval.json"
 active="$BUDGET_DIR/active"
-run_m9_service judge --approval "$approval" --proof "$active" --issuer-uid "$ISSUER_UID" \
+run_m9_service judge --approval "$approval" --authority "$active" --issuer-uid "$ISSUER_UID" \
   --exec-uid "$EXEC_UID" --eval-socket "$EVAL_SOCKET" --wait-seconds "$WAIT"
 
 run_m9_worker() {

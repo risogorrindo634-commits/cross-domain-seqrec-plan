@@ -1,17 +1,15 @@
 """00§5、03§4.2：独立首轮执行端。审批绑定唯一状态目录，先保留、后启动，无法对账就停。"""
 
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import math
 import os
 import stat
-import tempfile
 from pathlib import Path
 import time
 from types import SimpleNamespace
 
-from launcher import core, round_jobs
+from launcher import checkpoint, core, intake, round_jobs, service
 from launcher.sandbox import Sandbox
 from panel_io import integrity
 from rsi import first_round, guard, handoff, notes, study
@@ -46,7 +44,7 @@ def _prepare(record, args, *, station=None, authorization=None):
             "03§1：未经批准的运行时路径别名")
     # 资源池只在调度端登记和评测。工作节点及清账操作不挂载评测服务。
     evaluating = station is None or (args.schedule and not args.close)
-    guard.disjoint(*paths.values(), args.approval, args.key, args.proof,
+    guard.disjoint(*paths.values(), args.approval, args.key, args.authority,
                    *([args.eval_socket] if evaluating else []), *runtime)
     require(all(len(p.parts) > 1 and p.exists() and not os.access(p, os.W_OK) and p.parts[1] not in ("dev", "proc", "sys", "run")
                 for p in runtime) and file_hash(Path(site["bwrap"])) == valid_hash(site["bwrap_sha256"]),
@@ -84,8 +82,7 @@ def _prepare(record, args, *, station=None, authorization=None):
         valid_hash(record["truth_sha256"][a])
         for a in anchors), "01§10：评测端两期真值快照不符")
     # 00§4：任何可遍历的真值目录都拒绝，避免执行账号同时持有回执密钥和评测数据。
-    require(not any(os.access(paths[k], os.R_OK) or os.access(paths[k], os.X_OK)
-                    for k in ("truth", "vault")), "00§4：执行账号可访问评测材料", "POLICY_BLOCKED")
+    require(not service.visible_truth(paths), "00§4：执行账号可访问评测材料", "POLICY_BLOCKED")
     from launcher.judge import Client
     judge = None
     if evaluating:
@@ -107,27 +104,13 @@ def _signed(ctx, name, body, *, exclusive=False):
     record["signature"] = core.sign(record, core.read_key(ctx.key))
     require(not exclusive or not path.exists(), "03§4.2：已登记或中断，禁止重试", "DUPLICATE")
     save(path, record)
-    fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    checkpoint.sync_dir(path.parent)
     return digest(record)
 
 
 def _publish(ctx, name, value):
     _signed(ctx, name, value)
-    path = ctx.paths["inbox"] / (name + ".json")
-    if path.exists():
-        require(first_round._document(path) == value and path.read_bytes() == canonical(value) + b"\n",
-                "03§4：投递原件变化")
-        return
-    # 读方可能正在轮询。先设置最终组权限，原子投递时文件已可读，不能先发布再 chmod。
-    with tempfile.TemporaryDirectory(dir=path.parent) as temp:
-        ready = Path(temp) / "ready"
-        save(ready, value)
-        ready.chmod(0o440)
-        ready.rename(path)
+    intake._publish(ctx.paths["inbox"] / (name + ".json"), value)
 
 
 def _match(work, stage, expected):
@@ -290,14 +273,10 @@ def _step(ctx):
 
 def advance(record, args):
     ctx = _prepare(record, args)
-    fd = os.open(ctx.paths["state"], os.O_RDONLY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with core.locked_directory(ctx.paths["state"], blocking=False):
         if getattr(args, "preflight", False):
             _first(ctx)
             return dict(state="preflight_passed", round_id=ctx.permit["round_id"],
                         study_sha256=ctx.permit["study_sha256"], slot=ctx.record["site"]["slot"],
                         max_card_hours=ctx.permit["max_card_hours"], training_authorized=False)
         return _step(ctx)
-    finally:
-        os.close(fd)
