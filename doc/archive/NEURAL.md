@@ -1,6 +1,6 @@
 # M8 · VK 纯神经网络对照
 
-> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/panel-lab/blob/m8-original/NEURAL.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
+> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/panel-lab/blob/m8-original/NEURAL.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](../../M9-START.md)。
 
 任务为 drop_50。模型面板输入到单个 logit，使用同一监督损失。树模型仅供 evaluator 独立比较。训练、验证和网络推理进程均不得挂载树模型、树预测或完整评测面板。
 
@@ -100,7 +100,7 @@ python -m rsi.temporal --panel "$B02" --out "$VAL" validate --models "$MODELS" -
 
 ## 单独验证折线投影
 
-VK-NN-05 只把 J 的 hinge 打开，配方为 [hinge_J.json](recipes/hinge_J.json)。三个固定种子各训练十轮。种子 17 的附加复跑只用于复现检查。开发验证和原 J 使用同一份 B02 训练侧验证名单。用户从未出现在拟合或选型桶中的独立确认使用桶 3，固定原权重。
+VK-NN-05 只把 J 的 hinge 打开，配方为 [hinge_J.json](../../recipes/hinge_J.json)。三个固定种子各训练十轮。种子 17 的附加复跑只用于复现检查。开发验证和原 J 使用同一份 B02 训练侧验证名单。用户从未出现在拟合或选型桶中的独立确认使用桶 3，固定原权重。
 
 B02 已用于选型，标签截止第 20 周。因此确认只使用 B03，特征截止第 21 周，标签截止第 25 周。准备端须冻结原时长簇。不要把缺周的周表交给面板构造器。
 

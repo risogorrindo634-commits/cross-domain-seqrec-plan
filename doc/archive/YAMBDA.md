@@ -1,6 +1,6 @@
 # Yambda 单域试验
 
-> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/panel-lab/blob/m8-original/YAMBDA.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
+> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/panel-lab/blob/m8-original/YAMBDA.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](../../M9-START.md)。
 
 本入口在 Linux 上使用 Python 3.11+。面板准备需要 numpy、pandas 和 pyarrow。神经网络需要 torch、safetensors 和匹配的昇腾环境。树模型需要 LightGBM。执行器用文件锁避免并发启动同一轮。当前仅支持由人发起的 L0 单问题试验。它不会改代码、调预算或启动下一轮。
 
@@ -118,7 +118,7 @@ python -m adapters.panels "$WEEKLY_5B" "$PANELS_5B" 5b --detail session --joint
 
 训练、推理和核对使用上一节的独立入口，把输入全部换为 5B 视图并指定新的输出目录。昇腾实验给 train 和 predict 都加上 `--require-npu`，禁止某个进程静默回退。服务器可为各配方和种子分配独立的可见设备。每个种子的预测只使用该种子训练出的权重。
 
-[读取器与校验器](panel_io/bridge.py)按数据集名选择分片布局。准备端登记为 `yambda_500m`、`yambda_5b` 或 [`vk_ur01_eighth`](VK.md) 时，必须让同一用户的完整周期连续存放在同一片内，用户编号在片内及片间严格递增。即使仅有一个文件，也须满足这一约束。
+[读取器与校验器](../../panel_io/bridge.py)按数据集名选择分片布局。准备端登记为 `yambda_500m`、`yambda_5b` 或 [`vk_ur01_eighth`](VK.md) 时，必须让同一用户的完整周期连续存放在同一片内，用户编号在片内及片间严格递增。即使仅有一个文件，也须满足这一约束。
 
 500M 和 5B 的周期特征都按整人分片，在校验、归一化、训练和推理时逐片读取，包括收听配方使用的曲目枚举。同一用户的全部周期放在同一片。枚举直接解码为整数，历史标签的未知状态独立于出席标志。若有静态表，按用户标识对齐，重复或缺少用户时拒绝读取。用户索引、静态表、训练标签和顺序仍驻内存。50M、原始事件预处理和树的矩阵构造不在这项保证内。
 
@@ -147,9 +147,9 @@ python -m adapters.panels "$SESSION_WEEKLY" "$BEHAVIOR_VIEWS" 5b --detail behavi
 | 输入 | 每周布局 | 对应神经网络配方 | 树基线 |
 | --- | --- | --- | --- |
 | session | 85 列会话基础统计 | joint_T | 五窗或仅 A02 |
-| [listens](adapters/LISTENS.md) | 145 列数值和 24 列曲目枚举 | listen_I | 五窗或仅 A02，288 个展平位置全部按类别登记 |
-| [behavior](adapters/SESSION.md) | 221 列数值，含兴趣、质量、场内行为 | session_T | 五窗或仅 A02 |
-| [冻结曲目](adapters/ITEM_SSL.md) | 85 列基础统计与 112 列日向量 | context_T | 仅 A02，A03 复用向量 |
+| [listens](../../adapters/LISTENS.md) | 145 列数值和 24 列曲目枚举 | listen_I | 五窗或仅 A02，288 个展平位置全部按类别登记 |
+| [behavior](../../adapters/SESSION.md) | 221 列数值，含兴趣、质量、场内行为 | session_T | 五窗或仅 A02 |
+| [冻结曲目](../../adapters/ITEM_SSL.md) | 85 列基础统计与 112 列日向量 | context_T | 仅 A02，A03 复用向量 |
 
 五窗事件训练时，复制对应单窗 JSON 配方到新的显式路径，将 `train.joint` 设为 `true`，保留其余超参数。使用上文五窗命令，在训练和对账两处传入同一份新配方。单窗沿用原事件配方，仅传入 A02，对照树去掉 `--joint`。上述各组树都用 `gbdt.joint`。冻结向量在 A01 与 A02 的坐标系不同，禁止拼接拟合。五窗程序不接收任意静态表或历史标签列。
 
@@ -335,7 +335,7 @@ python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
 
 ### 首窗冻结的每周曲目方向
 
-这一组只使用 Yambda 5b。三窗训练与 A02 推理共用第 11 周末的同一份自监督词表。带日曲目上下文的分层模型有自己的冻结约定，见[按日汇总的方案](adapters/ITEM_SSL.md)。两种面板不能互换。
+这一组只使用 Yambda 5b。三窗训练与 A02 推理共用第 11 周末的同一份自监督词表。带日曲目上下文的分层模型有自己的冻结约定，见[按日汇总的方案](../../adapters/ITEM_SSL.md)。两种面板不能互换。
 
 准备进程使用同一份原始合并事件文件。指定三个新输出位置 `EARLY`、`WEEKLY` 和 `PANELS`。
 
@@ -380,6 +380,6 @@ python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
 
 ### 曲目分支的参数平均对照
 
-单独比较 [BQ](recipes/joint_BQ.json) 和 [VQ](recipes/joint_VQ.json) 时，在上述命令中使用 `--recipe BQ=recipes/joint_BQ.json --recipe VQ=recipes/joint_VQ.json`，指定新的输出目录，按可用设备设置 `--slots`。两个配方使用相同的输入、模型、监督和学习率。VQ 增加 `train.ema_samples`，取 466,000 个有效样本作为固定衰减尺度。在其他规模的面板上该值不随人数自动调整。
+单独比较 [BQ](../../recipes/joint_BQ.json) 和 [VQ](../../recipes/joint_VQ.json) 时，在上述命令中使用 `--recipe BQ=recipes/joint_BQ.json --recipe VQ=recipes/joint_VQ.json`，指定新的输出目录，按可用设备设置 `--slots`。两个配方使用相同的输入、模型、监督和学习率。VQ 增加 `train.ema_samples`，取 466,000 个有效样本作为固定衰减尺度。在其他规模的面板上该值不随人数自动调整。
 
 设一步中有 n 个有效主任务样本。每步更新后，原有平均参数的系数为 exp(−n / 466000)，新参数的系数为一减去该值。平均参数从训练开始时的模型初始化。末轮验证与落盘使用同一份平均参数。辅助任务数目对 n 没有影响。比较时核对累计有效样本、每轮更新次数和用户读取顺序。
