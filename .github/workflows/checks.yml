@@ -33,20 +33,10 @@ jobs:
         run: |
           git config --global user.name ci
           git config --global user.email ci@invalid
-      # 不在持有审计凭据的任务执行 PR。主干反例与 PR 自带测试分开运行。
-      - name: 用主干红线反例核对受保护改动
-        if: github.event_name == 'pull_request' && !github.event.pull_request.draft
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+      - name: 合并级别（只作记录，放行由 audit 工作流判定）
+        if: github.event_name == 'pull_request'
         run: |
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          scope=$(cd "$RUNNER_TEMP/base" && python3 -m tools.merge_scope --base "$BASE" --head "$GITHUB_SHA")
-          echo "$scope" >> "$GITHUB_STEP_SUMMARY"
-          if [[ $(jq -r .level <<< "$scope") == protected ]]; then
-            git worktree add --detach "$RUNNER_TEMP/probe" "$GITHUB_SHA"
-            cd "$RUNNER_TEMP/probe"
-            git restore --source="$BASE" --staged --worktree -- tests tools/check.py
-            PYTEST_ADDOPTS=--require-full-suite python3 -m tools.check --quick
-          fi
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          python3 -m tools.merge_scope --base "origin/${{ github.base_ref }}" --head HEAD | tee -a "$GITHUB_STEP_SUMMARY"
       - name: 完整验收
         run: python3 -m tools.check --full

@@ -1,13 +1,9 @@
-# 00§4、§5.2：审计只读，回写只能提交评审和状态。合入交给 GitHub 分支保护。
+# 00§5.2：从主干分级，只批准普通改动。独立批准和合入由分支保护核对。
 name: audit
 on:
   workflow_run:
     workflows: [checks]
     types: [completed]
-
-concurrency:
-  group: audit-${{ github.event.workflow_run.head_sha }}
-  cancel-in-progress: false
 
 env:
   PR: ${{ github.event.workflow_run.pull_requests[0].number }}
@@ -15,7 +11,7 @@ env:
   BASE_SHA: ${{ github.sha }}
 
 jobs:
-  inspect:
+  scope:
     if: >-
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.path == '.github/workflows/checks.yml' &&
@@ -25,57 +21,56 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
     outputs:
       level: ${{ steps.scope.outputs.level }}
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - id: scope
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           git fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pr/head"
           test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
           git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
-          python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA" | python3 .github/audit.py prepare
+          python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA" |
+            jq -er '"level=" + (if .version_bump_missing then "version" else .level end)' >> "$GITHUB_OUTPUT"
 
-  # 00§4：一次性隔离 Runner 只接收部署方的只读证明，不检出候选，不持有仓库权限。
-  site:
-    needs: inspect
-    if: needs.inspect.outputs.level == 'site' && vars.SITE_RUNNER != ''
-    runs-on: [self-hosted, linux, "${{ vars.SITE_RUNNER }}"]
-    permissions: {}
-    outputs:
-      receipt: ${{ steps.verify.outputs.receipt }}
-    steps:
-      - id: verify
-        shell: bash
-        run: |
-          file=${PANEL_SITE_RECEIPT:?缺少部署方验收证明}
-          test -f "$file" && test ! -L "$file" && test ! -w "$file" && test "$(stat -c %u "$file")" = 0 || exit 1
-          receipt=$(jq -cse 'select(length == 1) | .[0] | {repo,pr,base,head,success,env_id,evidence}' < "$file")
-          echo "receipt=$receipt" >> "$GITHUB_OUTPUT"
-
-  publish-review:
-    needs: [inspect, site]
-    if: always() && needs.inspect.result == 'success' && needs.inspect.outputs.level != ''
+  audit:
+    needs: scope
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       pull-requests: write
       statuses: write
     steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: 核对当前提交并登记结论
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
-          LEVEL: ${{ needs.inspect.outputs.level }}
-          SITE_RECEIPT: ${{ needs.site.result == 'success' && needs.site.outputs.receipt || '' }}
-        run: python3 .github/audit.py publish
+          LEVEL: ${{ needs.scope.outputs.level }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/pulls/$PR" | jq -e '.state == "open" and (.draft | not) and
+            .base.ref == "main" and .base.sha == env.BASE_SHA and .head.sha == env.HEAD_SHA'
+          case "$LEVEL" in
+            ordinary)
+              gh api "$repo/pulls/$PR/reviews" -f commit_id="$HEAD_SHA" -f event=APPROVE -f body="00§5.2 普通改动通过" --silent
+              state=success; desc="普通改动通过" ;;
+            protected) state=success; desc="分级和版本通过，仍须独立批准" ;;
+            version) state=failure; desc="00§5.2 受保护包版本须恰好加一" ;;
+            *) state=failure; desc="由研究负责人处理" ;;
+          esac
+          gh api "$repo/statuses/$HEAD_SHA" -f context=audit -f state="$state" -f description="$desc" --silent
+
+  # 00§4：仅提供实测证据，是否适用由独立复核人判断。无仓库权限，不检出候选。
+  site:
+    needs: scope
+    if: needs.scope.outputs.level == 'protected' && vars.SITE_RUNNER != ''
+    runs-on: [self-hosted, linux, "${{ vars.SITE_RUNNER }}"]
+    permissions: {}
+    steps:
+      - run: |
+          file=${PANEL_SITE_RECEIPT:?缺少部署方验收证明}
+          test -f "$file" && test ! -L "$file" && test ! -w "$file" && test "$(stat -c %u "$file")" = 0 || exit 1
+          jq -ers 'select(length == 1) | .[0] | select(.success == true and .repo == env.GITHUB_REPOSITORY
+            and .pr == env.PR and .base == env.BASE_SHA and .head == env.HEAD_SHA
+            and (.env_id | test("^[a-f0-9]{64}$")) and (.evidence | test("^https://[^[:space:]]+$")))
+            | "现场环境 \(.env_id) · \(.evidence)"' < "$file" >> "$GITHUB_STEP_SUMMARY"
