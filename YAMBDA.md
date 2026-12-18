@@ -1,6 +1,6 @@
 # Yambda 单域试验
 
-> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/blob/m8-original/YAMBDA.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
+> 本文仅记录 [M8 原版](https://github.com/risogorrindo634-commits/panel-lab/blob/m8-original/YAMBDA.md)。以下命令在标签 `m8-original` 的独立副本执行，产物只供历史复现。当前主干请使用 [M9 启动说明](M9-START.md)。
 
 本入口在 Linux 上使用 Python 3.11+。面板准备需要 numpy、pandas 和 pyarrow。神经网络需要 torch、safetensors 和匹配的昇腾环境。树模型需要 LightGBM。执行器用文件锁避免并发启动同一轮。当前仅支持由人发起的 L0 单问题试验。它不会改代码、调预算或启动下一轮。
 
@@ -178,7 +178,7 @@ python -m rsi.parallel --task drop_50 --version "$BUILD_ID" \
 
 ### 在同一轮累计试验次数和卡时
 
-`rsi.parallel` 可使用跨批次的 [03 §4.2 预算](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/blob/m8-original/rsi/budget.py)。先在输出目录外准备 JSON，由 `BUDGET` 指向这个文件。候选名与配方的短名相同。每个候选的父候选在首次运行前声明，根的父候选用 `null`。本例中的 `T` 是 `J` 的子候选。契约没有填写总卡时上限时，`max_card_hours` 可为 `null`，只登记用量。有明确额度才填正数，单位为 NPU 卡时。
+`rsi.parallel` 可使用跨批次的 [03 §4.2 预算](https://github.com/risogorrindo634-commits/panel-lab/blob/m8-original/rsi/budget.py)。先在输出目录外准备 JSON，由 `BUDGET` 指向这个文件。候选名与配方的短名相同。每个候选的父候选在首次运行前声明，根的父候选用 `null`。本例中的 `T` 是 `J` 的子候选。契约没有填写总卡时上限时，`max_card_hours` 可为 `null`，只登记用量。有明确额度才填正数，单位为 NPU 卡时。
 
 ```json
 {

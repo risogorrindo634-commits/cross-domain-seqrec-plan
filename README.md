@@ -1,4 +1,6 @@
-# 跨域迁移实验方案：Yambda-5B 与 VK-LSVD
+# panel-lab：契约约束下的用户面板校验、评测与训练
+
+仓库原名 `cross-domain-seqrec-plan`。序列推荐方案已作废，跨域迁移也只是次要问题，因此改用与包名、`panel-*` 命令一致的名字。公开数据集 Yambda-5B 与 VK-LSVD 在这里只作桥数据集。
 
 当前以[契约集 1.1](contracts/README.md)为准。科研挑战要求纯单网相对冻结强树、同输入强树在每个判定期及独立锁定期的绝对 ΔAUC 都严格大于 0.200。迁移与上线另行登记。旧方案中的融合目标只保留作历史背景。
 
@@ -38,7 +40,7 @@
 | [`adapters/`](./adapters/) | M5、M7 | Yambda 与 VK 周表、单任务面板、训练与推理视图 |
 | [`gbdt/`](./gbdt/) | 对照 | 活跃量、树模型及平均秩融合 |
 | [`rsi/`](./rsi/) | M9 启动 | 受监督的合成闭环、正式预检、双期评测、谱系预算、回执与草稿核验 |
-| [m8-original](https://github.com/risogorrindo634-commits/cross-domain-seqrec-plan/tree/m8-original) | M8 历史 | 只复现旧批次与[历史预算](YAMBDA.md#在同一轮累计试验次数和卡时)，不随模型包交付 |
+| [m8-original](https://github.com/risogorrindo634-commits/panel-lab/tree/m8-original) | M8 历史 | 只复现旧批次与[历史预算](YAMBDA.md#在同一轮累计试验次数和卡时)，不随模型包交付 |
 | [`model/`](./model/) | M4 | 配置与 recipe、批转张量、按位置归一化、`PARAM_GROUPS` 按组继承、训练循环 |
 | `train.py` / `predict.py` | M3 | 03 §1 的两个入口；`train_report.json` 与 `predict_report.json` |
 | [`launcher/`](./launcher/) | 受保护 | 03§1.1 的启动器：只收隔离视图，生成并签名 `access_log.json`，登记试验与卡时，封存产物（`python3 -m launcher`） |
