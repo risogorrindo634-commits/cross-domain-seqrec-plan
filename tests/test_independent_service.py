@@ -159,6 +159,7 @@ def test_private_mounts_and_device_selection(case, tmp_path, devices):
     req = round_jobs.request(case, case.tune["jobs"][0])
     cmd = sandbox.command(["python"], req, case.paths["code"])
     assert ("--dev-bind" in cmd) == bool(devices)
+    assert ("ASCEND_RT_VISIBLE_DEVICES" in cmd) == bool(devices)
     assert str(req.key) not in cmd and str(req.registry) not in cmd
     assert "--unshare-all" in cmd and "--clearenv" not in cmd and cmd.count("--bind") == 1
     site["env"]["LD_PRELOAD"] = "forbidden"
@@ -185,7 +186,10 @@ def test_sandbox_clears_environment_before_start(case, monkeypatch, tmp_path):
         assert "host-only" not in argv and "--share-net" not in argv
         assert {argv[i+1]: argv[i+2] for i, arg in enumerate(argv) if arg == "--setenv"} == {
             "OMP_NUM_THREADS": "1", "USER": "m9-worker", "HOME": str(req.out), "TMPDIR": str(req.out),
-            "ASCEND_RT_VISIBLE_DEVICES": "7"}
+            "ASCEND_RT_VISIBLE_DEVICES": "0"}
+        assert [argv[i+1:i+3] for i, arg in enumerate(argv)
+                if arg == "--dev-bind" and argv[i+1].removeprefix("/dev/davinci").isdigit()
+                ] == [["/dev/davinci7", "/dev/davinci7"]]
         raise subprocess.TimeoutExpired(argv, 1)
 
     monkeypatch.setenv("M9_PRIVATE_TEST", "host-only")

@@ -34,7 +34,9 @@ class Sandbox:
             args.extend(["--setenv", name, str(req.out)])
         if self.devices:
             slot = str(self.site["slot"])
-            args.extend(["--setenv", "ASCEND_RT_VISIBLE_DEVICES", slot])
+            # 03§1.1：仅绑定获准的物理节点。单卡挂载命名空间内驱动将其编号为逻辑 0。
+            # 再按物理号过滤会隐藏非零卡。部署时须实测逻辑卡与物理节点的对应关系。
+            args.extend(["--setenv", "ASCEND_RT_VISIBLE_DEVICES", "0"])
             for name in ("davinci" + slot, "davinci_manager", "devmm_svm", "hisi_hdc"):
                 node = str(Path(self.site["dev"]) / name)
                 args.extend(["--dev-bind", node, node])
