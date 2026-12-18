@@ -1,0 +1,48 @@
+# 00§4、00§5.1@1.3：外网发布人的最小落地。主干每次更新，用本工作流自己的身份从该提交生成
+# 外网档可信目录（三份附件），打包上传，并附 GitHub 的构建来源证明。发布只依据已合入的提交，
+# 不写仓库，不切换任何在跑任务。
+name: publish
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: publish-${{ github.sha }}
+
+jobs:
+  external:
+    # ENV_LOCK 记录发布机的实际环境（00§5.1）。托管机只代表无卡的 CPU 环境；目标是昇腾机时，
+    # 在与目标一致的构建机上注册自托管 runner，并把仓库变量 PUBLISH_RUNNER 设为它的标签。
+    runs-on: ${{ vars.PUBLISH_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        if: vars.PUBLISH_RUNNER == ''
+        with:
+          python-version: "3.13"
+      - name: 安装依赖（AGENTS.md 第四节；自托管机用已审批的现成环境，不在这里装）
+        if: vars.PUBLISH_RUNNER == ''
+        run: python3 -m pip install numpy pandas pyarrow torch safetensors pytest scikit-learn lightgbm
+      - name: 生成外网档可信目录
+        run: |
+          # 受保护包版本号取自该提交里的 PROTECTED_VERSION（00§5.2#2@1.3）。
+          python3 -m tools.publish external --repo . --rev "$GITHUB_SHA" \
+            --out "$RUNNER_TEMP/trusted" | tee -a "$GITHUB_STEP_SUMMARY"
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/trusted-${GITHUB_SHA}.tar.gz" trusted
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: ${{ runner.temp }}/trusted-${{ github.sha }}.tar.gz
+      - uses: actions/upload-artifact@v6
+        with:
+          name: trusted-${{ github.sha }}
+          path: ${{ runner.temp }}/trusted-${{ github.sha }}.tar.gz
+          retention-days: 90
