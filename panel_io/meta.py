@@ -237,6 +237,8 @@ class PanelMeta:
     #: `backfilled` 这个键在 meta 里到底有没有出现。01 §10 要求"已填写"，
     #: 空列表合法、整个键缺失不合法，所以这两种情况必须分得开。
     has_backfilled_key: bool = True
+    # 01§5：只在采用新投影协议的面板校验版本，保留旧面板缺省值。
+    schema_version: str | None = None
 
     # --------------------------------------------------------------- 派生量
 
@@ -307,6 +309,7 @@ class PanelMeta:
             split_source=str(d.get("split_source", "provider")),
             fitted=tuple(FittedArtifact.from_json(f) for f in d.get("fitted", [])),
             has_backfilled_key="backfilled" in d,
+            schema_version=d.get("schema_version"),
         )
 
     @classmethod
@@ -332,7 +335,7 @@ def meta_fingerprint(meta: PanelMeta) -> str:
     h.update(f"P={meta.n_periods}|unit={meta.period_unit}".encode())
     # 冻结向量的坐标系必须跨训练、预测完全一致，列名相同不足以保证这一点。
     from panel_io import taste
-    if any(c.group == taste.GROUP for c in meta.columns):
+    if taste.is_development_layout(meta) or any(c.group == taste.GROUP for c in meta.columns):
         h.update(taste.check_frozen(meta).encode())
     if any(c.group == "日曲目" for c in meta.columns):
         from panel_io.item_context import check_context
