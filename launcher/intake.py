@@ -63,8 +63,8 @@ def _draft(spec, out, *, deadline=0):
     fields(spec["template"]["site"], "runtime bwrap bwrap_sha256 dev proc env seconds")
     require(spec["schema_version"] == "m9-intake-v1", "00§5：准备计划版本不符")
     paths = {k: plain(Path(v)) for k, v in spec["paths"].items()}
-    source = plain(Path(spec["source"]))
-    guard.disjoint(source, out, *paths.values())
+    source = spec["source"]
+    guard.disjoint(*freeze.sources(source).values(), out, *paths.values())
     require(paths["code"] == integrity.repo_root() and paths["planner"] == guard.SOURCE,
             "00§5：独立安装或计划路径不符")
     template = spec["template"]

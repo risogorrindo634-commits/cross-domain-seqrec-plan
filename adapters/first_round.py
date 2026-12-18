@@ -442,16 +442,25 @@ def _authority(trust):
             )
         require((root / rel).read_bytes() == (trust / rel).read_bytes(), "发布附件与独立副本不符")
     report = integrity.require("adapter", root=root, formal=True)
+    _check_release(report, root / lock)
+    return _installation(root, trust, report)
+
+
+def _check_release(report, lock):
+    """00§5：发布版本与执行端一致，面板仍保留生成时的 01 数据版本。"""
     require(
         report.status == "verified"
         and report.env.profile == "external"
-        and report.contract.version == "1.1"
+        and report.contract.version == "1.3"
         and not report.protected.version.startswith("acceptance-")
         and not any(
-            line.strip() == "# scope: acceptance-only" for line in (root / lock).read_text().splitlines()
+            line.strip() == "# scope: acceptance-only" for line in lock.read_text().splitlines()
         ),
-        "只接受经独立复核的 1.1 外网档",
+        "00§5：只接受经独立复核的 1.3 外网档",
     )
+
+
+def _installation(root, trust, report):
     # 07§1.5–1.7：独立校验安装记录及解释器，避免把有清单的源码检出当作安装版本。
     from tools import offline
 
