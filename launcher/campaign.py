@@ -14,10 +14,8 @@ from rsi import continuous, first_round, notes, study
 from rsi.schema import canonical, decode, digest, fields, identifier, number, plain, read, require, save
 
 
-def prepare(record, args):
-    """00§5：外层审批已由入口验签。各节点共用全部材料，只替换签过的卡位与验收文件。"""
-    fields(record, "schema_version signature key_sha256 planner_sha256 paths template budget workers")
-    require(record["schema_version"] == "m9-campaign-v1", "00§5：连续任务版本错误")
+def limits(record):
+    """03§4.2：签发端和执行端共用相同的范围与预算上限。"""
     budget = record["budget"]
     fields(budget, "budget_id rounds trials card_hours cards prior_trials prior_card_hours prior_queries")
     for name, limit in (("rounds", 20), ("cards", 16)):
@@ -34,13 +32,21 @@ def prepare(record, args):
         number(worker["slot"], integer=True)
     require(len({(w["host"], w["slot"]) for w in workers}) == len(workers)
             and len({w["lease"] for w in workers}) == len(workers), "03§4：重复卡位或租约")
-    selected = [w for w in workers if (w["host"], w["slot"]) == (os.uname().nodename, args.slot)]
-    require(len(selected) == 1, "03§4：本机卡位不在审批范围")
-    worker = selected[0]
     template = record["template"]
     require(0 < number(template["max_card_hours"]) <= budget["card_hours"]
             and Path(record["paths"]["state"]).name == identifier(budget["budget_id"]),
             "03§4.2：单轮上限或账本编号不符")
+
+
+def prepare(record, args):
+    """00§5：外层审批已由入口验签。各节点共用全部材料，只替换签过的卡位与验收文件。"""
+    fields(record, "schema_version signature key_sha256 planner_sha256 paths template budget workers")
+    require(record["schema_version"] == "m9-campaign-v1", "00§5：连续任务版本错误")
+    limits(record)
+    workers, budget, template = record["workers"], record["budget"], record["template"]
+    selected = [w for w in workers if (w["host"], w["slot"]) == (os.uname().nodename, args.slot)]
+    require(len(selected) == 1, "03§4：本机卡位不在审批范围")
+    worker = selected[0]
     first = dict(template, schema_version="m9-independent-first-v1",
                  paths=dict(record["paths"], acceptance=worker["acceptance"]),
                  site=dict(template["site"], slot=worker["slot"]), acceptance_sha256=worker["acceptance_sha256"],
