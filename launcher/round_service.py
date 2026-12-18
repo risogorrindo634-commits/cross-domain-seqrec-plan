@@ -72,6 +72,9 @@ def _prepare(record, args):
     require(set(record["truth_sha256"]) == set(anchors) and all(
         valid_hash(record["truth_sha256"][a])
         for a in anchors), "01§10：评测端两期真值快照不符")
+    require(all(paths[k].is_dir() and all((paths[k] / a).is_dir() for a in anchors)
+                for k in ("truth", "vault")), "01§4、§10：两期开发面板或独立标签库未就绪", "PREMISE_FAILED")
+    round_jobs.preflight_inputs(paths, settings["catalog"]["views"], record["truth_sha256"])
     state, inbox = paths["state"], paths["inbox"]
     require(all(p.is_dir() and p.stat().st_uid == os.geteuid() and not os.access(p.parent, os.W_OK)
                 for p in (state, inbox))

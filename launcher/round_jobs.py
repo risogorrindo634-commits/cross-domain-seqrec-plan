@@ -4,18 +4,51 @@ from pathlib import Path
 
 from evaluator.access import check_access_logs
 from evaluator.compare import compare
+from evaluator.development_vault import check_snapshot, validated
 from evaluator.premise import RunDir, parse_data_usage
 from evaluator.verdict import Expect
 from launcher import core
 from launcher.sandbox import Sandbox
-from panel_io import integrity
-from evaluator.development_vault import validated
+from panel_io import integrity, taste
+from panel_io.meta import PanelMeta, meta_fingerprint
 from panel_io.tables import ParquetSource
 from panel_io.views import view_digest
 from rsi import first_round
-from rsi.schema import digest, plain, read, require, save
+from rsi.schema import Blocked, digest, plain, read, require, save
 
 TASK = "drop_50"
+
+
+def preflight_inputs(paths, rows, truth):
+    """01§5、§10：发放首次额度前复核七窗。对外不返回名单、标签内容或评测统计。"""
+    require([(r["role"], r["feature_end"]) for r in rows]
+            == [(role, end) for role, ends in taste.DEVELOPMENT.items() for end in ends],
+            "01§2.1、02§5：须按顺序提供五个训练窗和两个判定窗", "PREMISE_FAILED")
+    try:
+        fingerprints = set()
+        for row in rows:
+            anchor, role = row["anchor"], row["role"]
+            view = plain(paths["views"] / anchor)
+            meta = PanelMeta.load(view, allow_view=True)
+            taste.check_development(meta, role)
+            fingerprints.add(meta_fingerprint(meta))
+            require(meta.anchor == anchor and meta.feature_end == row["feature_end"],
+                    "01§5：首轮视图与登记的锚点不符", "PREMISE_FAILED")
+            if role == "train":
+                # 宿主对训练标签只核对回执。独立端须把实际文件和挂载列也核对完。
+                mounts = core.panel_mounts(view, role, task=TASK)
+                require([m["reads"] for m in mounts] == ["features", "labels:" + TASK]
+                        and all(m["view_sha256"] == row["view_sha256"] for m in mounts),
+                        "01§8、03§1.1：训练投影的列或回执不符", "PREMISE_FAILED")
+            else:
+                check_snapshot(plain(paths["truth"] / anchor), plain(paths["vault"] / anchor), TASK,
+                               truth[anchor], view, row["view_sha256"], row["eval_users_sha256"])
+        require(len(fingerprints) == 1, "01§9：首轮七窗的结构或冻结坐标不一致", "PREMISE_FAILED")
+    except Blocked:
+        raise
+    except (OSError, TypeError, ValueError, KeyError, core.LaunchError) as exc:
+        raise Blocked(f"01§5、§8、§10：开发窗 {anchor} 的投影或冻结材料核对失败",
+                      "PREMISE_FAILED") from exc
 
 
 def request(ctx, job):
@@ -93,8 +126,9 @@ def evaluate(ctx, question, jobs, records):
     anchor = question["panel"].split("/")[1]
     panel = plain(ctx.paths["truth"] / anchor)
     vault = plain(ctx.paths["vault"] / anchor)
-    visible = read(ctx.paths["views"] / anchor / "receipt.json")["files"]
-    meta, source = validated(panel, vault, TASK, ctx.record["truth_sha256"][anchor], visible)
+    row = next(r for r in ctx.settings["catalog"]["views"][-2:] if r["anchor"] == anchor)
+    meta, source = validated(panel, vault, TASK, ctx.record["truth_sha256"][anchor],
+                             plain(ctx.paths["views"] / anchor), row["view_sha256"], question["eval_users_sha256"])
     require(meta.panel_id == question["panel"] and meta.tasks[TASK].eval_users.sha256 == question["eval_users_sha256"],
             "02§6：应评名单不符")
     protocol = question["protocol"]

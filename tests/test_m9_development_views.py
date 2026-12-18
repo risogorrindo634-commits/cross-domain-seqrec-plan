@@ -1,10 +1,13 @@
 """01§2.1、§5、§9：把真实分组的七窗投影一路交给编排、挂载、训练和预测入口。"""
 
 from dataclasses import replace
+import hashlib
 from pathlib import Path
+import shutil
 
 import pytest
 
+from evaluator.development_vault import check_snapshot, validated
 from launcher import core, round_jobs
 from ledger.usage import UsageLedger
 from panel_io import repertoire, taste
@@ -102,13 +105,26 @@ def make_views(base):
         data.features["c_001"] = data.features["c_001"].abs()
         role = "train" if end <= 19 else "inference"
         roster = None
+        projected = projection(name, end)
+        train = data.labels.loc[data.labels.split == "train"].copy()
         if role == "train":
-            data.labels = data.labels.loc[data.labels.split == "train"].copy()
+            data.labels = train
             data.eval_users.clear()
         else:
             roster = data.meta_json["tasks"][0]["eval_users"]["sha256"]
+            # 仅测试构建器生成独立库，后续模型命令只收到 view 路径。
+            held = data.labels.loc[data.labels.split == "test"].copy()
+            vault = base / "vault" / name
+            vault.mkdir(parents=True)
+            held.to_parquet(vault / "test_labels.parquet", index=False)
+            known = held.dropna(subset=[TASK]).sort_values("user_id")
+            raw = b"".join(schema.canonical([u, int(y)]) + b"\n" for u, y in zip(known.user_id, known[TASK], strict=True))
+            data.meta_json.update(schema_version="panel-2", columns=projected["columns"], fitted=projected["fitted"])
+            data.meta_json["tasks"][0]["test_labels"] = dict(n=len(known), sha256=hashlib.sha256(raw).hexdigest())
+            data.labels = train
+            data.write(base / "truth" / name)
             data.labels = None
-        data.meta_json = projection(name, end)
+        data.meta_json = projected
         data.write(view)
         receipt = dict(role=role, validated="yambda_5b/"+name, files=manifest(view))
         schema.save(view / "receipt.json", receipt)
@@ -117,6 +133,86 @@ def make_views(base):
     catalog = dict(evidence_sha256=schema.digest(evidence), views=rows)
     return dict(code=ROOT, round_id="synthetic", max_card_hours=1.0, evidence=evidence, catalog=catalog,
                 views=base / "views")
+
+
+def snapshot_digest(panel, vault):
+    return schema.digest(dict(panel=manifest(panel), vault=core.tree_digests(vault)))
+
+
+@pytest.fixture(scope="module")
+def snapshots(tmp_path_factory):
+    base = tmp_path_factory.mktemp("snapshots").resolve()
+    settings = make_views(base)
+    return base, settings["catalog"]["views"]
+
+
+def test_preflight_checks_files_without_decoding_truth(snapshots, monkeypatch):
+    import pandas as pd
+
+    base, rows = snapshots
+    paths = {k: base / k for k in ("views", "truth", "vault")}
+    truth = {a: snapshot_digest(base / "truth" / a, base / "vault" / a) for a in ("J1", "J2")}
+    original = pd.read_parquet
+
+    def limited(path, *args, **kw):
+        assert not Path(path).is_relative_to(paths["vault"])
+        if Path(path).name == "labels.parquet":
+            assert kw.get("columns") == ["split"] and Path(path).is_relative_to(paths["views"])
+        return original(path, *args, **kw)
+
+    with monkeypatch.context() as checks:
+        checks.setattr(pd, "read_parquet", limited)
+        assert round_jobs.preflight_inputs(paths, rows, truth) is None
+        with pytest.raises(schema.Blocked, match="J2"):
+            round_jobs.preflight_inputs(paths, rows, dict(truth, J2="0"*64))
+    for row in rows[-2:]:
+        a = row["anchor"]
+        meta, source = validated(base / "truth" / a, base / "vault" / a, TASK, truth[a],
+                                 base / "views" / a, row["view_sha256"], row["eval_users_sha256"])
+        assert meta.anchor == a and set(source.labels().split) == {"test"}
+
+
+@pytest.mark.parametrize("issue", ["目标变短", "周改日", "延迟", "统计冒充", "拟合摘要", "变列", "多分片",
+                                   "少分片", "多静态表", "错名单", "错视图", "多标签", "漏登记"])
+def test_independently_frozen_snapshots_must_match(snapshots, tmp_path, issue):
+    base, rows = snapshots
+    row = rows[-2]
+    panel = tmp_path.resolve() / "truth" / "J1"
+    shutil.copytree(base / "truth" / "J1", panel)
+    vault, view = base / "vault" / "J1", base / "views" / "J1"
+    raw = schema.read(panel / "meta.json")
+    task = raw["tasks"][0]
+    if issue == "目标变短":
+        task.update(label_end=24, available_at=24)
+    elif issue == "周改日":
+        raw["period_unit"] = "day"
+    elif issue == "延迟":
+        task["available_at"] += 1
+    elif issue == "统计冒充":
+        task["test_labels"]["n"] = True
+    elif issue == "拟合摘要":
+        raw["fitted"][0]["sha256"] = "b"*64
+    elif issue == "变列":
+        raw["columns"][310]["group"] = "曲库持续性"
+    elif issue == "多分片":
+        (panel / "features" / "extra.parquet").write_bytes(b"extra")
+    elif issue == "少分片":
+        next((panel / "features").glob("*.parquet")).unlink()
+    elif issue == "多静态表":
+        (panel / "static.parquet").write_bytes(b"extra")
+    elif issue == "错名单":
+        row = dict(row, eval_users_sha256="e"*64)
+    elif issue == "错视图":
+        row = dict(row, view_sha256="e"*64)
+    elif issue == "多标签":
+        (panel / "test_labels.parquet").write_bytes(b"extra")
+    else:
+        task.pop("test_labels")
+    schema.save(panel / "meta.json", raw, replace=True)
+    # 重算完整端摘要，确保失败原因不是旧哈希。
+    with pytest.raises(ValueError, match="标签库"):
+        check_snapshot(panel, vault, TASK, snapshot_digest(panel, vault), view,
+                       row["view_sha256"], row["eval_users_sha256"])
 
 
 def test_seven_views_through_tree_and_network(tmp_path):

@@ -278,6 +278,8 @@ def test_cpu_projected_training_and_separate_vault(tmp_path, monkeypatch):
         else:
             panels.append(view)
             data.eval_users.clear()
+        for field in ("split_source", "backfilled"):
+            data.meta_json.pop(field)
         data.meta_json["tasks"] = [{k: t[k] for k in ("name", "label_start", "label_end", "available_at")}
                                    for t in data.meta_json["tasks"]]
         data.write(view)
@@ -297,10 +299,11 @@ def test_cpu_projected_training_and_separate_vault(tmp_path, monkeypatch):
         assert log["exit_code"] == log["devices"] == log["card_hours"] == 0
         assert core.verify_access_log(req.out, core.read_key(key), req.registry) == log
     frozen = schema.digest(dict(panel=manifest(panel), vault=core.tree_digests(vault)))
-    visible = schema.read(view / "receipt.json")["files"]
+    visible = (view, schema.digest(schema.read(view / "receipt.json")),
+               schema.read(panel / "meta.json")["tasks"][0]["eval_users"]["sha256"])
     with pytest.raises(ValueError, match="标签库"):
-        validated(panel, vault, task, "0"*64, visible)
-    meta, src = validated(panel, vault, task, frozen, visible)
+        validated(panel, vault, task, "0"*64, *visible)
+    meta, src = validated(panel, vault, task, frozen, *visible)
     assert set(src.labels().split) == {"test"}
     assert schema.read(pred.out / "predict_report.json")["eval_users"]["sha256"] == meta.tasks[task].eval_users.sha256
     assert not (view / "labels.parquet").exists()
@@ -320,38 +323,83 @@ def test_planner_byte_pinning_and_no_import_sidecars(tmp_path, monkeypatch):
         service.planner(root, schema.digest(core.tree_digests(root)))
 
 
-def test_preflight_reconstructs_release_and_rejects_test_package(case, monkeypatch, tmp_path):
+@pytest.fixture
+def prepared_service(monkeypatch, tmp_path):
     from rsi import guard
+    from test_m9_development_views import make_views, snapshot_digest
+
     base = tmp_path.resolve()
-    paths = {k: v for k, v in case.paths.items() if k != "ledger"}
-    paths.update({k: base / k for k in ("planner", "truth", "vault", "acceptance")})
-    paths["state"].chmod(0o700)
-    paths["inbox"].chmod(0o750)
-    args = SimpleNamespace(key=case.key, authority=base / "authority", approval=base / "approval")
+    settings = make_views(base)
+    graph = study.build(**settings)
+    names = "state inbox work evidence catalog trust planner truth vault acceptance"
+    paths = {k: base / k for k in names.split()}
+    paths.update(code=settings["code"], views=settings["views"])
+    for k in ("state", "inbox", "work"):
+        paths[k].mkdir(mode=0o700)
+    for k in ("evidence", "catalog"):
+        schema.save(paths[k], settings[k])
+    args = SimpleNamespace(key=base / "key", authority=base / "authority", approval=base / "approval")
+    args.key.write_bytes(b"x"*32)
+    args.key.chmod(0o600)
     program = base / "isolation"
     program.write_bytes(b"")
     runtime = base / "runtime"
     runtime.mkdir()
-    p = case.permit
-    release = {k: p[k] for k in ("env_id", "protected_sha256", "protected_version", "version")}
-    schema.save(paths["acceptance"], dict(env_id=p["env_id"], protected_sha256=p["protected_sha256"],
-                study_sha256=p["study_sha256"], isolation=True, canaries=True, reproducibility=True, exclusive_slot=0))
+    release = dict(env_id="a"*64, protected_sha256="b"*64, version="0000000-1", protected_version="rc")
+    schema.save(paths["acceptance"], dict(env_id=release["env_id"], protected_sha256=release["protected_sha256"],
+                study_sha256=graph["study_sha256"], isolation=True, canaries=True, reproducibility=True, exclusive_slot=0))
     record = dict(**release, schema_version="m9-independent-first-v1", signature="d"*64, key_sha256="e"*64,
-                  paths={k: str(v) for k, v in paths.items()}, round_id=p["round_id"], study_sha256=p["study_sha256"],
-                  max_card_hours=p["max_card_hours"], memory_bytes=1000, expires=case.record["expires"],
+                  paths={k: str(v) for k, v in paths.items()}, round_id=graph["round_id"], study_sha256=graph["study_sha256"],
+                  max_card_hours=graph["max_card_hours"], memory_bytes=1000, expires=int(time.time())+600,
                   planner_sha256="d"*64, acceptance_sha256=schema.file_hash(paths["acceptance"]),
                   site=dict(runtime=[str(runtime)], bwrap=str(program), bwrap_sha256=schema.file_hash(program),
                             dev="/dev", proc="/proc", env={}, slot=0, seconds=30),
-                  truth_sha256={r["anchor"]: "f"*64 for r in case.settings["catalog"]["views"][-2:]})
+                  truth_sha256={a: snapshot_digest(paths["truth"] / a, paths["vault"] / a) for a in ("J1", "J2")})
+    monkeypatch.setattr(handoff, "_external", lambda *a: dict(**release, test_only=False))
     monkeypatch.setattr(guard, "SOURCE", paths["planner"])
     monkeypatch.setattr(round_service.os, "access", lambda *a: False)
     monkeypatch.setattr(round_service.integrity, "_detect_npu", lambda: "设备")
     monkeypatch.setattr(round_service.integrity, "_detect_cann", lambda: "8.5.2")
-    assert round_service._prepare(record, args).tune == case.tune
+    return record, args, paths, graph
+
+
+def test_preflight_reconstructs_release_and_rejects_test_package(prepared_service, monkeypatch):
+    record, args, paths, graph = prepared_service
+    assert round_service._prepare(record, args).tune == graph
     with pytest.raises(schema.Blocked):
         round_service._prepare(dict(record, study_sha256="0"*64), args)
     with pytest.raises(schema.Blocked):
         round_service._prepare(dict(record, site=dict(record["site"], runtime=[str(paths["state"])])), args)
-    monkeypatch.setattr(handoff, "_external", lambda *a: dict(release, test_only=True))
+    monkeypatch.setattr(handoff, "_external", lambda *a: dict(test_only=True))
     with pytest.raises(schema.Blocked, match="验收包"):
         round_service._prepare(record, args)
+
+
+@pytest.mark.parametrize("issue", ["目录缺失", "空目录", "缺一期", "内容改变", "重签错期", "错摘要", "错训练标签"])
+def test_missing_materials_stop_before_allocation(prepared_service, monkeypatch, issue):
+    from test_m9_development_views import snapshot_digest
+
+    record, args, paths, _ = prepared_service
+    panel, vault = paths["truth"] / "J2", paths["vault"] / "J2"
+    if issue in ("目录缺失", "空目录"):
+        paths["truth"].rename(paths["truth"].with_name("staged"))
+        if issue == "空目录":
+            paths["truth"].mkdir()
+    elif issue == "缺一期":
+        vault.rename(vault.with_name("staged"))
+    elif issue == "内容改变":
+        (vault / "test_labels.parquet").write_bytes(b"changed")
+    elif issue == "重签错期":
+        meta = schema.read(panel / "meta.json")
+        meta["tasks"][0]["label_end"] -= 1
+        schema.save(panel / "meta.json", meta, replace=True)
+        record["truth_sha256"]["J2"] = snapshot_digest(panel, vault)
+    elif issue == "错训练标签":
+        (paths["views"] / "R17" / "labels.parquet").write_bytes(b"changed")
+    else:
+        record["truth_sha256"]["J1"] = "f"*64
+    monkeypatch.setattr(round_jobs, "execute", lambda *a: pytest.fail("03§4：材料未齐不应启动"))
+    with pytest.raises(schema.Blocked) as refused:
+        round_service.advance(record, args)
+    assert refused.value.code == "PREMISE_FAILED"
+    assert not list(paths["state"].iterdir()) and not list(paths["inbox"].iterdir())
