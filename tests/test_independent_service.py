@@ -160,10 +160,42 @@ def test_private_mounts_and_device_selection(case, tmp_path, devices):
     cmd = sandbox.command(["python"], req, case.paths["code"])
     assert ("--dev-bind" in cmd) == bool(devices)
     assert str(req.key) not in cmd and str(req.registry) not in cmd
-    assert "--unshare-all" in cmd and "--clearenv" in cmd and cmd.count("--bind") == 1
+    assert "--unshare-all" in cmd and "--clearenv" not in cmd and cmd.count("--bind") == 1
     site["env"]["LD_PRELOAD"] = "forbidden"
     with pytest.raises(core.LaunchError):
         sandbox.command([], req, case.paths["code"])
+
+
+def test_sandbox_clears_environment_before_start(case, monkeypatch, tmp_path):
+    """03§1.1：旧隔离器没有清环境参数，任何版本都须从空环境启动。"""
+    import subprocess
+    program = tmp_path / "bwrap"
+    program.write_bytes(b"")
+    site = dict(bwrap=str(program), bwrap_sha256=schema.file_hash(program), slot=7,
+                runtime=[], env={"OMP_NUM_THREADS": "1"}, dev="/dev", proc="/proc")
+    sandbox = Sandbox(site, 1, 10, case.record["expires"])
+    req = round_jobs.request(case, case.tune["jobs"][0])
+    calls = []
+
+    def run(argv, **options):
+        calls.append(argv)
+        assert options["env"] == {} and options["close_fds"] is True
+        assert options["stdin"] == options["stdout"] == options["stderr"] == subprocess.DEVNULL
+        assert "--clearenv" not in argv and "--unshare-all" in argv
+        assert "host-only" not in argv and "--share-net" not in argv
+        assert {argv[i+1]: argv[i+2] for i, arg in enumerate(argv) if arg == "--setenv"} == {
+            "OMP_NUM_THREADS": "1", "HOME": str(req.out), "TMPDIR": str(req.out),
+            "ASCEND_RT_VISIBLE_DEVICES": "7"}
+        raise subprocess.TimeoutExpired(argv, 1)
+
+    monkeypatch.setenv("M9_PRIVATE_TEST", "host-only")
+    monkeypatch.setattr(subprocess, "run", run)
+    assert sandbox.run(["python"], req, case.paths["code"]).returncode == 124
+    assert len(calls) == 1
+    program.write_bytes(b"changed")
+    with pytest.raises(core.LaunchError):
+        sandbox.run(["python"], req, case.paths["code"])
+    assert len(calls) == 1
 
 
 def test_projected_meta_never_substitutes_full_meta(case):

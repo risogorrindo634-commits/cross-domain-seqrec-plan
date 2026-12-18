@@ -21,7 +21,7 @@ class Sandbox:
         if sha256_file(exe) != self.site["bwrap_sha256"]:
             raise LaunchError("00§5.1：隔离程序与批准版本不符")
         args = [str(exe), "--unshare-all", "--die-with-parent", "--new-session",
-                "--cap-drop", "ALL", "--clearenv", "--dev", self.site["dev"], "--proc", self.site["proc"]]
+                "--cap-drop", "ALL", "--dev", self.site["dev"], "--proc", self.site["proc"]]
         for k, v in self.site["env"].items():
             if k not in {"PATH", "LD_LIBRARY_PATH", "ASCEND_HOME_PATH", "ASCEND_OPP_PATH",
                          "ASCEND_AICPU_PATH", "ASCEND_TOOLKIT_HOME", "OMP_NUM_THREADS"}:
@@ -46,6 +46,8 @@ class Sandbox:
         if timeout <= 0:
             raise LaunchError("03§4：隔离准备期间审批已到期")
         try:
+            # 03§1.1：在创建隔离器进程时清空环境，兼容没有 --clearenv 的 bubblewrap 0.4。
+            # 仅允许上面显式构造的 --setenv。绝不先继承宿主变量再由子进程清理。
             return subprocess.run(argv, env={}, close_fds=True, stdin=subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   timeout=timeout, check=False)
