@@ -49,7 +49,8 @@ def test_mandate(tmp_path, monkeypatch, attack):
     change(pin.parent, record, "pause")
     nxt = deepcopy(record)
     nxt["budget"].update(prior_trials=30, prior_card_hours=1.5, prior_queries=6, prior_rounds=1)
-    closing = dict(authorization=sha(record), closed=True, pending=0, totals=initial(nxt))
+    closing = dict(authorization=sha(record), closed=True, pending=0, totals=initial(nxt),
+                   pause=sha(read(pin)), snapshot="f"*64)
     if attack == "increase":
         nxt["budget"]["cards"] += 1
     if attack == "unsettled":

@@ -33,6 +33,10 @@ def valid(ok, why):
 
 
 def current(path, expected, record=None):
+    return read_state(path, expected, record)["action"] != "pause"
+
+
+def read_state(path, expected, record=None):
     from launcher.intake import _trusted
     try:
         raw = _trusted(path)
@@ -48,6 +52,6 @@ def current(path, expected, record=None):
               and not os.path.lexists(path.with_name(str(n+1)))
               and not os.path.lexists(path.with_name("revoked")), "授权有更新、回退或已撤销")
         valid(item["action"] in ("register", "resume", "advance", "pause"), "授权已关闭")
-        return item["action"] != "pause"
+        return item
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise core.LaunchError("03§4.2：独立授权记录缺失或损坏") from exc

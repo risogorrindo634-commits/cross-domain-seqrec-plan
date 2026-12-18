@@ -6,7 +6,7 @@ import os
 import time
 
 from launcher import campaign, core, round_jobs, round_service as service
-from launcher.mandate import current
+from launcher.mandate import current, read_state
 from rsi.schema import digest, read, require, save
 
 
@@ -81,11 +81,28 @@ def _collect(ctx, book):
             campaign.settle(node, book, r, reply["log"])
 
 
+def _closing(ctx, book, control):
+    """03§4.2：暂停并排空在途记录后自动封存余额。未完成的本轮按已消耗一轮计。"""
+    require(not book["stop"] and not book["pending"] and "evaluating" not in book
+            and control["action"] == "pause", "03§4.2：尚未完成核账")
+    rounds = book["budget"].get("prior_rounds", 0) + len(book["history"])
+    if "registration" in book or (book["phase"] == "study" and not book["history"]):
+        rounds += 1
+    totals = dict(rounds=rounds, trials=book["trials"], card_hours=book["hours"], queries=book["queries"])
+    return dict(authorization=ctx.permit["authorization_sha256"], pause=digest(control),
+                snapshot=digest(book), pending=0, closed=True, totals=totals)
+
+
 def _tick(ctx, book, commit):
     _collect(ctx, book)
     if not book["stop"]:
-        if not current(ctx.pin, ctx.permit["authorization_sha256"]):
+        control = read_state(ctx.pin, ctx.permit["authorization_sha256"])
+        if control["action"] == "pause":
             commit()
+            if not book["pending"]:
+                name = "closing-" + digest(control)
+                if not (ctx.paths["inbox"] / (name+".json")).exists():
+                    service._publish(ctx, name, _closing(ctx, book, control))
             return
         service._alive(ctx)
         if not book["pending"] and all(j["fingerprint"] in book["done"] for j in book["graph"]["jobs"]):

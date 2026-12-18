@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import time
 
-from launcher import core, round_jobs, round_service as service
+from launcher import checkpoint, core, round_jobs, round_service as service
 from rsi import continuous, first_round, notes, study
 from rsi.schema import file_hash, canonical, decode, digest, fields, identifier, number, plain, read, require, save
 
@@ -143,7 +143,7 @@ def ledger(ctx, *, single=False):
     state = ctx.paths["state"]
     path = state / "campaign.json"
     lock = state / "campaign.lock"
-    # 追加链先于快照落盘。两次写入间断电时拒绝恢复旧余额，由独立方核账。
+    # v2 的追加链和快照由签名前滚记录保护，旧账继续使用原来的校验规则。
     with lock.open("a+b") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | (fcntl.LOCK_NB if single else 0))
         handle.seek(0)
@@ -151,7 +151,22 @@ def ledger(ctx, *, single=False):
         approval = ctx.permit["authorization_sha256"]
         head = approval
         seq = 0
-        for seq, line in enumerate(handle, 1):
+        intent = read(path.with_suffix(".next")) if single and os.path.lexists(path.with_suffix(".next")) else None
+        if intent is not None:
+            require(hmac.compare_digest(intent["signature"], core.sign(intent, secret)),
+                    "03§4.2：不能信任前滚边界")
+        while True:
+            if intent is not None and handle.tell() == intent["offset"]:
+                require(intent["event"]["previous"] == head and intent["event"]["seq"] == seq+1,
+                        "03§4.2：前滚链前缀不符")
+                checkpoint.recover(path, handle, approval, secret)
+                handle.seek(intent["offset"])
+                intent = None
+            line = handle.readline()
+            if not line:
+                require(intent is None, "03§4.2：历史链缺失，禁止前滚")
+                break
+            seq += 1
             event = decode(line)
             require(event["seq"] == seq and event["previous"] == head
                     and hmac.compare_digest(event["signature"], core.sign(event, secret)),
@@ -183,15 +198,16 @@ def ledger(ctx, *, single=False):
                              trials=book["trials"], hours=book["hours"], queries=book["queries"],
                              pending=sorted(book["pending"]), stop=book["stop"])
                 event["signature"] = core.sign(event, secret)
+                if single:
+                    checkpoint.prepare(path, handle, event, doc, previous[0], secret)
                 handle.write(canonical(event)+b"\n")
                 handle.flush()
                 os.fsync(handle)
                 save(path, doc, replace=True)
-                fd = os.open(state, os.O_RDONLY)
-                try:
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
+                if single:
+                    checkpoint.finish(path)
+                else:
+                    checkpoint.sync_dir(state)
                 seq, head, before = seq+1, digest(event), digest(book)
                 previous[:] = [digest(doc), handle.tell()]
 
