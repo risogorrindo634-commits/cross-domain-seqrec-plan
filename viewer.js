@@ -29,7 +29,7 @@ const batch = n => a('timeline/'+n,idB(n),'chip')
 const question = (e,txt,cl='') => a('question/'+e.q+'/'+e.id,txt||e.a+' → '+e.b,cl)
 const role = r => (r.backend==='cpu'?'强树':'单网')+(r.role==='predict'?'推理':r.backend==='cpu'?'选参':'训练')
 const score = (r,metric) => r.exit?badge('退出 '+r.exit,'bad'):a('run/'+r.arm.toLowerCase()+'-'+r.seed,num(r[metric]),'score')
-let study, statusInfo, pilotInfo, revision, Q, A, B, R, E, selected='H07', windowKey='L', measure='auc', emphasis=-1
+let study, statusInfo, pilotInfo, bridgeInfo, revision, Q, A, B, R, E, selected='H07', windowKey='L', measure='auc', emphasis=-1
 let lookup='', failedOnly=false, currentPath='', downloading=false
 const scrollPositions = new Map()
 const done = type => statusInfo.steps.filter(r=>!r.exit_code&&r.backend+'_'+r.role===type).length
@@ -387,11 +387,16 @@ function pilotNote(){
  return '留出 AUC 从原模型的 0.732740 提高到组均值的 0.735887，仍低于单网 J 的 0.738185。'
 }
 function pilotNext(){
+ if(bridgeInfo)return a('pwm/bridge','跟进第二轮的组均值与跨周传递 →')
  if(!pilotInfo)return a('pwm/bundle','查看合成验证 →')
  if(!pilotInfo.verified||pilotInfo.stop)return a('timeline/pilot','查看逐次记录 →')
  return a('pwm/bridge','第二轮拟训练 27 次，尚无真实训练回传 →')
 }
 function routeProgress(pwm){
+ if(pwm&&bridgeInfo)return bridgeProgress()
+ return firstProgress(pwm)
+}
+function firstProgress(pwm){
  const info=pwm?pilotInfo:statusInfo
  if(!info)return `<div class="route-progress">${sub(pilotNote())}${pilotNext()}</div>`
  const n=pwm?info.rows.filter(r=>r.state==='settled').length:info.done
@@ -409,14 +414,14 @@ function directionsHome(){
  return `<section class="route-summary" aria-label="并行研究路线">
  <div class="linehead"><h2>研究进度</h2>${a('routes','查看全部分支 →')}</div>
  <div class="path-grid">${[false,true].map(pwm=>`<article class="route-brief">
- <h3><a href="#${pwm?'pwm':'round'}"><span class="path-id">${pwm?'02':'01'}</span>
+ <h3><a href="#${pwm?(bridgeInfo?'pwm/bridge':'pwm'):'round'}"><span class="path-id">${pwm?'02':'01'}</span>
  ${pwm?'用户状态演化模型':'Yambda 单网与强树'}${arrow}</a></h3>
  ${routeProgress(pwm)}</article>`).join('')}</div></section>`
 }
 const backToRoutes=(area,tag)=>`<div class="crumb">${a('routes','← 研究路线')}<span>/</span>${safe(area)}<span>/</span>${safe(tag)}</div>`
-const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'用户状态演化 · 合成验证',pilot:'用户状态演化 · Yambda 训练'}
+const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'用户状态演化 · 合成验证',pilot:'用户状态演化 · 第一轮',bridge:'用户状态演化 · 第二轮'}
 function selectSeries(tab,current='explore'){
- const options=Object.entries(sequenceName).filter(([k])=>k!=='pilot'||pilotInfo).map(([k,v])=>[k==='explore'?tab:tab+'/'+k,v])
+ const options=Object.entries(sequenceName).filter(([k])=>(k!=='pilot'||pilotInfo)&&(k!=='bridge'||bridgeInfo)).map(([k,v])=>[k==='explore'?tab:tab+'/'+k,v])
  return `<div class="area-switch">${a('routes','← 研究路线')}${pick('series-picker','研究记录',options,current==='explore'?tab:tab+'/'+current)}</div>`
 }
 const way=(url,name,desc,state='')=>`<a class="way" href="#${url}">
@@ -439,18 +444,18 @@ function routesPage(){
    <div class="links">${a('lineage','并行假设')}${a('timeline/round','验证进度')}${a('decisions','决策回放')}</div>
   </article>
   <article class="paper path-card">
-   <header><span class="path-id">02</span>${pilotInfo?badge('真实数据 · 契约 1.4','good'):badge('合成数据 · 机制验证','warn')}</header>
+   <header><span class="path-id">02</span>${bridgeInfo?badge('真实数据 · 契约 1.5','good'):pilotInfo?badge('真实数据 · 契约 1.4','good'):badge('合成数据 · 机制验证','warn')}</header>
    <h2>用户状态演化模型 <em>PWM</em></h2>
    ${routeProgress(true)}
    <div class="ways">
-    ${pilotInfo?way('pwm/yambda','Yambda 五窗训练','三组主比较，四组结构消融。固定 3 个种子，只比较训练内留出。',badge(pilotStatus(),pilotInfo.stop?'bad':pilotInfo.verified?'good':'warn')):''}
-    ${pilotInfo?.verified?way('pwm/bridge','第二轮 · 组均值与跨周传递','拆开同期令牌、消息来源和每周读出，查看五个问题的配对设计。',badge('已做工程验证 · 未见训练回传','warn')):''}
+    ${pilotInfo?way('pwm/yambda','第一轮 · Yambda 五窗训练','三组主比较，四组结构消融。固定 3 个种子，只比较训练内留出。',badge(pilotStatus(),pilotInfo.stop?'bad':pilotInfo.verified?'good':'warn')):''}
+    ${pilotInfo?.verified?way('pwm/bridge','第二轮 · 组均值与跨周传递','拆开同期令牌、消息来源和每周读出，查看五个问题的配对设计。',bridgeBadge()):''}
     ${way('pwm/bundle','合成对照 · 整体替换','保持训练方法一致，把原有逐列网络换成多组状态模型。在两个合成时期都落后。',badge(pwmDirection(0),'bad'))}
     ${way('pwm/groups','合成对照 · 分组消融','保持参数量一致，比较单组与多组。两期都没有足够证据支持多组更好。',badge(pwmDirection(1)))}
     ${pilotInfo?'':way('decisions/pwm','下一步怎样选','为什么先查末期捷径，再查状态写入？哪项观察能否定这些解释？',badge('待检验'))}
    </div>
-   ${sub('首轮真实训练与合成验证分开记录。只有训练内结果，尚未做跨期强树比较。')}
-   <div class="links">${pilotInfo?a('timeline/pilot','逐次记录')+a('decisions/pilot','决策规则'):a('timeline/pwm','执行过程')}${a('pwm/bundle','合成证据')}${a('decisions/pwm','合成回放')}</div>
+   ${sub('五窗训练各轮分别核验。只有训练内结果，尚未做跨期强树比较。')}
+   <div class="links">${bridgeInfo?a('timeline/bridge','第二轮逐次记录')+a('decisions/bridge','决策规则'):pilotInfo?a('timeline/pilot','逐次记录')+a('decisions/pilot','决策规则'):a('timeline/pwm','执行过程')}${a('pwm/bundle','合成证据')}${a('decisions/pwm','合成回放')}</div>
   </article>
  </div>`
 }
@@ -459,6 +464,7 @@ function runTable(s){
  i+1,role(v),code(v.arm),v.seed,num(v.wall_seconds,1),num(v.card_hours),v.exit_code?'退出 '+v.exit_code:'成功']))
 }
 function stageHistory(series){
+ if(series==='bridge'&&bridgeInfo)return bridgeRun('timeline')
  if(series==='pilot')return pilotPage('timeline')
  const prefix=selectSeries('timeline',series)
  if(series==='round'){
@@ -482,6 +488,7 @@ function stageHistory(series){
   }).join('')+sub('卡片按执行先后展示。卡内并发，表格按模型和种子排列，不能把各行秒数相加当成总时长。'+a('decisions/pwm','回看分支决策 →'))
 }
 function reasonHistory(series){
+ if(series==='bridge'&&bridgeInfo)return bridgeRun('decisions')
  if(series==='pilot')return pilotPage('decisions')
  const prefix=selectSeries('decisions',series)
  if(series==='round'){
@@ -630,17 +637,18 @@ function bridgePair(key){
  }
  return `<h2>${question}</h2><p>${design}</p>
  <div class="bridge-map">${row(left,right)}${row(right,left)}</div>
- <div class="bridge-logic"><b>${left} − ${right}</b><div><strong>什么结果会改变判断</strong><p>${stop}</p></div></div>`
+ <div class="bridge-logic"><b>${left} − ${right}</b><div><strong>什么结果会改变判断</strong><p>${stop}</p></div></div>${bridgeResults(key)}`
 }
 function bridgePage(key){
  const active=bridgeQ(key)[0]
  const buttons=bridgeQuestions.map(([name,label],i)=>`<button type="button" aria-pressed="${active===name}" data-bridge="${name}" aria-controls="bridge-answer"><span>0${i+1}</span>${label}</button>`).join('')
  const matrix=table(['编号','模型配方','同期 STATE','传递','可读时间','读出'],Object.entries(bridgeArms).map(([id,[arm,...values]])=>[id,code(arm),...values]))
  const first=pilotInfo?.verified?a('pwm/yambda','回看第一轮 21 项'):''
- return backToRoutes('用户状态演化模型','第二轮设计')+
+ return backToRoutes('用户状态演化模型',bridgeInfo?'第二轮 · 契约 1.5':'第二轮设计')+
  intro('Yambda 5B   /   五窗监督研究   /   02','组均值在哪一步起作用？',
- (reviewMatches?'第一轮改用组均值后，训练内留出有改善，但同时改变了三个环节。':'原来的组均值对照同时改变了三个环节。')+'这一轮拆开比较，保留相同的输入、训练步数和任务头。',badge('提案 · 暂无真实训练回传','warn'))+
- `<div class="bridge-status"><b>第二轮尚未派发</b><p>截至 12 月 19 日 20:27（北京时间），方案已合入，两台机器的模型检查通过。首轮执行凭据仅覆盖原来的 21 项。新方案需由执行服务另行核验并派发。下图展示对照设计。</p></div>
+ (reviewMatches?'第一轮改用组均值后，训练内留出有改善，但同时改变了三个环节。':'原来的组均值对照同时改变了三个环节。')+'这一轮拆开比较，保留相同的输入、训练步数和任务头。',bridgeBadge())+
+ (bridgeInfo?bridgeRun():tip('第二轮设计','当前快照只有预登记方案，不能从第一轮的结果推断第二轮执行进度。'))+
+ `
  <article class="paper bridge-study">
  <div class="bridge-picks" role="group" aria-label="选择一项假设">${buttons}</div>
  <section id="bridge-answer" aria-live="polite">${bridgePair(active)}</section>
@@ -648,16 +656,110 @@ function bridgePage(key){
  </article>
  <article class="paper bridge-plan"><div class="linehead"><h2>如何判断跨周传递的贡献</h2>${badge('9 组 × 3 种子')}</div>
  <div class="bridge-notes"><section><h3>01　先减去当周效应</h3><p>按种子计算 (M − S) − (Lm − Ls)。两对的差别在于是否允许时间注意力读过去。只看 M 与 S 不足以定位收益。</p></section>
- <section><h3>02　再看两个基线</h3><p>七组状态模型与主网 E、容量对照 J 配对。种子为 17、29、43，拟训练 27 次。只取第 10 轮训练内留出，不查测试集。</p></section>
+ <section><h3>02　再看两个基线</h3><p>七组状态模型与主网 E、容量对照 J 配对。种子为 17、29、43，${bridgeInfo?'共 27 次训练':'拟训练 27 次'}。只取第 10 轮训练内留出，不查测试集。</p></section>
  <section><h3>03　分清证据</h3><p>两台机器都用人工输入检查了七组模型。状态模块在五组中能读取过去，在两组同期对照中不能。这个检查不提供真实 AUC 或跨期结论。</p></section></div>
  ${details('展开七组状态模型的完整配置',matrix)}
  <div class="links">${first}${ext(repo+'/blob/'+bridgeCommit+'/doc/pwm/bridge.md','实验方案与双机证据')}${ext(repo+'/blob/'+bridgeCommit+'/rsi/pwm_pilot.py','冻结配方与比较方向')}</div>
  </article>`
 }
 
-function pilotPage(view='pilot'){
- const info=pilotInfo
- if(!info)return backToRoutes('用户状态演化模型','真实数据')+tip('还没有五窗训练的公开快照','无法从合成验证或其他研究的进度推断本轮是否已经启动。')
+
+// 04§4 两批任务各有自己的登记、配方顺序和三种子回执。同名的 E、J 和 S 仍需本批重训。
+const bridgeRelease='e3b18806ca432ab84ab7e712a1b2531da20fc846'
+const bridgeStudy='d670c7195b7f6d65cfb826049a8703c0cef787815de1a89c6b832680f4d87044'
+const bridgeDesign=[
+ ...pilotDesign.slice(0,2),
+ ['pwm_bridge_mean','M · 跨周传组均值','保留每周 STATE 读出，改变传递的信息。'],
+ ['pwm_base','S · 跨周传状态','原始状态模型，为主比较提供对照。'],
+ ['pwm_both_mean','B · 两处取均值','跨周消息与每周读出都用组均值。'],
+ ['pwm_readout_mean','R · 只改读出','跨周消息仍用 STATE，最后再取组均值。'],
+ ['pwm_local_mean','Lm · 当周组均值','时间注意力只访问本周组均值。'],
+ ['pwm_local_state','Ls · 当周状态','时间注意力只访问本周 STATE。'],
+ ['pwm_mean','N · 移除 STATE','跨周传递和读出都用组均值，少 64 个参数。']
+]
+function checkBridge(info,parent,previous){
+ if(!info){
+   if(previous)throw Error('缺少第二轮快照')
+   return
+ }
+ if(!parent?.verified||parent.stop||info.study!==bridgeStudy||!Number.isFinite(Date.parse(info.date))||
+    Date.parse(info.date)<Date.parse(parent.date)||info.predictions!==0||info.queries!==0||
+    !Array.isArray(info.rows)||info.rows.length!==bridgeDesign.length*seeds.length||
+    typeof info.verified!=='boolean'||typeof info.stop!=='boolean'||(info.stop&&info.verified))throw Error('第二轮快照不匹配')
+ const references=new Set(parent.rows.map(r=>r.receipt))
+ let live=0
+ info.rows.forEach((r,i)=>{
+   const closed=['settled','failed'].includes(r.state)
+   if(!Object.hasOwn(pilotState,r.state)||r.arm!==bridgeDesign[Math.floor(i/3)][0]||r.seed!==seeds[i%3]||
+      (closed&&(!Number.isInteger(r.exit_code)||!Number.isFinite(r.card_hours)||r.card_hours<0||r.card_hours>2||
+        (r.state==='failed')!==(r.exit_code!==0)||(r.state==='failed'&&!info.stop))))throw Error('第二轮状态或计费不匹配')
+   if(['started','reserved'].includes(r.state))live++
+   if(info.verified){
+     if(r.state!=='settled'||!/^[a-f0-9]{64}$/.test(r.receipt)||references.has(r.receipt)||
+        ![r.val_auc,r.val_ap].every(x=>Number.isFinite(x)&&x>=0&&x<=1)||
+        ![r.parameters,r.expected_steps,r.peak_bytes].every(x=>Number.isSafeInteger(x)&&x>0)||
+        r.expected_steps!==info.rows[0].expected_steps)throw Error('第二轮回传不完整')
+     references.add(r.receipt)
+   }else if(['val_auc','val_ap','receipt','peak_bytes','expected_steps','parameters'].some(k=>Object.hasOwn(r,k)))throw Error('第二轮尚未核验')
+ })
+ if(live>16||previous&&(Date.parse(info.date)<Date.parse(previous.date)||previous.verified&&!info.verified||
+    previous.rows.some((r,i)=>['settled','failed'].includes(r.state)&&
+      (r.state!==info.rows[i].state||r.card_hours!==info.rows[i].card_hours||r.exit_code!==info.rows[i].exit_code||
+       previous.verified&&['receipt','val_auc','val_ap','parameters','expected_steps','peak_bytes'].some(k=>r[k]!==info.rows[i][k])))))throw Error('第二轮快照滞后或前次结算发生变化')
+}
+function bridgeCount(state){return bridgeInfo.rows.filter(r=>r.state===state).length}
+function bridgeStatus(){
+ if(!bridgeInfo)return '提案 · 暂无真实训练回传'
+ if(bridgeInfo.stop)return '已停止 · 待核对'
+ if(bridgeInfo.verified)return '第二轮已核验'
+ if(overdue(bridgeInfo))return '快照超过 2 小时'
+ if(bridgeCount('settled')===bridgeInfo.rows.length)return '已结算 · 待核验'
+ return bridgeCount('started')+' 项已启动 · '+bridgeCount('queued')+' 项排队'
+}
+const bridgeBadge=()=>badge(bridgeStatus(),bridgeInfo?.stop?'bad':bridgeInfo?.verified?'good':'warn')
+function bridgeProgress(){
+ const info=bridgeInfo
+ const next=info.verified?'查看逐种子结果与配对差 →':'查看 9 组方案与执行状态 →'
+ const note=info.stop?'执行已停，保留已结算记录。':info.verified?'第二轮 27 项回传均已核验。只使用训练内留出。':
+   '主比较只改跨周传递的信息，比较组均值与 STATE。首轮 21 项已单独核验。'
+ return `<div class="route-progress" data-series="bridge">
+ <div class="route-meta">${bridgeBadge()}<span>测试查询 0 次</span><time datetime="${safe(info.date)}">${routeClock(info)} 北京时间</time></div>
+ ${progressLine('第二轮已结算',bridgeCount('settled'),info.rows.length)}
+ <p>${note}</p><p class="route-next">${a('pwm/bridge',next)}</p></div>`
+}
+function bridgeResults(key){
+ if(!bridgeInfo?.verified)return ''
+ const [, ,left,right]=bridgeQ(key)
+ const byId={E:'joint_E',J:'joint_J',...Object.fromEntries(Object.entries(bridgeArms).map(([k,v])=>[k,v[0]]))}
+ // 仅对末轮指标做同种子减法，与 doc/pwm/bridge_review.py 相同。没有预测值、跨期判定或自动晋级。
+ const value=(id,seed,k)=>bridgeInfo.rows.find(r=>r.arm===byId[id]&&r.seed===seed)[k]
+ const pairs=[[left,right],['M','J'],['M','E']]
+ if(key==='message')pairs.splice(1,0,['M','S','Lm','Ls'])
+ if(key==='readout')pairs.splice(1,0,['B','M'],['B','R'])
+ if(key==='mean_history')pairs.splice(1,0,['S','Ls'])
+ const body=pairs.flatMap(([x,y,u,v])=>['val_auc','val_ap'].map(k=>{
+    const differences=seeds.map(s=>value(x,s,k)-value(y,s,k)-(u?value(u,s,k)-value(v,s,k):0))
+    return [u?'(M − S) − (Lm − Ls)':x+' − '+y,k==='val_auc'?'ΔAUC':'ΔAP',...differences.map(signed),signed(differences.reduce((a,b)=>a+b,0)/seeds.length)]
+ }))
+ return `<h3>同种子配对差 · 第 19 周训练内留出</h3>${table(['配对','指标',...seeds.map(s=>'种子 '+s),'均值'],body)}
+ ${sub('正值表示左侧指标更高。M 与 J、E 比较的是整套网络。训练内结果无法判定跨期强树挑战。')}`
+}
+function bridgeRun(view='bridge'){
+ if(!bridgeInfo)return ''
+ const info=bridgeInfo
+ const {progress,record}=trainingPanels(info,bridgeDesign,'第二轮执行 · 九种配置',bridgeStatus())
+ const links=`<div class="links pilot-links">${view==='bridge'?a('pwm/bridge/message','五个研究问题'):a('pwm/bridge','九组配对矩阵')}${a('timeline/bridge','27 项逐次记录')}${a('decisions/bridge','决策回放')}${a('pwm/yambda','回到第一轮')}</div>`
+ const source=`<article class="paper pilot-method"><h2>本轮证据从哪里来</h2>
+ <p>契约 1.5 的外网训练使用第 11、13、15、17、19 周末五个窗口，取第 19 周的训练内留出。三种子独立训练，第 10 轮取值。测试查询 0 次，未做跨期判定。</p>
+ ${sub('任务图摘要')}${code(info.study)}<div class="links">${ext(repo+'/commit/'+bridgeRelease,'运行版本 '+bridgeRelease.slice(0,7))}${ext(repo+'/blob/'+bridgeRelease+'/doc/pwm/bridge.md','预登记方案')}</div></article>`
+ if(view==='bridge')return links+progress+details('核对本轮版本和训练范围',source)
+ const head=selectSeries(view,'bridge')+backToRoutes('用户状态演化模型','第二轮')+
+    intro('Yambda 5B   /   契约 1.5',view==='timeline'?'27 项逐次记录':'哪些证据会改变判断？','只在第二轮内匹配种子、结构和回执。',bridgeBadge())+links
+ if(view==='timeline')return head+record+source
+ return head+bridgeQuestions.map(([key,label],i)=>`<article class="paper bridge-study">${details(label,bridgePair(key),i===0)}</article>`).join('')+source
+}
+
+function trainingPanels(info,design,label,status){
  const rows=info.rows, known=info.verified
  const running=rows.filter(r=>r.state==='started').length
  const reserved=rows.filter(r=>r.state==='reserved').length
@@ -665,33 +767,41 @@ function pilotPage(view='pilot'){
  const closed=rows.filter(r=>['settled','failed'].includes(r.state))
  const failed=closed.filter(r=>r.state==='failed').length
  const cost=closed.reduce((n,r)=>n+r.card_hours,0)
- const badgeStatus=badge(pilotStatus(),info.stop?'bad':known?'good':'warn')
- const panel=backToRoutes('用户状态演化模型','Yambda 五窗训练')+
-  intro('Yambda 5B   /   真实数据   /   契约 1.4','用户状态演化模型',
-   '每周先让不同字段组交换信息，再把用户状态传给下一周。与参数量接近的单网 J 相比，这样做能否更早识别播放下降？',badgeStatus)
  const step=(name,n,unit='项')=>`<div><dt>${safe(name)}</dt><dd>${safe(n)} <small>${unit}</small></dd></div>`
- const matrix=pilotDesign.map(([key,label,desc],i)=>{
+ const matrix=design.map(([key,label,desc],i)=>{
    const cells=rows.filter(r=>r.arm===key).map(r=>`<span class="pilot-cell pc-${safe(r.state)}" title="${safe(key)} · 种子 ${safe(r.seed)} · ${pilotState[r.state]}">${known?num(r.val_auc,5):pilotState[r.state]}</span>`)
    return `<div class="pilot-r${i===2?' main':''}" role="row"><div role="rowheader"><b>${label}</b>${code(key)}<p>${desc}</p></div>${cells.map(v=>`<div role="cell">${v}</div>`).join('')}</div>`
  }).join('')
- const summary=`<article class="paper pilot-progress"><h2>首轮研究进度</h2>${routeProgress(true)}
- ${reviewMatches?sub('三个种子上，完整模型的 AUC、AP 均低于 J。按原规则停止追加该配置。第二轮单独检验跨周传递和读出。'+ext(repo+'/blob/'+bridgeCommit+'/doc/pwm/yambda-01.md','核对首轮发现')):''}</article>`
- const progress=`<article class="paper pilot-board"><div class="linehead"><h2>${known?'配对结果 · 末轮留出 AUC':'并行训练 · 七种配置'}</h2><small>截至 ${stamp(info.date)} 北京时间</small></div>
+ const progress=`<article class="paper pilot-board"><div class="linehead"><h2>${known?'配对结果 · 末轮留出 AUC':label}</h2><small>截至 ${stamp(info.date)} 北京时间</small></div>
  <dl class="pilot-totals">${step('待派发',queued)}${step('已预留',reserved)}${step('已启动',running)}${step('已结算',closed.length)}${step('失败',failed)}${step('结算卡时',num(cost,2),'h')}</dl>
  ${sub('已启动包含分片解码、模型计算和等待结算，卡时只累计已结算项。')}
  <div class="pilot-matrix" role="table" aria-label="各配置的逐种子${known?'末轮留出 AUC':'任务状态'}">
  <div role="row" class="pilot-r pilot-header"><div role="columnheader">方案与问题</div>${seeds.map(n=>`<div role="columnheader">种子 ${n}</div>`).join('')}</div>${matrix}</div>
  ${sub(known?'矩阵展示原报告的逐种子 AUC，下方可查八位小数值与 AP。':'只有整批回传核验通过后才显示训练内指标。')}</article>`
- const rules=`<article class="paper"><div class="linehead"><h2>哪些结果会改变下一步？</h2>${badge('训练内选优')}</div>
- <div class="pilot-rules"><div><h3>01　先看整体</h3><p>分别按同一种子比较状态模型与 J。若三次的 AUC 和 AP 都落后，停止追加这套配置。方向不一致就保留疑问。</p></div>
- <div><h3>02　再查机制</h3><p>把四项改动分别与完整状态模型比较。单组或组均值表现相近时，优先保留简单方案。整块注意力更好时，检查跨周状态丢掉了哪些信号。</p></div>
- <div><h3>03　保持边界</h3><p>五窗未接入测试或独立锁定数据。训练内改进还需要跨期对照，无法据此确认相对强树的挑战目标。</p></div></div></article>`
- const links=`<div class="links pilot-links">${a('pwm/yambda','配对矩阵')}${known?a('pwm/bridge','第二轮 · 查看配对设计 →'):''}${a('timeline/pilot','逐次记录')}${a('decisions/pilot','决策规则')}${a('pwm/bundle','回看合成验证')}</div>`
  const history=table(['配置','种子','状态','退出码','卡时',...(known?['AUC','AP','预计步数','参数量','峰值 / GiB','回执摘要']:[])],rows.map(r=>[
    code(r.arm),safe(r.seed),pilotState[r.state],safe(r.exit_code??'—'),num(r.card_hours),
    ...(known?[num(r.val_auc,8),num(r.val_ap,8),safe(r.expected_steps),safe(r.parameters),num(r.peak_bytes/2**30,3),code(r.receipt)]:[])
  ]))
- const record=`<article class="paper"><div class="linehead"><h2>逐次记录</h2>${badge(pilotStatus())}</div>${sub('按预登记的配置和种子排列。同一批并发领取，表格顺序不表示先后。')}${history}</article>`
+ const record=`<article class="paper"><div class="linehead"><h2>逐次记录</h2>${badge(status)}</div>${sub('按预登记的配置和种子排列。同一批并发领取，表格顺序不表示先后。')}${history}</article>`
+ return {progress,record}
+}
+
+function pilotPage(view='pilot'){
+ const info=pilotInfo
+ if(!info)return backToRoutes('用户状态演化模型','真实数据')+tip('还没有五窗训练的公开快照','无法从合成验证或其他研究的进度推断本轮是否已经启动。')
+ const known=info.verified
+ const {progress,record}=trainingPanels(info,pilotDesign,'并行训练 · 七种配置',pilotStatus())
+ const badgeStatus=badge(pilotStatus(),info.stop?'bad':known?'good':'warn')
+ const panel=backToRoutes('用户状态演化模型','Yambda 五窗训练')+
+  intro('Yambda 5B   /   真实数据   /   契约 1.4','用户状态演化模型',
+   '每周先让不同字段组交换信息，再把用户状态传给下一周。与参数量接近的单网 J 相比，这样做能否更早识别播放下降？',badgeStatus)
+ const summary=`<article class="paper pilot-progress"><h2>首轮研究进度</h2>${firstProgress(true)}
+ ${reviewMatches?sub('三个种子上，完整模型的 AUC、AP 均低于 J。按原规则停止追加该配置。第二轮单独检验跨周传递和读出。'+ext(repo+'/blob/'+bridgeCommit+'/doc/pwm/yambda-01.md','核对首轮发现')):''}</article>`
+ const rules=`<article class="paper"><div class="linehead"><h2>哪些结果会改变下一步？</h2>${badge('训练内选优')}</div>
+ <div class="pilot-rules"><div><h3>01　先看整体</h3><p>分别按同一种子比较状态模型与 J。若三次的 AUC 和 AP 都落后，停止追加这套配置。方向不一致就保留疑问。</p></div>
+ <div><h3>02　再查机制</h3><p>把四项改动分别与完整状态模型比较。单组或组均值表现相近时，优先保留简单方案。整块注意力更好时，检查跨周状态丢掉了哪些信号。</p></div>
+ <div><h3>03　保持边界</h3><p>五窗未接入测试或独立锁定数据。训练内改进还需要跨期对照，无法据此确认相对强树的挑战目标。</p></div></div></article>`
+ const links=`<div class="links pilot-links">${a('pwm/yambda','配对矩阵')}${known?a('pwm/bridge','第二轮 · 查看配对研究 →'):''}${a('timeline/pilot','逐次记录')}${a('decisions/pilot','决策规则')}${a('pwm/bundle','回看合成验证')}</div>`
  const method=`<article class="paper pilot-method"><h2>怎样做同条件比较</h2>
  <p>截至第 11、13、15、17、19 周，各取 12 周历史和 346 列，预测未来四周合格播放次数是否下降过半。每组使用种子 17、29、43，批量 512，固定训练 10 轮。</p>
  <p>仅在最后一个训练窗口留出 25% 的用户，取末轮结果。测试查询 0 次，推理任务 0 次。J 与状态模型的差异只能归因于整体方案。使用外网档，负责人采纳，独立技术审计暂停。</p>
@@ -792,7 +902,7 @@ function render(initial=false){
  const [route,k,p]=here.split('/')
  let nav='home',content,title
  const q=Object.hasOwn(Q,k), b=Object.hasOwn(B,k)
- const scoped=k==='round'||k==='pwm'||k==='pilot'
+ const scoped=k==='round'||k==='pwm'||k==='pilot'||(k==='bridge'&&!!bridgeInfo)
  if(route==='routes'){nav='routes';content=routesPage()}
  else if(route==='timeline'){
    nav='timeline'
@@ -806,6 +916,7 @@ function render(initial=false){
    content=scoped?reasonHistory(k):selectSeries('decisions')+decisions(b?Number(k):20)
  }
  else if(route==='round'){nav='routes';title='Yambda 跨期验证';content=round()}
+ else if(route==='pwm'&&!k&&bridgeInfo){nav='routes';title='用户状态演化模型 · 第二轮';content=bridgePage()}
  else if(route==='pwm'&&k==='bridge'){nav='routes';title='组均值与跨周传递';content=bridgePage(p)}
  else if(route==='pwm'&&(k==='yambda'||(!k&&pilotInfo))){nav='routes';title='用户状态演化模型 · Yambda';content=pilotPage()}
  else if(route==='pwm'){nav='routes';title='用户状态演化模型 · 合成验证';content=pwmPage(k,p)}
@@ -831,6 +942,9 @@ function render(initial=false){
  if(route==='home'&&k&&$('grid'))pos=Math.max(0,$('grid').getBoundingClientRect().top+scrollY-24)
  if(route==='lineage'&&q)pos=Math.max(0,$('line-'+k).getBoundingClientRect().top+scrollY-28)
  if(route==='question'&&p&&document.querySelector('.section-title'))pos=Math.max(0,document.querySelector('.section-title').getBoundingClientRect().top+scrollY-32)
+ if(route==='pwm'&&k==='bridge'&&p&&$('bridge-answer')){
+   pos=Math.max(0,$('bridge-answer').closest('.bridge-study').getBoundingClientRect().top+scrollY-88)
+ }
  if(!same)window.scrollTo(0,pos)
  dataStamp()
 }
@@ -909,8 +1023,8 @@ async function checksum(raw){
 function dataStamp(){
  const tag=localCopy?'离线快照 · ':''
  const footer=$('stamp')
- if(currentPath==='pwm/bridge'||currentPath.startsWith('pwm/bridge/')){
-   footer.textContent=tag+'第二轮设计 · 2026 年 12 月 19 日 · 无实时派发数据'
+ if(currentPath.startsWith('pwm/bridge')||(bridgeInfo&&['pwm','timeline/bridge','decisions/bridge'].includes(currentPath))){
+   footer.textContent=tag+(bridgeInfo?'第二轮核对于 '+stamp(bridgeInfo.date)+' 北京时间'+(overdue(bridgeInfo)?' · 快照超过 2 小时':''):'第二轮设计 · 无执行快照')
    return
  }
  // 首页与路线页同时展示两份回传，不能共用一条路线的时间。
@@ -941,8 +1055,10 @@ async function refresh(manual=false){
      pilot.queries!==0||pilot.predictions!==0||!Array.isArray(pilot.rows)||pilot.rows.length!==21||
      pilot.rows.some((r,i)=>r.arm!==pilotDesign[Math.floor(i/3)][0]||r.seed!==seeds[i%3]||!Object.hasOwn(pilotState,r.state))))throw Error('五窗快照不匹配')
    if(pilotInfo&&(!pilot||Date.parse(pilot.date)<Date.parse(pilotInfo.date)||(pilotInfo.verified&&!pilot.verified)))throw Error('五窗快照滞后')
+   const bridge=next.bridge
+   checkBridge(bridge,pilot,bridgeInfo)
    const checkedReview=await matchesReview(pilot)
-   const pilotChanged=JSON.stringify(pilot)!==JSON.stringify(pilotInfo)
+   const pilotChanged=JSON.stringify(pilot)!==JSON.stringify(pilotInfo)||JSON.stringify(bridge)!==JSON.stringify(bridgeInfo)
    const start=!study, changed=pilotChanged||JSON.stringify(next.formal)!==JSON.stringify(statusInfo)||revision!==next.study
    if(revision!==next.study){
      const path='study-'+next.study+'.json'
@@ -955,10 +1071,11 @@ async function refresh(manual=false){
    }
    statusInfo=next.formal
    pilotInfo=pilot
+   bridgeInfo=bridge
    reviewMatches=checkedReview
    if(start)render(true)
    else if(changed&&(['routes','round','timeline/round','decisions/round'].includes(currentPath)||
-     (pilotChanged&&(['pwm','pwm/yambda','timeline/pilot','decisions/pilot','pwm/bundle','pwm/groups'].includes(currentPath)||currentPath.startsWith('pwm/bridge'))))){
+     (pilotChanged&&(['pwm','pwm/yambda','timeline/pilot','decisions/pilot','timeline/bridge','decisions/bridge','pwm/bundle','pwm/groups'].includes(currentPath)||currentPath.startsWith('pwm/bridge'))))){
      const scroll=scrollY, opened=[...$('paper').querySelectorAll('details')].map(d=>d.open)
      const active=document.activeElement?.id
      render(true)
@@ -970,7 +1087,7 @@ async function refresh(manual=false){
    const summary=document.querySelector('.route-summary')
    if(summary&&!start){
      const focused=summary.contains(document.activeElement)?document.activeElement.hash:null
-     if(changed||overdue(statusInfo)||(pilot&&overdue(pilot))){
+     if(changed||overdue(statusInfo)||(pilot&&overdue(pilot))||(bridge&&overdue(bridge))){
        summary.outerHTML=directionsHome()
        if(focused)Array.from(document.querySelectorAll('.route-summary a')).find(el=>el.hash===focused)?.focus({preventScroll:true})
      }
