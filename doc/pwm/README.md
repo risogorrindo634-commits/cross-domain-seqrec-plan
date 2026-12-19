@@ -26,6 +26,8 @@
 
 [待验证的问题与人工反例](agenda.md) · [研究方向与停止条件](https://risogorrindo634-commits.github.io/panel-lab/#pwm/agenda)
 
+[第三轮 15 项回顾](yambda-03.md) · [第四轮相邻分窗](windows.md)比较显式水平、差分和有界差，保持已有模型的默认配置。
+
 ## 机制差异
 
 | 路径 | M4 逐列网络及 smoke | 登记的 E / J | PWM 监督原型 |
