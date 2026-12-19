@@ -13,7 +13,6 @@ from model.config import parse_recipe
 from model.net import PanelNet
 from panel_io.meta import PanelMeta, meta_fingerprint
 from rsi import pwm_pilot
-from rsi.policy import SEEDS
 from rsi.schema import canonical, digest, recipe, require
 
 
@@ -55,17 +54,25 @@ def _shape(config, metas, plan):
     return info
 
 
-def proposal(directory: Path, *, initial=False):
+def proposal(directory: Path, *, initial=False, bridge=False):
     """给出各阶段备选数量，不能用作可执行图或跨阶段额度。"""
-    models = pwm_pilot.recipes(directory, initial=initial)
-    plan_summary = pwm_pilot.outline(models, initial=initial)
+    require(not (bridge and initial), "04 §4：只能复算一份已命名的提案")
+    if not (bridge or initial):
+        item = pwm_pilot.grouping_proposal(directory)
+        models, goal, classes = item["pair"], item["goal"], item["classes"]
+        plan_summary = dict(goal=goal, classes=classes, goal_sha256=digest(goal), classes_sha256=digest(classes),
+                            trials=len(models) * len(goal["seeds"]), queries=goal["test_queries"])
+    else:
+        models = pwm_pilot.recipes(directory, initial=initial)
+        plan_summary = pwm_pilot.outline(models, initial=initial)
     train = models["joint_J"]["train"]
     metas, plan = _geometry()
     shapes = {arm: _shape(config, metas, plan) for arm, config in models.items()}
     require([m.feature_end for m in metas[:5]] == list(pwm_pilot.TRAIN_ENDS),
             "01 §9：小试可见窗口和预期不一致")
     return dict(scope="proposal_only", training_authorized=False, registrable=False, promoted=False,
-                allocation=None, seeds=list(SEEDS), task=layout.TASK, train_ends=list(pwm_pilot.TRAIN_ENDS),
+                allocation=None, seeds=list(plan_summary["goal"]["seeds"]), task=layout.TASK,
+                train_ends=list(pwm_pilot.TRAIN_ENDS),
                 training=training_summary(train), protocol=plan_summary,
                 pilot=dict(arms=list(models), trials=plan_summary["trials"], test_queries=0),
                 shapes=shapes)
@@ -79,7 +86,9 @@ def training_summary(train):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recipes", type=Path, required=True, help="已检出的首轮配方目录")
-    parser.add_argument("--initial", action="store_true", help="只复算首轮七组历史提案，不切换执行计划")
+    parser.add_argument("--recipes", type=Path, required=True, help="已检出的配方目录")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--bridge", action="store_true", help="只复算第二轮九组历史提案")
+    which.add_argument("--initial", action="store_true", help="只复算首轮七组历史提案，不切换执行计划")
     args = parser.parse_args()
-    print(canonical(proposal(args.recipes, initial=args.initial)).decode())
+    print(canonical(proposal(args.recipes, initial=args.initial, bridge=args.bridge)).decode())

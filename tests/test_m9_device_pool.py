@@ -10,16 +10,21 @@ from rsi import pwm_pilot, schema
 from test_independent_service import case
 from test_m9_campaign import worker
 from test_m9_pool_scheduler import pool
-from test_m9_pwm_training import export, nodes, _wave
+from test_m9_pwm_training import bridge_round, export, nodes, _wave
 from tools.mandate import apply
 
 
-def _record(closing=None, *, tag="v1", initial=False):
+def _record(closing=None, *, tag="v1", initial=False, bridge=False):
     raw = [dict(host="a", slot="cpu")]
     raw.extend(dict(host=h, slot=i) for h in ("a", "b") for i in range(8))
     root = Path(__file__).resolve().parents[1]
-    pair = pwm_pilot.recipes(root/"recipes", initial=initial)
-    plan = dict(pwm_pilot.outline(pair, initial=initial), pair=pair)
+    if initial:
+        pair = pwm_pilot.recipes(root/"recipes", initial=True)
+        plan = dict(pwm_pilot.outline(pair, initial=True), pair=pair)
+    elif bridge:
+        plan = pwm_pilot.bridge_proposal(root)
+    else:
+        plan = pwm_pilot.proposal(root)
     b = device_pool.accounting("joint", closing, raw)
     b.update(commit="1"*40, spec_sha256="0"*64, goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]),
              family_sha256=device_pool.plan_family(plan), workload_sha256=device_pool.workload(plan))
@@ -43,8 +48,8 @@ def test_authorized_family_includes_new_candidate_but_not_training_change():
     plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
     family = device_pool.plan_family(plan)
     updated = deepcopy(plan)
-    updated["pair"]["pwm_base"]["model"]["pwm"] = "block"
-    updated["goal"]["primary"] = "pwm_base"
+    updated["pair"]["pwm_mean"]["model"]["pwm"] = "block"
+    updated["goal"]["primary"] = "pwm_mean"
     assert family == device_pool.plan_family(updated)
     assert schema.digest(plan) != schema.digest(updated)
     for key, value in (("seeds", [1, 2, 3]), ("task", "other"), ("labels", "test")):
@@ -56,7 +61,7 @@ def test_authorized_family_includes_new_candidate_but_not_training_change():
     assert family != device_pool.plan_family(other)
     for key in ("pwm", "input_layer"):
         other = deepcopy(plan)
-        other["pair"]["pwm_base"]["model"][key] = "invalid"
+        other["pair"]["pwm_mean"]["model"][key] = "invalid"
         with pytest.raises(core.LaunchError):
             device_pool.plan_family(other)
 
@@ -158,14 +163,7 @@ def test_unlimited_ledger_does_not_upgrade_old_grant_or_consume_old_proof(tmp_pa
         apply(fresh, new)
 
 
-def test_previous_rounds_and_card_hours_do_not_block_new_graph(nodes, tmp_path):
-    cpu = nodes[0]
-    root = tmp_path.resolve()/"pool"/"joint"
-    root.mkdir(parents=True)
-    old = _record(initial=True)
-    prior = _prior(old, apply(root, old))
-    record = _record(prior, tag="v2")
-    control = apply(root, record, closing=prior)
+def _bind_devices(nodes, record, root):
     for node in nodes:
         node.budget = record["budget"]
         node.pin = root/"active"
@@ -173,6 +171,17 @@ def test_previous_rounds_and_card_hours_do_not_block_new_graph(nodes, tmp_path):
         node.device_scope = True
         node.record = dict(node.record, expires=None)
         node.lease_end = time.time()+600
+
+
+def test_previous_rounds_and_card_hours_do_not_block_new_graph(bridge_round, nodes, tmp_path):
+    cpu = nodes[0]
+    root = tmp_path.resolve()/"pool"/"joint"
+    root.mkdir(parents=True)
+    old = _record(initial=True)
+    prior = _prior(old, apply(root, old))
+    record = _record(prior, tag="v2")
+    control = apply(root, record, closing=prior)
+    _bind_devices(nodes, record, root)
     with campaign.ledger(cpu, single=True) as (book, commit):
         commit()
         assert len(_wave(nodes, book, commit)) == 16
@@ -198,6 +207,69 @@ def test_previous_rounds_and_card_hours_do_not_block_new_graph(nodes, tmp_path):
     packet = schema.read(cpu.paths["inbox"]/"round-1.json")["packet"]
     assert not packet["registrable"] and not packet["promoted"] and len(packet["rows"]) == 27
     assert packet["queries"] == packet["predictions"] == 0
+
+
+@pytest.mark.parametrize("online", [12, 16])
+def test_grouping_follows_bridge_with_its_own_evidence(nodes, tmp_path, online):
+    """合成回执走真实派发、结算和回看。旧图只可结转，改名、夹入旧回执与重复登记都失败。"""
+    from doc.pwm.bridge_review import review
+
+    root = tmp_path.resolve()/"pool"/"joint"
+    root.mkdir(parents=True)
+    old = _record(bridge=True)
+    event = apply(root, old)
+    with pytest.raises(schema.Blocked):
+        campaign.limits(old)
+    prior = _prior(old, event)
+    record = _record(prior, tag="grouping")
+    assert old["budget"]["family_sha256"] == record["budget"]["family_sha256"]
+    assert old["budget"]["workload_sha256"] != record["budget"]["workload_sha256"]
+    campaign.limits(record)
+    control = apply(root, record, closing=prior)
+    cpu = nodes[0]
+    _bind_devices(nodes, record, root)
+    plan = pwm_pilot.proposal(cpu.paths["code"])
+    assert plan == pwm_pilot.grouping_proposal(cpu.paths["code"]/"recipes")
+    expected = [(name, s) for name in plan["classes"]["order"] for s in (17, 29, 43)]
+    assert len(expected) == 15
+    assert [(j["arm"], j["seed"]) for j in cpu.tune["jobs"]] == expected
+    assert not cpu.tune["comparisons"]
+    with campaign.ledger(cpu, single=True) as (book, commit):
+        commit()
+        live = nodes[:online+1]
+        first = min(15, online)
+        assert _wave(live, book, commit) == [k for k, _ in expected[:first]]
+        assert len(book["pending"]) == first and book["trials"] == 1600 + first
+        with pytest.raises(schema.Blocked):
+            dispatch._closing(cpu, book, control)
+        if first < len(expected):
+            assert _wave(live, book, commit) == [k for k, _ in expected[first:]]
+        dispatch._tick(cpu, book, commit)
+        assert book["stop"] == "space_exhausted" and not book["pending"]
+        assert len(book["done"]) == len(cpu.logs) == 15 and book["trials"] == 1615
+        assert book["hours"] == pytest.approx(413.65) and not book["queries"]
+        assert campaign.claim(cpu, book) is None
+    receipt = dispatch._close(cpu)
+    assert receipt["state"] == "closed" and not receipt["training_authorized"]
+    closing = dispatch._message(cpu, receipt["receipt"])
+    assert closing["totals"]["trials"] == 1615 and closing["totals"]["rounds"] == 61
+    with pytest.raises(core.LaunchError, match="禁止换批"):
+        apply(root, _record(closing, tag="alias"), closing=closing)
+    feedback = schema.read(cpu.paths["inbox"]/"round-1.json")
+    assert feedback == dispatch._message(cpu, "round-1")
+    result = review(cpu.paths["code"], [feedback], grouping=True)
+    assert not result["promoted"] and not result["registrable"] and not result["signature_verified_here"]
+    assert result["card_hours"] == pytest.approx(.15) and result["trials"] == 15
+    assert set(result["paired"]) == set(plan["classes"]["contrasts"])
+    assert result["paired"]["balanced_semantic"]["val_auc"]["per_seed"] == [0, 0, 0]
+    with pytest.raises(schema.Blocked, match="计划"):
+        review(cpu.paths["code"], [feedback])
+    for change in (dict(arm="pwm_base"), dict(parameters=201), dict(seed=43), dict(expected_steps=40)):
+        bad = deepcopy(feedback)
+        bad["packet"]["rows"][9].update(change)
+        bad["summary"]["feedback"] = schema.digest(bad["packet"])
+        with pytest.raises(schema.Blocked):
+            review(cpu.paths["code"], [bad], grouping=True)
 
 
 def test_training_remains_lease_bound(nodes, monkeypatch):
