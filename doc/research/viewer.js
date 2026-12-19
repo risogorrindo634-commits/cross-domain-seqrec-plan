@@ -29,7 +29,7 @@ const batch = n => a('timeline/'+n,idB(n),'chip')
 const question = (e,txt,cl='') => a('question/'+e.q+'/'+e.id,txt||e.a+' → '+e.b,cl)
 const role = r => (r.backend==='cpu'?'强树':'单网')+(r.role==='predict'?'推理':r.backend==='cpu'?'选参':'训练')
 const score = (r,metric) => r.exit?badge('退出 '+r.exit,'bad'):a('run/'+r.arm.toLowerCase()+'-'+r.seed,num(r[metric]),'score')
-let study, statusInfo, pilotInfo, bridgeInfo, revision, Q, A, B, R, E, selected='H07', windowKey='L', measure='auc', emphasis=-1
+let study, statusInfo, pilotInfo, bridgeInfo, groupingInfo, revision, Q, A, B, R, E, selected='H07', windowKey='L', measure='auc', emphasis=-1
 let lookup='', failedOnly=false, currentPath='', downloading=false
 const scrollPositions = new Map()
 const done = type => statusInfo.steps.filter(r=>!r.exit_code&&r.backend+'_'+r.role===type).length
@@ -387,12 +387,14 @@ function pilotNote(){
  return '留出 AUC 从原模型的 0.732740 提高到组均值的 0.735887，仍低于单网 J 的 0.738185。'
 }
 function pilotNext(){
+ if(groupingInfo)return a('pwm/grouping','跟进第三轮的字段分组对照 →')
  if(bridgeInfo)return a('pwm/bridge','跟进第二轮的组均值与跨周传递 →')
  if(!pilotInfo)return a('pwm/bundle','查看合成验证 →')
  if(!pilotInfo.verified||pilotInfo.stop)return a('timeline/pilot','查看逐次记录 →')
  return a('pwm/bridge','第二轮拟训练 27 次，尚无真实训练回传 →')
 }
 function routeProgress(pwm){
+ if(pwm&&groupingInfo)return groupingProgress()
  if(pwm&&bridgeInfo)return bridgeProgress()
  return firstProgress(pwm)
 }
@@ -414,14 +416,81 @@ function directionsHome(){
  return `<section class="route-summary" aria-label="并行研究路线">
  <div class="linehead"><h2>研究进度</h2>${a('routes','查看全部分支 →')}</div>
  <div class="path-grid">${[false,true].map(pwm=>`<article class="route-brief">
- <h3><a href="#${pwm?(bridgeInfo?'pwm/bridge':'pwm'):'round'}"><span class="path-id">${pwm?'02':'01'}</span>
+ <h3><a href="#${pwm?(groupingInfo?'pwm/grouping':bridgeInfo?'pwm/bridge':'pwm'):'round'}"><span class="path-id">${pwm?'02':'01'}</span>
  ${pwm?'用户状态演化模型':'Yambda 单网与强树'}${arrow}</a></h3>
- ${routeProgress(pwm)}</article>`).join('')}</div></section>`
+ ${routeProgress(pwm)}</article>`).join('')}</div>${agendaLink()}</section>`
 }
+// 04 §4。每个问题都标明反例。实验进展仍只取执行服务核对过的快照。
+const survey='https://github.com/risogorrindo634-commits/AIResearch/blob/1b7dca7eb805c935cd0eae8cbd74213585c6f9af/recsys/'
+const studies=[
+ ['近期变化','一周的突降，还是四周的趋势？','算子已检验',
+  '同样的活跃水平可能对应相反的轨迹。给同一网络看相邻两段历史，分别提供两段均值、差值或有界差。用一周对照四周。',
+  '四周差分若不能稳定优于同容量的水平输入，就停止把改善归给差分。',
+  '5 种时间表示已通过昇腾人工输入检查。真实训练要先按第三轮结果固定分组。',
+  'case-studies/spotify/README.md#L601-L604','Spotify · 多尺度用户表示'],
+ ['数值编码','当大多数值都为零，分段还够用吗？','人工反例',
+  '用相同的八段编码比较分位点、固定刻度和按列回退，再用标量投影检查额外计算是否值得。',
+  '若稀疏列回退没有同时改善 AUC 和 AP，就不扩大分段搜索。若投影省时但效果下降，单独记为成本取舍。',
+  '在有 98% 零值且非零值连续的人工列上，八段中七段达到宽度下限。均匀连续列没有这个现象。真实列的占比未知。',
+  'https://arxiv.org/abs/2203.05556','数值嵌入研究'],
+ ['逐列历史','先保留每列的变化，再混合字段？','研究提案',
+  '现有网络在每周内先把多列压成组。保留同一历史截止，比较逐列时间摘要在分组之前和之后生成的差异。',
+  '若同等容量下先编码单列没有稳定优势，就保留较便宜的路径。',
+  '拟与现有因果逐列卷积对照。限定 12 周内可见的输入，不增加业务字段。',
+  'https://arxiv.org/abs/2310.06625','iTransformer · 变量历史'],
+ ['快慢状态','短期波动能否与长期习惯分离？','研究提案',
+  '用不同遗忘速度更新两条因果状态。用相同容量、相同速度的双通道排除参数量带来的收益。',
+  '若两种速度不能胜过同速双通道，就停止增加状态数量。',
+  '沿用同一个任务头，保持端到端纯单网。仅把长期和近期行为分开表示。',
+  'case-studies/pinterest/README.md#L464-L468','Pinterest · 长短期兴趣'],
+ ['历史相似度','这周像不像他以前的某几周？','研究提案',
+  '用当周状态查询严格更早的周。比较相似度分布与直接均值，检验重复出现的行为模式是否被均值掩盖。',
+  '若相对同尺寸的均值或时距对照缺少一致改善，就停止检索扩展。',
+  '只在用户自己的历史上比较，零历史使用显式空状态，不加入其他用户或树信号。',
+  'case-studies/alibaba/README.md#L500-L502','阿里 · 历史相似度'],
+ ['多期学习','提前学习变化能否改善远期判断？','待工程扩展',
+  '从可见历史中的早期位置预测其后若干周，目标均须在任务锚点内。先以无辅助损失的同结构模型为对照。',
+  '若打乱未来顺序后效果不变，或控制额外训练步数后收益消失，就放弃该解释。',
+  '现有五窗监督入口不开放该训练目标。此处只记录提案，没有使用未来标签。',
+  'case-studies/netflix/README.md#L619-L620','Netflix · 未来窗口']
+]
+function agendaLink(){
+ return groupingInfo?`<div class="agenda-link">${a('pwm/agenda','研究方向与停止条件 →')}<span>用户状态演化 · 已完成的检验与后续假设</span></div>`:''
+}
+function agendaPage(){
+ const g=groupingInfo
+ const count=g.rows.filter(r=>r.state==='settled').length
+ const status=['settled','started','reserved','queued','failed']
+ const words=['已结算','已启动','已预留','待派发','失败']
+ const summarize=status.map((x,i)=>({state:x,label:words[i],n:g.rows.filter(r=>r.state===x).length})).filter(x=>x.n)
+ const cells=summarize.map(({state,n})=>('<span class="phase-'+state+'"></span>').repeat(n)).join('')
+ const detail=summarize.map(({state,label,n})=>`<span><i class="phase-${state}"></i>${label} ${n}</span>`).join('')
+ const active=studies.map(([kind,title,stage,idea,stop,note,url,label],i)=>`
+   <article class="paper agenda-item">
+    <header><span class="kicker">0${i+1}　${kind}</span>${badge(stage,i<2?'warn':'')}</header>
+    <h2>${title}</h2><p>${idea}</p>
+    <dl><dt>现有证据</dt><dd>${note}</dd><dt>停止条件</dt><dd>${stop}</dd></dl>
+    <footer>${ext(url.startsWith('https://')?url:survey+url,label)}</footer>
+   </article>`).join('')
+ return `${backToRoutes('用户状态演化模型','研究方向')}
+  <h1>下一轮，验证什么？</h1>
+  <p class="lead">用同一训练窗的配对结果选择下一次实验。工程检查和研究提案单独展示。</p>
+  <section class="paper agenda-now"><div class="linehead"><h2>第三轮 · 字段分组</h2>${groupingBadge()}</div>
+   <div class="agenda-amount"><strong class="agenda-count">${count} / ${g.rows.length}</strong><span>已结算</span>
+   <time datetime="${safe(g.date)}">${routeClock(g)} 北京时间核对</time></div>
+   <div class="agenda-meter" aria-hidden="true">${cells}</div><div class="agenda-key">${detail}</div>
+   <p>把时间注意力限制在当周后，组均值仍有帮助。这一轮固定网络，检验是否需要保留多个字段组。已启动包含读取和准备数据，不能据此推断设备利用率。</p>
+   <div class="links">${a('pwm/bridge','第二轮 · 配对证据')}${a('pwm/grouping','第三轮 · 分组对照')}${a('timeline/grouping','逐项进度')}${a('decisions/grouping','如何取舍')}</div>
+  </section>
+  <div class="linehead agenda-heading"><h2>接下来要回答的六个问题</h2>${ext(survey+'rsi-framework/design.md#L106-L113','AIResearch · 实验设计')}</div>
+  <section class="agenda-grid" aria-label="候选研究方向">${active}</section>
+  <p class="sub">研究目标不变。逐期与独立锁定均须对冻结强树和同输入强树严格领先 0.200 AUC，并满足其余判定条件。训练内留出用于选优，不能证明达标。</p>`
+}
+
 const backToRoutes=(area,tag)=>`<div class="crumb">${a('routes','← 研究路线')}<span>/</span>${safe(area)}<span>/</span>${safe(tag)}</div>`
-const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'用户状态演化 · 合成验证',pilot:'用户状态演化 · 第一轮',bridge:'用户状态演化 · 第二轮'}
+const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'用户状态演化 · 合成验证',pilot:'用户状态演化 · 第一轮',bridge:'用户状态演化 · 第二轮',grouping:'用户状态演化 · 第三轮'}
 function selectSeries(tab,current='explore'){
- const options=Object.entries(sequenceName).filter(([k])=>(k!=='pilot'||pilotInfo)&&(k!=='bridge'||bridgeInfo)).map(([k,v])=>[k==='explore'?tab:tab+'/'+k,v])
+ const options=Object.entries(sequenceName).filter(([k])=>(k!=='pilot'||pilotInfo)&&(k!=='bridge'||bridgeInfo)&&(k!=='grouping'||groupingInfo)).map(([k,v])=>[k==='explore'?tab:tab+'/'+k,v])
  return `<div class="area-switch">${a('routes','← 研究路线')}${pick('series-picker','研究记录',options,current==='explore'?tab:tab+'/'+current)}</div>`
 }
 const way=(url,name,desc,state='')=>`<a class="way" href="#${url}">
@@ -446,16 +515,17 @@ function routesPage(){
   <article class="paper path-card">
    <header><span class="path-id">02</span>${bridgeInfo?badge('真实数据 · 契约 1.5','good'):pilotInfo?badge('真实数据 · 契约 1.4','good'):badge('合成数据 · 机制验证','warn')}</header>
    <h2>用户状态演化模型 <em>PWM</em></h2>
-   ${routeProgress(true)}
+   ${routeProgress(true)}${agendaLink()}
    <div class="ways">
     ${pilotInfo?way('pwm/yambda','第一轮 · Yambda 五窗训练','三组主比较，四组结构消融。固定 3 个种子，只比较训练内留出。',badge(pilotStatus(),pilotInfo.stop?'bad':pilotInfo.verified?'good':'warn')):''}
     ${pilotInfo?.verified?way('pwm/bridge','第二轮 · 组均值与跨周传递','拆开同期令牌、消息来源和每周读出，查看五个问题的配对设计。',bridgeBadge()):''}
+    ${groupingInfo?way('pwm/grouping','第三轮 · 字段分组','把 346 列按语义、均衡或单组聚合，用三个配对种子比较。',groupingBadge()):''}
     ${way('pwm/bundle','合成对照 · 整体替换','保持训练方法一致，把原有逐列网络换成多组状态模型。在两个合成时期都落后。',badge(pwmDirection(0),'bad'))}
     ${way('pwm/groups','合成对照 · 分组消融','保持参数量一致，比较单组与多组。两期都没有足够证据支持多组更好。',badge(pwmDirection(1)))}
     ${pilotInfo?'':way('decisions/pwm','下一步怎样选','为什么先查末期捷径，再查状态写入？哪项观察能否定这些解释？',badge('待检验'))}
    </div>
    ${sub('五窗训练各轮分别核验。只有训练内结果，尚未做跨期强树比较。')}
-   <div class="links">${bridgeInfo?a('timeline/bridge','第二轮逐次记录')+a('decisions/bridge','决策规则'):pilotInfo?a('timeline/pilot','逐次记录')+a('decisions/pilot','决策规则'):a('timeline/pwm','执行过程')}${a('pwm/bundle','合成证据')}${a('decisions/pwm','合成回放')}</div>
+   <div class="links">${groupingInfo?a('timeline/grouping','第三轮逐次记录')+a('decisions/grouping','决策规则'):bridgeInfo?a('timeline/bridge','第二轮逐次记录')+a('decisions/bridge','决策规则'):pilotInfo?a('timeline/pilot','逐次记录')+a('decisions/pilot','决策规则'):a('timeline/pwm','执行过程')}${a('pwm/bundle','合成证据')}${a('decisions/pwm','合成回放')}</div>
   </article>
  </div>`
 }
@@ -464,6 +534,7 @@ function runTable(s){
  i+1,role(v),code(v.arm),v.seed,num(v.wall_seconds,1),num(v.card_hours),v.exit_code?'退出 '+v.exit_code:'成功']))
 }
 function stageHistory(series){
+ if(series==='grouping'&&groupingInfo)return groupingRun('timeline')
  if(series==='bridge'&&bridgeInfo)return bridgeRun('timeline')
  if(series==='pilot')return pilotPage('timeline')
  const prefix=selectSeries('timeline',series)
@@ -488,6 +559,7 @@ function stageHistory(series){
   }).join('')+sub('卡片按执行先后展示。卡内并发，表格按模型和种子排列，不能把各行秒数相加当成总时长。'+a('decisions/pwm','回看分支决策 →'))
 }
 function reasonHistory(series){
+ if(series==='grouping'&&groupingInfo)return groupingRun('decisions')
  if(series==='bridge'&&bridgeInfo)return bridgeRun('decisions')
  if(series==='pilot')return pilotPage('decisions')
  const prefix=selectSeries('decisions',series)
@@ -677,35 +749,42 @@ const bridgeDesign=[
  ['pwm_local_state','Ls · 当周状态','时间注意力只访问本周 STATE。'],
  ['pwm_mean','N · 移除 STATE','跨周传递和读出都用组均值，少 64 个参数。']
 ]
-function checkBridge(info,parent,previous){
+function checkTraining(info,parent,previous,expected,design,stage,earlier=[]){
  if(!info){
-   if(previous)throw Error('缺少第二轮快照')
+   if(previous)throw Error('缺少'+stage+'快照')
    return
  }
- if(!parent?.verified||parent.stop||info.study!==bridgeStudy||!Number.isFinite(Date.parse(info.date))||
+ if(!parent?.verified||parent.stop||info.study!==expected||!Number.isFinite(Date.parse(info.date))||
+    Object.keys(info).sort().join(',')!=='date,predictions,queries,rows,stop,study,verified'||
     Date.parse(info.date)<Date.parse(parent.date)||info.predictions!==0||info.queries!==0||
-    !Array.isArray(info.rows)||info.rows.length!==bridgeDesign.length*seeds.length||
-    typeof info.verified!=='boolean'||typeof info.stop!=='boolean'||(info.stop&&info.verified))throw Error('第二轮快照不匹配')
- const references=new Set(parent.rows.map(r=>r.receipt))
+    !Array.isArray(info.rows)||info.rows.length!==design.length*seeds.length||
+    typeof info.verified!=='boolean'||typeof info.stop!=='boolean'||(info.stop&&info.verified))throw Error(stage+'快照不匹配')
+ const references=new Set([...parent.rows,...earlier].map(r=>r.receipt))
  let live=0
  info.rows.forEach((r,i)=>{
    const closed=['settled','failed'].includes(r.state)
-   if(!Object.hasOwn(pilotState,r.state)||r.arm!==bridgeDesign[Math.floor(i/3)][0]||r.seed!==seeds[i%3]||
-      (closed&&(!Number.isInteger(r.exit_code)||!Number.isFinite(r.card_hours)||r.card_hours<0||r.card_hours>2||
-        (r.state==='failed')!==(r.exit_code!==0)||(r.state==='failed'&&!info.stop))))throw Error('第二轮状态或计费不匹配')
+   const allowed=['arm','seed','state',...(closed?['card_hours','exit_code']:[]),
+     ...(info.verified?['parameters','expected_steps','peak_bytes','receipt','val_auc','val_ap']:[])]
+   if(Object.keys(r).length!==allowed.length||allowed.some(k=>!Object.hasOwn(r,k)))throw Error(stage+'存在额外或缺失字段')
+   if(!Object.hasOwn(pilotState,r.state)||r.arm!==design[Math.floor(i/seeds.length)][0]||r.seed!==seeds[i%seeds.length]||
+      (closed&&(!Number.isInteger(r.exit_code)||!Number.isFinite(r.card_hours)||r.card_hours<0||r.card_hours>2||(r.state==='settled'&&r.card_hours===0)||
+        (r.state==='failed')!==(r.exit_code!==0)||(r.state==='failed'&&!info.stop))))throw Error(stage+'状态或计费不匹配')
    if(['started','reserved'].includes(r.state))live++
    if(info.verified){
      if(r.state!=='settled'||!/^[a-f0-9]{64}$/.test(r.receipt)||references.has(r.receipt)||
         ![r.val_auc,r.val_ap].every(x=>Number.isFinite(x)&&x>=0&&x<=1)||
         ![r.parameters,r.expected_steps,r.peak_bytes].every(x=>Number.isSafeInteger(x)&&x>0)||
-        r.expected_steps!==info.rows[0].expected_steps)throw Error('第二轮回传不完整')
+        r.expected_steps!==info.rows[0].expected_steps)throw Error(stage+'回传不完整')
      references.add(r.receipt)
-   }else if(['val_auc','val_ap','receipt','peak_bytes','expected_steps','parameters'].some(k=>Object.hasOwn(r,k)))throw Error('第二轮尚未核验')
+   }else if(['val_auc','val_ap','receipt','peak_bytes','expected_steps','parameters'].some(k=>Object.hasOwn(r,k)))throw Error(stage+'尚未核验')
  })
  if(live>16||previous&&(Date.parse(info.date)<Date.parse(previous.date)||previous.verified&&!info.verified||
     previous.rows.some((r,i)=>['settled','failed'].includes(r.state)&&
       (r.state!==info.rows[i].state||r.card_hours!==info.rows[i].card_hours||r.exit_code!==info.rows[i].exit_code||
-       previous.verified&&['receipt','val_auc','val_ap','parameters','expected_steps','peak_bytes'].some(k=>r[k]!==info.rows[i][k])))))throw Error('第二轮快照滞后或前次结算发生变化')
+       previous.verified&&['receipt','val_auc','val_ap','parameters','expected_steps','peak_bytes'].some(k=>r[k]!==info.rows[i][k])))))throw Error(stage+'快照滞后或前次结算发生变化')
+}
+function checkBridge(info,parent,previous){
+ checkTraining(info,parent,previous,bridgeStudy,bridgeDesign,'第二轮')
 }
 function bridgeCount(state){return bridgeInfo.rows.filter(r=>r.state===state).length}
 function bridgeStatus(){
@@ -759,6 +838,99 @@ function bridgeRun(view='bridge'){
  return head+bridgeQuestions.map(([key,label],i)=>`<article class="paper bridge-study">${details(label,bridgePair(key),i===0)}</article>`).join('')+source
 }
 
+// 00 §5.3：只有已登记的分组研究有入口，前两轮快照继续单独核验。
+const groupingStudy='4a3985c2ef0d0547403bc6ca3662b793ec7f0efc2a09e9152ca3e6396de5f52e'
+const groupingRelease='8b944009ac758f540d0d45f251f20c51b3152a2a'
+const groupingDesign=[
+ ...bridgeDesign.slice(0,2),
+ ['pwm_balanced_mean','G · 均衡分组','同样十个组，每组 34 到 35 个字段。'],
+ ['pwm_mean','N · 语义分组','保留前两轮的组均值配方。'],
+ ['pwm_single_mean','U · 单组','所有列进入同一个组，主体计算量更小。']
+]
+function checkGrouping(info,parent,first,previous){
+ if(info&&(!/^[0-9a-f]{64}$/.test(groupingStudy)||!/^[0-9a-f]{40}$/.test(groupingRelease)))throw Error('第三轮尚未完成登记')
+ checkTraining(info,parent,previous,groupingStudy,groupingDesign,'第三轮',first?.rows)
+ if(!info?.verified)return
+ const sizes=new Map(parent.rows.map(r=>[r.arm,r.parameters]))
+ if(info.rows.some(r=>r.parameters!==(sizes.get(r.arm)??sizes.get('pwm_mean'))||
+     r.expected_steps!==parent.rows[0].expected_steps))throw Error('分组实验的容量或训练步数不匹配')
+}
+const groupCount=state=>groupingInfo.rows.filter(r=>r.state===state).length
+function groupingStatus(){
+ if(groupingInfo.stop)return '已停止 · 待核对'
+ if(groupingInfo.verified)return '第三轮已核验'
+ if(overdue(groupingInfo))return '快照超过 2 小时'
+ if(groupCount('settled')===groupingInfo.rows.length)return '已结算 · 待核验'
+ return groupCount('started')+' 项已启动 · '+groupCount('queued')+' 项排队'
+}
+const groupingBadge=()=>badge(groupingStatus(),groupingInfo.stop?'bad':groupingInfo.verified?'good':'warn')
+function groupingProgress(){
+ const info=groupingInfo
+ return `<div class="route-progress" data-series="grouping">
+ <div class="route-meta">${groupingBadge()}<span>测试查询 0 次</span><time datetime="${safe(info.date)}">${routeClock(info)} 北京时间</time></div>
+ ${progressLine('第三轮已结算',groupCount('settled'),info.rows.length)}
+ <p>把 346 个字段重新分组，比较均衡组、语义组和单组。${info.verified?'仅作训练内选优。':'整批核验后显示配对差值。'}</p>
+ <p class="route-next">${a('pwm/grouping',info.verified?'看三种分组的差别 →':'查看五组任务 →')}</p></div>`
+}
+function groupingChart(){
+ // 数值均为公开列定义中的组宽，图形不使用用户数据或模型权重。
+ const lines=[['G','均衡组',[34,34,34,34,35,35,35,35,35,35],'34–35 列 / 组'],
+              ['N','语义组',[4,4,8,12,16,20,21,30,35,196],'4–196 列 / 组'],
+              ['U','单组',[346],'346 列 / 组']]
+ const bars=lines.map(([short,name,widths,legend])=>{
+   let from=0
+   const bands=widths.map((w,i)=>{
+     const band=`<rect x="${from}" width="${w}" y="0" height="14" class="tone-${i%2}"><title>${w} 列</title></rect>`
+     from+=w
+     return band
+   }).join('')
+   return `<div class="group-row"><b>${short} · ${name}</b><svg viewBox="0 0 346 14" role="img" aria-label="按宽度排序，${widths.join('、')} 列" preserveAspectRatio="none">${bands}</svg><span>${legend}</span></div>`
+ }).join('')
+ return `<article class="paper group-layout">
+ <div class="linehead"><h2>同一份输入，三种分组</h2>${badge('G、N、U 各 104,697 参数')}</div>
+ <p>条带长度代表字段数量。语义组中，最大的一个组容纳了 196 列。将这些列分散到更均匀的组，能否保留更多信息？</p>
+ <div class="group-bars">${bars}</div>
+ ${details('查看组宽与计算量',table(['分组','每组列数 · 升序','主体乘加量 / 人'],lines.map(([k,name,widths])=>[k+' · '+name,widths.join('、'),k==='U'?'806,400':'6,266,880'])))}
+ ${sub('G 与 N 的组数和计算量相同，分组同时改变组宽和成员。U 的计算量更低。乘加量为理论估算，不包含逐列编码、读出与反向计算。')}</article>`
+}
+function groupingResults(){
+ if(!groupingInfo?.verified)return ''
+ const arm={E:0,J:1,G:2,N:3,U:4}
+ const get=(name,seed,k)=>groupingInfo.rows.find(r=>r.arm===groupingDesign[arm[name]][0]&&r.seed===seed)[k]
+ // 只整理回传标量，逐种子做减法。零差和方向不一均不给确定结论。
+ const contrasts=[['G','N'],['G','U'],['N','U'],['G','J'],['G','E']]
+ const entries=contrasts.map(([x,y])=>{
+   const values=['val_auc','val_ap'].map(k=>seeds.map(s=>get(x,s,k)-get(y,s,k)))
+   const all=values.flat()
+   const direction=all.every(v=>v>0)?'均为正差':all.every(v=>v<0)?'均为负差':'方向未一致'
+   return {pair:x+' − '+y,values,direction}
+ })
+ const rows=entries.flatMap(({pair,values,direction})=>values.map((v,i)=>[pair,i?'ΔAP':'ΔAUC',...v.map(signed),
+     signed(v.reduce((a,b)=>a+b,0)/seeds.length),direction]))
+ return `<article class="paper"><div class="linehead"><h2>组宽变化后，两项指标同向吗？</h2>${badge('配对 · 训练内')}</div>
+ ${table(['配对','指标',...seeds.map(s=>'种子 '+s),'均值','六个差值'],rows)}
+ ${sub('正值表示左侧指标更高。最后一列按未舍入的三个种子、两项指标一起核对。不能据此作跨期判定。')}</article>`
+}
+function groupingRun(view='grouping'){
+ const info=groupingInfo
+ const {progress,record}=trainingPanels(info,groupingDesign,'第三轮执行 · 五种配置',groupingStatus())
+ const heading=view==='timeline'?'15 项逐次记录':view==='decisions'?'什么结果会停止这条线？':'字段分得更均衡，会有帮助吗？'
+ const head=(view==='grouping'?'':selectSeries(view,'grouping'))+backToRoutes('用户状态演化模型','第三轮')+
+    intro('Yambda 5B   /   契约 1.5',heading,'保留组均值传递和读出，固定数值编码、逐列时间卷积和任务头。五组单网分别从头训练。',groupingBadge())
+ const links=`<div class="links pilot-links">${view!=='grouping'?a('pwm/grouping','分组对照'):''}${view!=='timeline'?a('timeline/grouping','15 项逐次记录'):''}${view!=='decisions'?a('decisions/grouping','决策回放'):''}${a('pwm/bridge','回到第二轮')}</div>`
+ const rules=`<article class="paper bridge-plan"><h2>按什么顺序判断</h2>
+ <div class="bridge-notes">
+ <section><h3>01　G − N</h3><p>同为十组。三个种子的 AUC 和 AP 全部提高才支持均衡分组。全部降低就停止，方向不同则保留不确定性。</p></section>
+ <section><h3>02　G − U 与 N − U</h3><p>两种多组方案若都没有一致优势，保留单组对照，暂停扩大组数。</p></section>
+ <section><h3>03　G − J 与 G − E</h3><p>和容量对照、主网比较完整方案。若相对 J 的六个差值均为负，停止追加 G。训练内排名不会更换主网。</p></section>
+ </div></article>`
+ const source=`<article class="paper pilot-method"><h2>本轮证据从哪里来</h2>
+ <p>与前两轮使用同一留出人群。训练窗口截至第 11、13、15、17、19 周，取第 19 周训练内留出的第 10 轮结果。没有查询测试集或启动锁定确认。</p>
+ ${sub('任务图摘要')}${code(info.study)}<div class="links">${ext(repo+'/commit/'+groupingRelease,'运行版本 '+groupingRelease.slice(0,7))}${ext(repo+'/blob/'+groupingRelease+'/doc/pwm/grouping.md','预登记方案')}</div></article>`
+ if(view==='timeline')return head+links+record+source
+ if(view==='decisions')return head+links+rules+(groupingResults()||progress)+source
+ return head+links+progress+groupingResults()+agendaLink()+groupingChart()+rules+source
+}
 function trainingPanels(info,design,label,status){
  const rows=info.rows, known=info.verified
  const running=rows.filter(r=>r.state==='started').length
@@ -902,7 +1074,7 @@ function render(initial=false){
  const [route,k,p]=here.split('/')
  let nav='home',content,title
  const q=Object.hasOwn(Q,k), b=Object.hasOwn(B,k)
- const scoped=k==='round'||k==='pwm'||k==='pilot'||(k==='bridge'&&!!bridgeInfo)
+ const scoped=k==='round'||k==='pwm'||k==='pilot'||(k==='bridge'&&!!bridgeInfo)||(k==='grouping'&&!!groupingInfo)
  if(route==='routes'){nav='routes';content=routesPage()}
  else if(route==='timeline'){
    nav='timeline'
@@ -916,9 +1088,11 @@ function render(initial=false){
    content=scoped?reasonHistory(k):selectSeries('decisions')+decisions(b?Number(k):20)
  }
  else if(route==='round'){nav='routes';title='Yambda 跨期验证';content=round()}
+ else if(route==='pwm'&&(!k||k==='grouping')&&groupingInfo){nav='routes';title='用户状态演化模型 · 字段分组';content=groupingRun()}
  else if(route==='pwm'&&!k&&bridgeInfo){nav='routes';title='用户状态演化模型 · 第二轮';content=bridgePage()}
  else if(route==='pwm'&&k==='bridge'){nav='routes';title='组均值与跨周传递';content=bridgePage(p)}
  else if(route==='pwm'&&(k==='yambda'||(!k&&pilotInfo))){nav='routes';title='用户状态演化模型 · Yambda';content=pilotPage()}
+ else if(route==='pwm'&&k==='agenda'&&groupingInfo){nav='routes';title='用户状态演化模型 · 研究方向';content=agendaPage()}
  else if(route==='pwm'){nav='routes';title='用户状态演化模型 · 合成验证';content=pwmPage(k,p)}
  else if(route==='question'&&q){nav='routes';title=Q[k].short;selected=k;content=detail(Q[k],p)}
  else if(route==='model'&&Object.hasOwn(A,k)){title='配置 '+k;content=record(k)}
@@ -1023,6 +1197,10 @@ async function checksum(raw){
 function dataStamp(){
  const tag=localCopy?'离线快照 · ':''
  const footer=$('stamp')
+ if(groupingInfo&&['pwm','pwm/grouping','timeline/grouping','decisions/grouping'].includes(currentPath)){
+   footer.textContent=tag+'第三轮核对于 '+stamp(groupingInfo.date)+' 北京时间'+(overdue(groupingInfo)?' · 快照超过 2 小时':'')
+   return
+ }
  if(currentPath.startsWith('pwm/bridge')||(bridgeInfo&&['pwm','timeline/bridge','decisions/bridge'].includes(currentPath))){
    footer.textContent=tag+(bridgeInfo?'第二轮核对于 '+stamp(bridgeInfo.date)+' 北京时间'+(overdue(bridgeInfo)?' · 快照超过 2 小时':''):'第二轮设计 · 无执行快照')
    return
@@ -1057,8 +1235,11 @@ async function refresh(manual=false){
    if(pilotInfo&&(!pilot||Date.parse(pilot.date)<Date.parse(pilotInfo.date)||(pilotInfo.verified&&!pilot.verified)))throw Error('五窗快照滞后')
    const bridge=next.bridge
    checkBridge(bridge,pilot,bridgeInfo)
+   const grouping=next.grouping
+   checkGrouping(grouping,bridge,pilot,groupingInfo)
    const checkedReview=await matchesReview(pilot)
-   const pilotChanged=JSON.stringify(pilot)!==JSON.stringify(pilotInfo)||JSON.stringify(bridge)!==JSON.stringify(bridgeInfo)
+   const pilotChanged=JSON.stringify(pilot)!==JSON.stringify(pilotInfo)||JSON.stringify(bridge)!==JSON.stringify(bridgeInfo)||
+     JSON.stringify(grouping)!==JSON.stringify(groupingInfo)
    const start=!study, changed=pilotChanged||JSON.stringify(next.formal)!==JSON.stringify(statusInfo)||revision!==next.study
    if(revision!==next.study){
      const path='study-'+next.study+'.json'
@@ -1072,10 +1253,11 @@ async function refresh(manual=false){
    statusInfo=next.formal
    pilotInfo=pilot
    bridgeInfo=bridge
+   groupingInfo=grouping
    reviewMatches=checkedReview
    if(start)render(true)
    else if(changed&&(['routes','round','timeline/round','decisions/round'].includes(currentPath)||
-     (pilotChanged&&(['pwm','pwm/yambda','timeline/pilot','decisions/pilot','timeline/bridge','decisions/bridge','pwm/bundle','pwm/groups'].includes(currentPath)||currentPath.startsWith('pwm/bridge'))))){
+     (pilotChanged&&(['pwm','pwm/agenda','pwm/yambda','timeline/pilot','decisions/pilot','timeline/bridge','decisions/bridge','timeline/grouping','decisions/grouping','pwm/grouping','pwm/bundle','pwm/groups'].includes(currentPath)||currentPath.startsWith('pwm/bridge'))))){
      const scroll=scrollY, opened=[...$('paper').querySelectorAll('details')].map(d=>d.open)
      const active=document.activeElement?.id
      render(true)
@@ -1087,13 +1269,13 @@ async function refresh(manual=false){
    const summary=document.querySelector('.route-summary')
    if(summary&&!start){
      const focused=summary.contains(document.activeElement)?document.activeElement.hash:null
-     if(changed||overdue(statusInfo)||(pilot&&overdue(pilot))||(bridge&&overdue(bridge))){
+     if(changed||overdue(statusInfo)||(pilot&&overdue(pilot))||(bridge&&overdue(bridge))||(grouping&&overdue(grouping))){
        summary.outerHTML=directionsHome()
        if(focused)Array.from(document.querySelectorAll('.route-summary a')).find(el=>el.hash===focused)?.focus({preventScroll:true})
      }
    }
    dataStamp()
-   message(!start&&changed?'记录已更新至 '+stamp(pilotChanged&&pilot?pilot.date:statusInfo.date)+' 北京时间。':manual?'已检查，当前为最新发布的快照。':'')
+   message(!start&&changed?'记录已更新至 '+stamp(pilotChanged&&pilot?(grouping??bridge??pilot).date:statusInfo.date)+' 北京时间。':manual?'已检查，当前为最新发布的快照。':'')
  }catch(_){
    message(study?'更新暂时不可用，已保留上一次核对过的快照。':'未能核对公开快照。请稍后重试或刷新页面。')
    if(!study)$('paper').innerHTML='<p class="loading">研究记录暂不可用。未读取到数据，不能推断实验没有运行。</p>'

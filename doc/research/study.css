@@ -528,3 +528,50 @@ footer a:hover{color:var(--rust)}
  .bridge-step,.bridge-arm{min-height:72px;padding:9px 10px}
  .bridge-arm code{font-size:11px;white-space:normal}
 }
+
+/* 04 §4。条宽只表示字段数。屏幕阅读及窄屏保留同一份数字表。 */
+.group-layout>p{max-width:65ch;margin:12px 0;color:var(--soft)}
+.group-bars{display:grid;gap:15px;margin:26px 0}
+.group-row{display:grid;grid-template-columns:8rem minmax(0,1fr) 9rem;align-items:center;gap:12px;font-size:14px}
+.group-row span{text-align:right;color:var(--soft);font-variant-numeric:tabular-nums}
+.group-row svg{display:block;width:100%;height:26px;border-radius:4px;overflow:hidden}
+.group-row rect{stroke:var(--paper);stroke-width:1.6px;vector-effect:non-scaling-stroke;fill:var(--fern)}
+.group-row .tone-1{opacity:.6}
+.group-row:nth-child(2) rect{fill:var(--copper)}
+.group-row:nth-child(3) rect{fill:var(--quiet)}
+@media(max-width:650px){
+ .group-row{grid-template-columns:auto 1fr;gap:6px;font-size:13px}
+ .group-row svg{grid-column:1/-1;grid-row:2;height:20px}
+}
+/* 研究方向沿用同一条路线。试验状态与待验证的想法用文字分开。 */
+.agenda-link{display:flex;gap:8px 18px;align-items:baseline;flex-wrap:wrap;margin:18px 0 12px;line-height:1.7}
+.agenda-link a{color:var(--rust);font-weight:600}
+.agenda-link span,.agenda-item dl,.agenda-now p{font-size:14px;color:var(--soft)}
+.agenda-count{color:var(--rust);font:500 clamp(26px,4vw,41px)/1.35 var(--mono);letter-spacing:-.04em}
+.agenda-now{background:linear-gradient(110deg,var(--paper) 10%,var(--warm) 165%)}
+.agenda-now p{max-width:60em;line-height:1.85}
+.agenda-heading{margin:42px 0 18px;display:flex;gap:12px;flex-wrap:wrap}
+.agenda-heading a,.agenda-item footer a{color:var(--rust);font-size:14px}
+.agenda-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-bottom:28px}
+.agenda-grid .agenda-item{min-width:0;display:flex;flex-direction:column;margin:0;padding:clamp(22px,3vw,34px)}
+.agenda-item header{display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap}
+.agenda-item h2{font-size:clamp(20px,2.1vw,26px);line-height:1.42;margin:17px 0 8px}
+.agenda-item p,.agenda-item dd{margin:0;line-height:1.85}
+.agenda-item dl{display:grid;align-content:start;grid-template-columns:4.5em auto;gap:10px 12px;flex:1;border-top:1px solid var(--fine);margin:20px 0;padding-top:16px}
+.agenda-item dt{margin:0;color:var(--ink);font-weight:600;line-height:1.85}
+@media(max-width:835px){.agenda-grid{grid-template-columns:1fr}}
+@media(max-width:425px){.agenda-item dl{display:block}.agenda-item dd+dt{margin-top:10px}.agenda-item header .kicker{letter-spacing:0}}
+
+.agenda-now{margin-top:24px}
+.agenda-amount,.agenda-key{display:flex;align-items:baseline;gap:8px 18px;flex-wrap:wrap;color:var(--soft);font-size:14px}
+.agenda-amount time{font-size:13px;margin-left:auto}
+.agenda-meter{display:flex;gap:5px;margin:16px 0 11px}
+.agenda-meter span{height:9px;flex:1;border-radius:3px}
+.agenda-key{font-size:13px;font-variant-numeric:tabular-nums;margin-bottom:20px}
+.agenda-key i{width:9px;height:9px;margin-right:6px;display:inline-block;border-radius:2px}
+.agenda-now .phase-settled{background:var(--fern)}
+.agenda-now .phase-started{background:var(--copper)}
+.agenda-now .phase-reserved{background:#dab068}
+.agenda-now .phase-queued{background:#d7d3c9}
+.agenda-now .phase-failed{background:#80223b}
+@media(max-width:520px){.agenda-amount time{width:100%}.agenda-meter{gap:3px}}
