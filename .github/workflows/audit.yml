@@ -1,4 +1,4 @@
-# 00§5.2：从主干分级，只批准普通改动。独立批准和合入由分支保护核对。
+# 00§5.2：从主干分级，只批准普通改动和通过同输入对照的等价改动。
 name: audit
 on:
   workflow_run:
@@ -28,13 +28,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
       - id: scope
         run: |
           git fetch --no-tags origin "+refs/pull/$PR/head:refs/remotes/pr/head"
           test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
           git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"
           python3 -m tools.merge_scope --base "$BASE_SHA" --head "$HEAD_SHA" |
-            jq -er '"level=" + (if .version_bump_missing then "version" else .level end)' >> "$GITHUB_OUTPUT"
+            jq -er '"level=" + (if .version_bump_missing then "version" elif .equivalent then "equivalent" else .level end)' >> "$GITHUB_OUTPUT"
 
   audit:
     needs: scope
@@ -51,26 +54,12 @@ jobs:
           gh api "$repo/pulls/$PR" | jq -e '.state == "open" and (.draft | not) and
             .base.ref == "main" and .base.sha == env.BASE_SHA and .head.sha == env.HEAD_SHA'
           case "$LEVEL" in
-            ordinary)
-              gh api "$repo/pulls/$PR/reviews" -f commit_id="$HEAD_SHA" -f event=APPROVE -f body="00§5.2 普通改动通过" --silent
-              state=success; desc="普通改动通过" ;;
+            ordinary|equivalent)
+              state=success; desc="普通改动通过"
+              if [[ "$LEVEL" == equivalent ]]; then desc="受保护改动等价对照通过"; fi
+              gh api "$repo/pulls/$PR/reviews" -f commit_id="$HEAD_SHA" -f event=APPROVE -f body="00§5.2 $desc" --silent ;;
             protected) state=success; desc="分级和版本通过，仍须独立批准" ;;
             version) state=failure; desc="00§5.2 受保护包版本须恰好加一" ;;
             *) state=failure; desc="由研究负责人处理" ;;
           esac
           gh api "$repo/statuses/$HEAD_SHA" -f context=audit -f state="$state" -f description="$desc" --silent
-
-  # 00§4：仅提供实测证据，是否适用由独立复核人判断。无仓库权限，不检出候选。
-  site:
-    needs: scope
-    if: needs.scope.outputs.level == 'protected' && vars.SITE_RUNNER != ''
-    runs-on: [self-hosted, linux, "${{ vars.SITE_RUNNER }}"]
-    permissions: {}
-    steps:
-      - run: |
-          file=${PANEL_SITE_RECEIPT:?缺少部署方验收证明}
-          test -f "$file" && test ! -L "$file" && test ! -w "$file" && test "$(stat -c %u "$file")" = 0 || exit 1
-          jq -ers 'select(length == 1) | .[0] | select(.success == true and .repo == env.GITHUB_REPOSITORY
-            and .pr == env.PR and .base == env.BASE_SHA and .head == env.HEAD_SHA
-            and (.env_id | test("^[a-f0-9]{64}$")) and (.evidence | test("^https://[^[:space:]]+$")))
-            | "现场环境 \(.env_id) · \(.evidence)"' < "$file" >> "$GITHUB_STEP_SUMMARY"

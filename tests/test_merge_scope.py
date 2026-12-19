@@ -1,6 +1,8 @@
 """AGENTS.md 第七节：合并级别按实际改动路径判定，取最严的一级；每条规则配一个反例。"""
 
+import json
 import subprocess
+import sys
 
 import pytest
 
@@ -12,6 +14,8 @@ from tools import merge_scope
     ("recipes/smoke.json", "ordinary"),
     ("tests/test_vk.py", "ordinary"),
     ("README.md", "ordinary"),
+    ("launcher/queue.json", "ordinary"),
+    ("launcher/dispatch.py", "protected"),
     ("launcher/core.py", "protected"),
     ("evaluator/cli.py", "protected"),
     ("panel_io/integrity.py", "protected"),
@@ -61,37 +65,42 @@ def test_empty_diff_is_refused():
         merge_scope.classify([])
 
 
-def test_rename_counts_both_paths(tmp_path):
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     # 把受保护文件改名移出受保护目录，旧路径仍按受保护改动判定。
     def git(*args):
         subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
     git("init", "-q")
     git("config", "user.email", "t@t")
     git("config", "user.name", "t")
+    (tmp_path / "adapters").mkdir()
+    (tmp_path / "adapters/说明.md").write_text("旧说明")
     (tmp_path / "launcher").mkdir()
     (tmp_path / "launcher" / "core.py").write_text("x = 1\n" * 20)
+    (tmp_path / "PROTECTED_VERSION").write_text("2\n")
+    (tmp_path / "launcher/queue.json").write_text('{"order":"listed","backoff":30}')
     git("add", "-A")
     git("commit", "-qm", "base")
+    return git
+
+
+def test_rename_counts_both_paths(repo):
+    git = repo
     git("mv", "launcher/core.py", "orchestration.py")
     git("commit", "-qm", "move")
-    import os
-    cwd = os.getcwd()
-    os.chdir(tmp_path)
-    try:
-        files = merge_scope.changed("HEAD~1", "HEAD")
-    finally:
-        os.chdir(cwd)
-    assert set(files) == {"launcher/core.py", "orchestration.py"}
+    files = merge_scope.changed("HEAD~1", "HEAD")
+    assert files == ["launcher/core.py", "orchestration.py"]
     assert merge_scope.classify(files)["level"] == "protected"
 
 
 def test_runs_without_business_dependencies():
     # 审计工作流不装依赖：判定脚本不能经 panel_io 的 __init__ 带进 pandas 等包。
-    import sys
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    code = "import sys, tools.merge_scope; bad = {'pandas', 'numpy', 'pyarrow', 'torch'} & set(sys.modules); assert not bad, bad"
-    subprocess.run([sys.executable, "-c", code], cwd=root, check=True)
+    paths = ["./launcher/core.py", "./PROTECTED_VERSION"]
+    out = subprocess.check_output([sys.executable, "-I", "-S", merge_scope.__file__, "--files", *paths])
+    result = json.loads(out)
+    assert result["files"] == dict.fromkeys(paths, "protected")
+    assert not result["version_bump_missing"]
 
 
 @pytest.mark.parametrize("before, after, ok", [
@@ -122,22 +131,46 @@ def test_mandate_is_protected():
     assert merge_scope.level("tools/mandate.py") == "protected"
 
 
-def test_versions_read_from_merge_base_and_head(tmp_path, monkeypatch):
-    def git(*args):
-        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
-    git("init", "-q")
-    git("config", "user.email", "t@t")
-    git("config", "user.name", "t")
-    (tmp_path / "PROTECTED_VERSION").write_text("2\n")
-    (tmp_path / "launcher").mkdir()
-    (tmp_path / "launcher" / "core.py").write_text("x = 1\n")
-    git("add", "-A")
-    git("commit", "-qm", "base")
-    git("branch", "base")
-    (tmp_path / "launcher" / "core.py").write_text("x = 2\n")
+def test_versions_read_from_merge_base_and_head(repo, tmp_path):
+    repo("branch", "base")
+    (tmp_path / "launcher/core.py").write_text("x = 2\n")
     (tmp_path / "PROTECTED_VERSION").write_text("1\n")
-    git("commit", "-qam", "downgrade")
-    monkeypatch.chdir(tmp_path)
+    repo("commit", "-qam", "downgrade")
     assert merge_scope.versions("base", "HEAD") == ("2\n", "1\n")
-    result = merge_scope.classify(merge_scope.changed("base", "HEAD"), merge_scope.versions("base", "HEAD"))
-    assert result["version_bump_missing"] is True
+    assert merge_scope.review("base", "HEAD")["version_bump_missing"]
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ("", True), ("adapters/说明.md", True), ("logic", False), ("mode", False), ("tests/test.py", False),
+    ("tools/publish.py", False), ("launcher/new.py", False), ("launcher/中文.py", False),
+    ("launcher/queue.json", False), ("AGENTS.md", False),
+])
+def test_equivalence_requires_the_whole_diff(repo, tmp_path, extra, expected):
+    path = tmp_path / "launcher/core.py"
+    path.write_text("# 注释与等价括号\n" + "x=(1)\n" * 20)
+    (tmp_path / "PROTECTED_VERSION").write_text("3\n")
+    if extra == "logic":
+        path.write_text("x = 2\n" * 20)
+    elif extra and extra != "mode":
+        other = tmp_path / extra
+        other.parent.mkdir(exist_ok=True)
+        other.write_text("x=1\n")
+    repo("add", "-A")
+    if extra == "mode":
+        repo("update-index", "--chmod=+x", "launcher/core.py")
+    repo("commit", "-qm", "change")
+    result = merge_scope.review("HEAD~1", "HEAD")
+    assert result["level"] == ("owner" if extra == "AGENTS.md" else "protected")
+    assert result.get("equivalent", False) is expected
+
+
+def test_queue_only_regular_file(repo, tmp_path):
+    path = tmp_path / "launcher/queue.json"
+    path.write_text('{"order":"reverse","backoff":5}')
+    repo("commit", "-qam", "queue")
+    result = merge_scope.review("HEAD~1", "HEAD")
+    assert result["level"] == "ordinary" and not result["version_bump_missing"]
+    path.unlink()
+    path.symlink_to("core.py")
+    repo("commit", "-qam", "link")
+    assert merge_scope.review("HEAD~1", "HEAD")["level"] == "protected"
