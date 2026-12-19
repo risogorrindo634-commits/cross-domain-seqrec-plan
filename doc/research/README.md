@@ -8,6 +8,9 @@
 
 ## 怎么读
 
+- 首页和路线页并列展示两条真实研究的[进度](https://risogorrindo634-commits.github.io/panel-lab/#home)、证据时间和下一步。跨期验证分开计执行与比较，五窗训练只计成功结算的任务。两者都不等同于实时设备占用。第二轮的 27 项是计划量，在实际发布回传前不计入任何进度。
+- 首轮三种子均值引用[研究回顾](../pwm/yambda-01.md)。只有配置、种子、回执摘要和训练内分数与原记录逐项匹配时才显示这段回顾。换一份已核验的报告也不能借用原结论。
+
 - 顶部按阅读任务组织。研究路线页并列 Yambda 单网与强树、用户状态演化模型。真实训练探索和跨期验证分别立项，图中没有把二者串成自动晋级。保留 `#round` 和 `#pwm` 的详情链接。
 - 时间线和决策回放的“研究记录”可以在训练探索、跨期验证、PWM 合成验证与五窗训练间切换。跨期验证的[执行顺序](https://risogorrindo634-commits.github.io/panel-lab/#timeline/round)只列实际结算，路由[决策规则](https://risogorrindo634-commits.github.io/panel-lab/#decisions/round)只在回传核验后展示逐期结论。PWM 的[分支先后](https://risogorrindo634-commits.github.io/panel-lab/#timeline/pwm)和[两步回放](https://risogorrindo634-commits.github.io/panel-lab/#decisions/pwm)分开标明并发、未触发和事后提案。
 - 研究总览的数字只统计 Yambda 训练探索。按问题列出预期、观察、限制、决定和可能的反证。数值来自固定末轮报告，箭头使用原值方向。打开单次训练可反向查到所有引用。无成绩的失败尝试不能补零。

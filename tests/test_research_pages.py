@@ -293,6 +293,20 @@ def test_navigation_is_by_activity_and_retains_the_original_evidence_links():
             assert f"'{section}/{route}'" in js
 
 
+def test_route_cards_keep_independent_counts_and_review_sources():
+    """07 §5.4：计数单位和时间来自各自快照，不把第二轮提案当回传。"""
+    source = Path(__file__).resolve().parents[1] / "doc" / "research"
+    js = pages.read(source / "viewer.js").decode()
+    card = js.split("function routeProgress(pwm){", 1)[1].split("function directionsHome()", 1)[0]
+    assert "pwm?pilotInfo:statusInfo" in card and "routeClock(info)" in card
+    assert "r.state==='settled'" in card and "info.done" in card and "pwm?21:48" in card
+    assert "27" not in card and "failed" not in card
+    assert "routeProgress(false)" in js and "routeProgress(true)" in js
+    assert "if(!reviewMatches)" in js and "r.arm,r.seed,r.receipt,r.val_auc,r.val_ap" in js
+    assert "if(!pilot?.verified||pilot.stop" in js and "===pilotReview" in js
+    assert "if(!s.verified||s.stop)" in js and "按原计划先比较" in js
+
+
 def test_bridge_page_is_a_proposal_not_new_train_feedback():
     """04 §4：静态提案可回溯，不扩展五窗实绩或过早展示新分数。"""
     source = Path(__file__).resolve().parents[1] / "doc/research"
