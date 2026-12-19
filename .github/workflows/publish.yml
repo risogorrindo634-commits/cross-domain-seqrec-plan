@@ -17,20 +17,16 @@ concurrency:
 
 jobs:
   external:
-    # ENV_LOCK 记录发布机的实际环境（00§5.1）。托管机只代表无卡的 CPU 环境；目标是昇腾机时，
-    # 在与目标一致的构建机上注册自托管 runner，并把仓库变量 PUBLISH_RUNNER 设为它的标签。
-    runs-on: ${{ vars.PUBLISH_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
-        if: vars.PUBLISH_RUNNER == ''
         with:
           python-version: "3.13"
-      - name: 安装依赖（AGENTS.md 第四节；自托管机用已审批的现成环境，不在这里装）
-        if: vars.PUBLISH_RUNNER == ''
+      - name: 安装依赖
         run: python3 -m pip install numpy pandas pyarrow torch safetensors pytest scikit-learn lightgbm
       - name: 生成外网档可信目录
         run: |
