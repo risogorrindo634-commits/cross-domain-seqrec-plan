@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from rsi import cli, guard, plan, priors, propose, pwm, runner, schema, seal, views
+from rsi import cli, guard, plan, priors, propose, pwm, pwm_report, runner, schema, seal, views
 from rsi.dag_ledger import Journal, totals
 from test_m9_round import POLICY, checkout
 
@@ -89,7 +89,7 @@ def test_route_never_opens_real_or_automated_execution():
             cli.parser().parse_args([*args, "--route", "pwm"])
 
 
-def test_supervised_pwm_cli_and_receipts(checkout, capsys):
+def test_supervised_pwm_cli_and_receipts(checkout, capsys, monkeypatch):
     """由真实入口产出合成双卡结果。不能只检查默认演练命令的退出码。"""
     pytest.importorskip("torch")
     pytest.importorskip("safetensors")
@@ -143,4 +143,94 @@ def test_supervised_pwm_cli_and_receipts(checkout, capsys):
                 assert (folder / "model.safetensors").exists()
     assert len(seal.seal(runtime, journal)) == 2
     assert views.stamp(runtime.ledger, rows) == 2
+    summary = pwm_report.extract(runtime, journal)
+    assert summary["counts"] == totals(rows)
+    assert summary["seeds"] == settings["seeds"] and not summary["training_authorized"]
+    assert not summary["promoted"] and not summary["registrable"]
+    for entry in summary["cards"]:
+        assert [p["period"] for p in entry["periods"]] == ["A01", "A02"]
+        comparison_rows = [r for r in rows if r["event"] == "comparison" and r["card_id"] == entry["card"]]
+        for observed, actual in zip(entry["periods"], comparison_rows, strict=True):
+            assert observed["judgement"] == actual["judgement"]
+            assert observed["sha256"] == actual["comparison_sha256"]
+    # 03 §1：诊断只对人造中间层输入进行。网络预测入口或标签访问都必须不可达。
+    from model.net import PanelNet
+    from ledger.usage import UsageLedger
+    from doc.pwm import probe
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("04 §4：中间层检查不能读标签或生成预测")
+
+    with monkeypatch.context() as guardrail:
+        guardrail.setattr(PanelNet, "forward", forbidden)
+        guardrail.setattr(PanelNet, "shortcut", forbidden)
+        guardrail.setattr(UsageLedger, "open_labels", forbidden)
+        signal = probe.responses(runtime, summary)
+        other = "single" if receipts[1]["factor"] == "pwm_groups" else "mean_state"
+        assert set(signal["results"]) == {"smoke", other, "semantic"}
+        assert all(len(row["states"]) == 3 for row in signal["results"]["semantic"])
+        for arm in signal["results"].values():
+            for row in arm:
+                changes = row["changes"]
+                assert changes["prefix"]["direct"] == [0.0] * 3
+                for k in ("prefix", "anchor", "all_periods"):
+                    item = changes[k]
+                    for floor, skip, upper in zip(item["absolute_lower"], item["direct"],
+                                                  item["main_upper"], strict=True):
+                        assert upper >= 0 and floor == pytest.approx(max(0, abs(skip) - upper))
+        changed = deepcopy(summary)
+        changed["cards"][1]["costs"]["candidate"][0]["weights_sha256"] = "0" * 64
+        with pytest.raises(schema.Blocked, match="权重"):
+            probe.responses(runtime, changed)
+        with pytest.raises(schema.Blocked, match="合成演练"):
+            probe.responses(runtime, dict(summary, registrable=True))
+    public = json.dumps(summary)
+    assert all(v not in public for v in (str(base), "user_id", "signature", "eval_users", "result_0", "registry"))
     assert cli.main(args) == 2  # 不得覆盖已有演练账本。
+    path = next((runtime.ledger / "comparisons").rglob("comparison.json"))
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(schema.Blocked):
+        pwm_report.extract(runtime, journal)
+
+
+def test_report_rejects_wrong_seed_or_missing_interval():
+    # 只检查字段提取，不计算或模拟判定。
+    seeds = [17, 29, 43]
+    raw = dict(n=10, n_positive=5, positive_rate=0.5, auc=0.5, ap=0.5, topk={"5%": {"lift": 1}})
+    pairs = [dict(seed_a=s, seed_b=s, ci_auc=[-0.5, 0.5], ci_ap=[-0.5, 0.5], d_auc=0, d_ap=0, d_lift5=0)
+             for s in seeds]
+    payload = dict(metrics=dict(candidate=[raw] * 3, reference=[raw] * 3), pairs=pairs)
+    pairs[0]["seed_a"] = 0
+    with pytest.raises(schema.Blocked):
+        pwm_report._metrics(payload, seeds)
+    pairs[0]["seed_a"] = 17
+    pairs[2]["ci_ap"] = [0.3, 0.1]
+    with pytest.raises(schema.Blocked, match="区间"):
+        pwm_report._metrics(payload, seeds)
+    pairs[2]["ci_ap"] = [-0.5, 0.5]
+    for field, value in (("n", 11), ("n_positive", 4), ("positive_rate", 0.6), ("ap", 2), ("auc", 2)):
+        payload["metrics"]["reference"][1] = dict(raw, **{field: value})
+        with pytest.raises(schema.Blocked):
+            pwm_report._metrics(payload, seeds)
+
+
+def test_probe_bounds_require_one_changed_column_per_pair():
+    """04 §4：混入其他列会破坏这个不等式的前提。已知范数能检查上下界方向。"""
+    from types import SimpleNamespace
+    torch = pytest.importorskip("torch")
+    from doc.pwm.probe import _bounds
+
+    fake = SimpleNamespace(head=SimpleNamespace(weight=torch.tensor([[3., 4.]])),
+                           skip=SimpleNamespace(weight=torch.tensor([[8., -3., 1., 0.]])),
+                           normalized=lambda x: x)
+    x = torch.zeros(6, 1, 3)
+    x[1::2, 0] = torch.eye(3)
+    users = torch.zeros(6, 2)
+    users[1::2, 0] = 1
+    result = _bounds(fake, x, users)
+    assert result["main_upper"] == [5., 5., 5.]
+    assert result["direct"] == [8., -3., 1.]
+    assert result["absolute_lower"] == [3., 0., 0.]
+    x[1, 0, 1] = 1
+    with pytest.raises(schema.Blocked, match="单个字段"):
+        _bounds(fake, x, users)
