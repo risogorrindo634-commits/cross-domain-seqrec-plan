@@ -192,6 +192,7 @@ def test_navigation_is_by_activity_and_retains_the_original_evidence_links():
     assert "正式首轮" not in js
     assert "用户状态演化模型" in js and "面板世界模型" not in js
     assert "研究提案 · 未排期" in js
+    assert "共 21 次训练" in js and "只看训练内留出，不查询测试集" in js
     for route in ("round", "pwm", "routes"):
         assert "route==='" + route + "'" in js
     for section in ("timeline", "decisions"):
