@@ -451,12 +451,12 @@ def _check_release(report, lock):
     require(
         report.status == "verified"
         and report.env.profile == "external"
-        and report.contract.version == "1.3"
+        and report.contract.version == integrity.TARGET_CONTRACT_SET
         and not report.protected.version.startswith("acceptance-")
         and not any(
             line.strip() == "# scope: acceptance-only" for line in lock.read_text().splitlines()
         ),
-        "00§5：只接受经独立复核的 1.3 外网档",
+        f"00§5：只接受经核验的 {integrity.TARGET_CONTRACT_SET} 外网档",
     )
 
 

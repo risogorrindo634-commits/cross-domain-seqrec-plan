@@ -141,7 +141,7 @@ def handle(record, request, files, directory):
     _check(not os.access(record["paths"]["state"], os.X_OK))
     checked = integrity.require("evaluator", formal=True)
     _check(checked.status == "verified" and checked.env.env_id == template["env_id"]
-           and checked.env.profile == "external" and checked.contract.version == "1.3"
+           and checked.env.profile == "external" and checked.contract.version == integrity.TARGET_CONTRACT_SET
            and checked.protected.version == template["protected_version"]
            and integrity.sha256_file(integrity.repo_root() / integrity.PROTECTED_SUMS) == template["protected_sha256"])
     raw = paths["catalog"].read_bytes()

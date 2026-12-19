@@ -17,7 +17,7 @@ import time
 from rsi import challenge, first_round, followup, followup_inputs, followup_study, frozen_control, guard, notes, study
 from rsi.dag_ledger import CODES
 from rsi.recorded import valid_hash
-from rsi.schema import Blocked, canonical, digest, fields, file_hash, identifier, number, plain, require, save
+from rsi.schema import TARGET_CONTRACT_SET, Blocked, canonical, digest, fields, file_hash, identifier, number, plain, require, save
 
 
 def _policy(ok, why):
@@ -27,9 +27,9 @@ def _policy(ok, why):
 def _external(code, trust):
     """先由既有预检核验两包、可信副本、摘要、解释器和运行环境。"""
     report, version, env = guard.preflight(code, formal=True, trust=trust)
-    _policy(report["status"] == "verified" and report["contract"]["version"] == "1.3"
+    _policy(report["status"] == "verified" and report["contract"]["version"] == TARGET_CONTRACT_SET
             and report["env"]["profile"] == "external" and report["env"]["env_id"] == env,
-            "仅接收 1.3 外网版")
+            f"仅接收 {TARGET_CONTRACT_SET} 外网版")
     _, lock, protected = guard._attachments()
     package = report["protected"]["version"]
     # 测试维护副本也可以通过完整性检查。测试代签永远不能被调用方用来申请真实研究。
