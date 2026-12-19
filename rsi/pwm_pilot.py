@@ -10,7 +10,7 @@ BASELINES = {
     "joint_E": "8f48234a771e3960e7329feb855922207d4e481c8025832d6683a4df5bf2ccc4",
     "joint_J": "83b11a11227586bfb2b26d183f0544f34749bb62c95b0c724dfd125dfeb11a75",
 }
-CHANGES = {
+INITIAL_CHANGES = {
     "pwm_single": ("pwm_grouping", "single"),
     "pwm_mean": ("pwm_state", False),
     "pwm_block": ("pwm", "block"),
@@ -18,31 +18,67 @@ CHANGES = {
 }
 
 
-def variants():
-    """将 P0 的组数、状态来源和跨期通路，以及 P1 的逐列卷积分开改动。"""
+def variants(*, initial=False):
+    """首轮拆分组数和编码路径，本轮拆分跨周传递与每周状态读出。"""
     # 03 §4.1：346 列、批量 512 的独立算子核对见 doc/pwm/ascend.md。宽表仍可显式分块。
     base = dict(d_model=64, n_heads=4, d_col=8, n_layers=1, enc_layers=1, n_bins=8,
                 column_chunks=1, recompute_chunks=False, dropout=0.3, use_shortcut=False,
                 input_layer="columns", pwm="factored", pwm_state=True,
                 pwm_causal=True, pwm_grouping="semantic")
-    return {"pwm_base": base, **{arm: {**base, key: value} for arm, (key, value) in CHANGES.items()}}
+    if initial:
+        return {"pwm_base": base, **{arm: {**base, k: v} for arm, (k, v) in INITIAL_CHANGES.items()}}
+    # 04 §4：对照的原始模型摘要不变。只有启用的均值路径才写入配方。
+    primary = dict(base, pwm_bridge_mean=True)
+    models = {PRIMARY: primary}
+    for arm, diff in CHANGES.items():
+        model = dict(primary, **diff)
+        for key in ("pwm_bridge_mean", "pwm_readout_mean"):
+            if model.get(key) is False:
+                del model[key]
+        models[arm] = model
+    return models
 
 
 ROUTE = "pwm-yambda-v1"
 TRAIN_ENDS = (11, 13, 15, 17, 19)
-MAIN = (*BASELINES, "pwm_base")
+INITIAL_MAIN = (*BASELINES, "pwm_base")
+INITIAL_ARMS = (*INITIAL_MAIN, *INITIAL_CHANGES)
+PRIMARY = "pwm_bridge_mean"
+MAIN = (*BASELINES, PRIMARY)
+# 04 §4：以下差异均相对主候选。多开关的行须与其相邻对照配对，不能作单因素结论。
+CHANGES = {
+    "pwm_base": dict(pwm_bridge_mean=False),
+    "pwm_both_mean": dict(pwm_readout_mean=True),
+    "pwm_readout_mean": dict(pwm_bridge_mean=False, pwm_readout_mean=True),
+    "pwm_local_mean": dict(pwm="local"),
+    "pwm_local_state": dict(pwm="local", pwm_bridge_mean=False),
+    "pwm_mean": dict(pwm_bridge_mean=False, pwm_state=False),
+}
 ARMS = (*MAIN, *CHANGES)
+# 每行自左减右。同期注意力仍能利用逐列时间卷积。前两项之差才是跨周交互效应。
+CONTRASTS = {
+    "message": (PRIMARY, "pwm_base"),
+    "local_message": ("pwm_local_mean", "pwm_local_state"),
+    "mean_history": (PRIMARY, "pwm_local_mean"),
+    "state_history": ("pwm_base", "pwm_local_state"),
+    "readout": ("pwm_readout_mean", "pwm_base"),
+    "readout_after_mean": ("pwm_both_mean", PRIMARY),
+    "message_before_mean": ("pwm_both_mean", "pwm_readout_mean"),
+    "remove_state": ("pwm_mean", "pwm_both_mean"),
+    "capacity": (PRIMARY, "joint_J"),
+    "incumbent": (PRIMARY, "joint_E"),
+}
 
 
-def recipes(directory):
-    """从已登记原版复核后统一切换分片暂存，保留种子和读取次序。七臂各自独立。"""
+def recipes(directory, *, initial=False):
+    """从已登记原版复核后统一切换分片暂存，保留种子和读取次序。各臂独立。"""
     require(first_round._network_pair(directory) == BASELINES,
             "03 §3、04 §4：对照配方变化，重新审查提案")
     models = {arm: first_round._document(directory / (arm + ".json")) for arm in BASELINES}
     require({arm: digest(value) for arm, value in models.items()} == BASELINES,
             "03 §5.1：对照读取前后不一致")
     train = dict(models["joint_J"]["train"], stream_order="shard")
-    for arm, settings in variants().items():
+    for arm, settings in variants(initial=initial).items():
         models[arm] = dict(name=arm, model=settings)
     for config in models.values():
         config["train"] = dict(train)
@@ -50,17 +86,23 @@ def recipes(directory):
     return models
 
 
-def outline(models):
+def outline(models, *, initial=False):
     """提前固定目标、因素、谱系、顺序和费用计数。摘要只供审核，不能替代签发。"""
-    require(tuple(models) == ARMS, "04 §4：小试候选顺序或数量变化")
+    arms = INITIAL_ARMS if initial else ARMS
+    main = INITIAL_MAIN if initial else MAIN
+    controls = ({arm: dict(field=k, value=v) for arm, (k, v) in INITIAL_CHANGES.items()}
+                if initial else {arm: dict(changes=dict(diff)) for arm, diff in CHANGES.items()})
+    require(tuple(models) == arms, "04 §4：小试候选顺序或数量变化")
     goal = dict(route=ROUTE, task="drop_50", train_ends=list(TRAIN_ENDS), seeds=list(SEEDS),
                 labels="train", metric_source="last_epoch_train_holdout", test_queries=0,
-                reference="joint_J", primary="pwm_base", promoted=False)
-    classes = dict(main=list(MAIN), parent="pwm_base",
-                   controls={arm: dict(field=k, value=v) for arm, (k, v) in CHANGES.items()},
-                   recipes={arm: digest(models[arm]) for arm in ARMS})
+                reference="joint_J", primary=main[-1], promoted=False)
+    classes = dict(main=list(main), parent=main[-1], controls=controls,
+                   recipes={arm: digest(models[arm]) for arm in arms})
+    if not initial:
+        # JSON 规范化会重排对象键。显式保留排队次序和成对方向，防止重排、事后倒置仍沿用摘要。
+        classes.update(order=list(arms), contrasts={k: list(v) for k, v in CONTRASTS.items()})
     return dict(goal=goal, classes=classes, goal_sha256=digest(goal), classes_sha256=digest(classes),
-                trials=len(ARMS) * len(SEEDS), queries=0)
+                trials=len(arms) * len(SEEDS), queries=0)
 
 
 def proposal(code):

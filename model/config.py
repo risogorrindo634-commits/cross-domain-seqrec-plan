@@ -122,12 +122,19 @@ class ModelConfig:
     pwm_grouping: str = "semantic"
     pwm_state: bool = True
     pwm_causal: bool = True
+    #: 04 §2：保留 STATE 的位置和参数，分别改变跨周消息和末端读出的来源。
+    pwm_bridge_mean: bool = False
+    pwm_readout_mean: bool = False
 
     def __post_init__(self) -> None:
         if (self.pwm not in ("off", "block", "factored", "local")
                 or self.pwm_grouping not in ("single", "semantic", "balanced")
-                or type(self.pwm_state) is not bool or type(self.pwm_causal) is not bool):
+                or type(self.pwm_state) is not bool or type(self.pwm_causal) is not bool
+                or type(self.pwm_bridge_mean) is not bool or type(self.pwm_readout_mean) is not bool):
             raise ConfigError("03 §1：PWM 的跨期通道、分组或布尔开关无效")
+        if (self.pwm_bridge_mean or self.pwm_readout_mean) and (
+                not self.pwm_state or self.pwm not in ("factored", "local")):
+            raise ConfigError("04 §2：分离组均值的传递与读出须保留 STATE，且使用分解或同期通道")
         if self.pwm == "off":
             if self.pwm_grouping != "semantic" or not self.pwm_state or not self.pwm_causal:
                 raise ConfigError("03 §1：关闭 PWM 时不接受无效消融")
@@ -158,6 +165,9 @@ class ModelConfig:
         if self.first_week == "off":
             # 旧配方、省略此字段的权重继续沿用原先摘要。
             out.pop("first_week")
+        for key in ("pwm_bridge_mean", "pwm_readout_mean"):
+            if not out[key]:
+                out.pop(key)
         if self.pwm == "off":
             for key in ("pwm", "pwm_grouping", "pwm_state", "pwm_causal"):
                 out.pop(key)

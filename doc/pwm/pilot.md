@@ -64,7 +64,7 @@ PWM 是 Panel World Model 的研究代号。已有实现只用已知的历史行
 在仓库根目录运行下列命令。程序只读两个公开对照配方，使用适配器声明的列元数据构造 CPU 模型。不会读取面板、训练、预测、请求评测、生成执行授权，或写出配方文件。
 
 ```bash
-python3 -B -m doc.pwm.pilot --recipes "$PWD/recipes"
+python3 -B -m doc.pwm.pilot --initial --recipes "$PWD/recipes"
 python3 -B -m pytest tests/test_pwm_pilot.py
 ```
 

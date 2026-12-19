@@ -99,9 +99,13 @@ class PwmMixer(DomainMixer):
     def audit(self) -> dict:
         """03 §1：可从配置复核每个不透明字段的归属、类型、时延及编码表。"""
         c = self.cfg
-        return {"version": 1, "plan": self.plan.to_json(), "group_ids": list(self.assignments),
-                "grouping": c.pwm_grouping, "bridge": c.pwm, "state": c.pwm_state,
-                "causal": c.pwm_causal, "heads": c.n_heads, "norm_shrink": c.norm_shrink}
+        record = {"version": 1, "plan": self.plan.to_json(), "group_ids": list(self.assignments),
+                  "grouping": c.pwm_grouping, "bridge": c.pwm, "state": c.pwm_state,
+                  "causal": c.pwm_causal, "heads": c.n_heads, "norm_shrink": c.norm_shrink}
+        # 03 §1：两种选择不改变权重形状。仅凭形状会把不同实验互相加载。
+        if c.pwm_bridge_mean or c.pwm_readout_mean:
+            record.update(version=2, bridge_mean=c.pwm_bridge_mean, readout_mean=c.pwm_readout_mean)
+        return record
 
     def numeric(self, x: torch.Tensor) -> torch.Tensor:
         # 两次训练统计拟合、编码和捷径必须使用完全相同的排列。
@@ -170,8 +174,13 @@ class _Attention(nn.Module):
         return self.drop(self.proj(y.transpose(1, 2).reshape(b, length, d)))
 
 
-def _state(x, learned):
-    return x[:, :, -1] if learned else x.mean(dim=2)
+def _state(x, learned, group_mean=False):
+    """04 §2：均值只含字段组。保留的末位 STATE 参与同期交互，但不占均值的分母。"""
+    if not learned:
+        return x.mean(dim=2)
+    if group_mean:
+        return x[:, :, :-1].mean(dim=2)
+    return x[:, :, -1]
 
 
 class _Block(nn.Module):
@@ -193,7 +202,7 @@ class _Block(nn.Module):
             x = x + self.bridge(x.reshape(b, p * t, d), blocked).reshape(b, p, t, d)
         else:
             # 组永远拿不到另一期的组令牌。去掉 STATE 时以组均值传递同宽消息。
-            summary = _state(x, self.cfg.pwm_state)
+            summary = _state(x, self.cfg.pwm_state, self.cfg.pwm_bridge_mean)
             x = x + self.bridge(summary, blocked).unsqueeze(2)
         return x + self.ff(x)
 
@@ -239,4 +248,4 @@ class PwmBody(nn.Module):
         x = x + self.position[None, :, None, :]
         for block in self.blocks:
             x = block(x, self.blocked)
-        return self.final(_state(x, self.state is not None))
+        return self.final(_state(x, self.state is not None, self.cfg.pwm_readout_mean))
