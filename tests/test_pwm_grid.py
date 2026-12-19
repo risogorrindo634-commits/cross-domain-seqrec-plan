@@ -156,3 +156,32 @@ def test_matched_grid_proposal_and_linear_capacity_control():
         pilot.proposal(root / "recipes", windows=True, grouping=True)
     with pytest.raises(schema.Blocked):
         review(root, [], windows=True, grid=True)
+
+
+def test_resolution_depends_on_the_support_not_only_sparsity():
+    """04 §4：固定八段可以拓宽某些尾部的线性基，也可能浪费连续列的表示空间。"""
+    from model.embed import PiecewiseLinearEmbedding
+
+    values = torch.stack((
+        torch.cat((torch.zeros(9800), torch.linspace(.02, 2, 200))),
+        torch.linspace(-1, 1, 10000),
+        torch.cat((torch.zeros(9800), torch.ones(200))),
+    ), dim=1)
+    x = ((values - values.mean(0)) / values.std(0, unbiased=False)).unsqueeze(1)
+    bins = QuantileBins(3, 8)
+    bins.accumulate(x, torch.ones_like(x[:, :, :1]))
+    bins.finalize()
+    layer = _net(_plan(n_numeric=3), n_bins=8, pwm_grid="sparse").mix
+    ple = PiecewiseLinearEmbedding(3, 8, 8)
+
+    def ranks(edges):
+        ramps = ple.features(x, edges).squeeze(1).transpose(0, 1).double()
+        centered = ramps - ramps.mean(dim=1, keepdim=True)
+        return torch.linalg.matrix_rank(centered, atol=1e-6).tolist()
+
+    original = ranks(bins.edges)
+    fixed = ranks(layer.grid)
+    mixed = ranks(layer._edges(bins.edges))
+    assert original[0] < fixed[0] and original[1] > fixed[1]
+    assert original[2] == fixed[2] == 1
+    assert mixed == [fixed[0], original[1], 1]
