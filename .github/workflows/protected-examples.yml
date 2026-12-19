@@ -1,0 +1,45 @@
+# 00§5.2#2。等价的受保护改写必须带版本变化。普通 PR 不启动这份工作流。
+# 在 pull_request 的只读环境执行候选，不向候选授予状态写权限或发布权限。
+name: protected-examples
+on:
+  pull_request:
+    branches: [main]
+    paths: [PROTECTED_VERSION]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  examples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          cd "$RUNNER_TEMP/base"
+          python3 -m tools.merge_scope --base "$BASE" --head "$HEAD_SHA" |
+            jq -er '"compare=" + ((.equivalent == true) | tostring)' >> "$GITHUB_OUTPUT"
+      - name: 对照旧实现并验证契约样例
+        if: steps.scope.outputs.compare == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m pip install numpy pandas pyarrow torch safetensors pytest scikit-learn lightgbm
+          git config --global user.name ci
+          git config --global user.email ci@invalid
+          (cd "$RUNNER_TEMP/base" && python3 -m evaluator.cli samples) > "$RUNNER_TEMP/before"
+          python3 -m evaluator.cli samples > "$RUNNER_TEMP/after"
+          diff -u "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"
+          python3 -m tools.check --full

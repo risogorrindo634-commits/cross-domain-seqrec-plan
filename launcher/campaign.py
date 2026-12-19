@@ -67,6 +67,9 @@ def limits(record):
     require(len({(w["host"], w["slot"]) for w in workers}) == len(workers)
             and len({w["lease"] for w in cards}) == len(cards), "03§4：重复卡位或租约")
     template = record["template"]
+    if pool:
+        from launcher import pwm_training
+        pwm_training.check_scope(record)
     require(0 < number(template["max_card_hours"]) <= budget["card_hours"]
             and Path(record["paths"]["state"]).name == identifier(budget["budget_id"]),
             "03§4.2：单轮上限或账本编号不符")
@@ -92,8 +95,10 @@ def prepare(record, args):
     if pool:
         require(first.pop("catalog_sha256") == file_hash(Path(first["paths"]["catalog"])),
                 "01§10：数据目录清单与授权不符")
+    pilot = first.pop("training_only", None) is not None
+    require(not pilot or pool, "00§4：训练内研究仅限 v2")
     ctx = service._prepare(first, args, authorization=digest(record),
-                           station=station(template, worker) if pool else None)
+                           station=station(template, worker) if pool else None, training_only=pilot)
     if pool:
         ctx.backend = "cpu" if args.slot == "cpu" else "npu"
         ctx.workers = workers
@@ -134,9 +139,16 @@ def idle(ctx):
 
 def _new(ctx):
     b = ctx.budget
-    return dict(budget=b, phase="tune", history=[], pending={}, done={}, stop=None,
+    pilot = getattr(ctx, "training_only", False)
+    if pilot:
+        from launcher import pwm_training
+        proposal = pwm_training.proposal(ctx.paths["code"], b)
+        graph = pwm_training.batch(ctx, 0)
+    else:
+        proposal, graph = continuous.propose(ctx.paths["code"], []), ctx.tune
+    return dict(budget=b, phase="pwm_train" if pilot else "tune", history=[], pending={}, done={}, stop=None,
                 hours=b["prior_card_hours"], trials=b["prior_trials"], queries=b["prior_queries"],
-                round_hours=0, graph=ctx.tune, proposal=continuous.propose(ctx.paths["code"], []))
+                round_hours=0, graph=graph, proposal=proposal)
 
 
 @contextmanager
@@ -234,6 +246,10 @@ def _publish_round(ctx, book):
         # 缓存只存在于这一批已封存回执的复验中。启动、预测和下次结算都重新核对。
         ctx = copy(ctx)
         ctx.checked_views = {}
+    if getattr(ctx, "training_only", False):
+        from launcher import pwm_training
+        pwm_training.publish(ctx, book)
+        return
     packet = service._run(ctx, graph, book["registration"], settled_only=True)
     if book["phase"] == "tune":
         book["base"] = study.build(**ctx.settings, reports=packet)
@@ -287,8 +303,12 @@ def claim(ctx, book):
         return None
     service._alive(ctx)
     graph = book["graph"]
+    pilot = getattr(ctx, "training_only", False)
+    if pilot:
+        from launcher import pwm_training
+        pwm_training.check_book(ctx, book)
     if "registration" not in book:
-        needed = 30 if book["phase"] == "tune" else 6
+        needed = len(graph["jobs"]) if pilot else (30 if book["phase"] == "tune" else 6)
         if (book["trials"] + needed > b["trials"]
                 or min(b["card_hours"] - book["hours"], graph["max_card_hours"]) * 3600 < 2):
             book["stop"] = "budget"

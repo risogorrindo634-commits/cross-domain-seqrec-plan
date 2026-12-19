@@ -30,6 +30,16 @@
 | budget | budget_id、rounds、trials、card_hours、cards、prior_rounds、prior_trials、prior_card_hours、prior_queries、goal_sha256、classes_sha256。按授权和累计账目填写 |
 | workers | 每项含 host、slot、acceptance、lease。第一项是调度主机 CPU，slot 为 `"cpu"`、lease 为 null。每机最多一个 CPU，另有至少一个物理卡位，证明及租约路径各自独立 |
 
+## 只用训练窗的监督研究
+
+[用户状态演化小试](../pwm/pilot.md)使用 v2 的专用范围。普通跨期研究保持原有七窗流程，两者的签批、登记、输出及账本不得互换。
+
+1. 在 `template` 中显式指定 `"training_only": "pwm-yambda-v1"`。只列五个训练锚点，依次截至 11、13、15、17、19 周。准备端只读已复核的训练投影、覆盖证据和清单。交付清单可沿用七窗的公开摘要，但后两窗不开放，禁止读取其视图。仍填实际 `truth` 和 `vault` 的拒读检查路径，核对来源、权限与真实目录身份，不能以空目录代替。准备、签发、执行账号均不可读或遍历。快照只冻结五个训练视图，`truth_sha256` 必须为空对象。
+2. 运行 `python3 -B -m doc.pwm.pilot --recipes "$PWD/recipes"` 复算提案。独立复核目标、全部配方与历史消耗。草案可同时省略 `goal_sha256` 和 `classes_sha256`，准备端按已核验计划自动填入两项。只提供一项或提供错误值会拒绝。复核和签发绑定完整草案，[执行端](../../launcher/pwm_training.py)再按签批复算，不再把种子、模型数量和配方摘要抄进启动器。当前计划共 21 次训练，每项单卡、超时不超过 7,200 秒。卡时先按时限加一秒预留，余额不足时缩短时限或停止。授权不从配置、日志或已结束研究推导。跨版本结转保留原预算编号和历史。
+3. 保持下述准备、独立复核、签发、登记、租约、验收和调度流程。只启动 `run_m9_worker --schedule` 与逐卡的 `run_m9_worker --slot "$SLOT"`。CPU 负责调度，不能领取训练。禁止启动评测服务或指定评测参数。没有数据方的真实交付、独立审核或目标机验收时拒绝运行。
+4. 核对单写调度机、共享盘的原子硬链接与替换。不同主机同时追加一个文件时，本机锁不能保证安全。每项使用独立的 `registry/<fingerprint>/trials.jsonl` 和 `recipes/<fingerprint>.json`。按同一预算的签名账本核对所有分支及失败尝试。恢复时保留未结算、取消和拒绝记录。故障不得按未启动处理。
+5. 单轮容得下时一次排完。分轮时按模型整组安排配对种子，调度端在同一授权内自动登记和接续，重启沿用原账。每份 `round-<序号>.json` 只回传本轮的 `m9-pwm-pilot-feedback-v1`。跨轮核对同种子读序、训练人群、末轮诊断、成本和谱系。穷尽清单即停，不依成绩追加任务、登记正式结论或晋级。任何判定仍须另走既有唯一评测器。回退时停止新派发，保留已登记和在途账目，禁止用旧程序继续同一新图。
+
 ## 自动冻结、签批与启动
 
 由监督进程在对应身份下运行各命令。以下简写只接受部署方固定的入口和参数。`WAIT` 是等待缺失材料的秒数。坏件立即拒绝。准备端和签发端分别独占新建的 DELIVERY 与 ISSUED，父目录不可写，受限读组可用 2750，发布文件为 0440。
@@ -44,7 +54,7 @@ run_m9_service intake --draft "$DELIVERY/reviewed.json" --review "$REVIEW" \
   --authority "$ISSUER_KEY" --out "$ISSUED" --wait-seconds "$WAIT"
 ```
 
-准备端发布 `freeze.json` 和 `draft.json`。独立审计任务核对来源、七窗、授权和摘要后投递 REVIEW，内容为草案规范 JSON 字节（不含末尾 LF）的 SHA-256 小写十六进制加 LF。禁止自动回填起草端自报的摘要。卡位离线不阻塞签发。
+准备端发布 `freeze.json` 和 `draft.json`。独立审计任务核对来源、对应范围的窗口、授权和摘要后投递 REVIEW，内容为草案规范 JSON 字节（不含末尾 LF）的 SHA-256 小写十六进制加 LF。禁止自动回填起草端自报的摘要。卡位离线不阻塞签发。
 
 签发成功后，部署端核对签发结果，将审批原件的系统只读副本作为 VERIFIED_COPY，按预算编号唯一登记。控制目录只有系统端可写，所有节点读取一致的历史与 `active`。同版恢复无需重新登记。
 
@@ -52,7 +62,7 @@ run_m9_service intake --draft "$DELIVERY/reviewed.json" --review "$REVIEW" \
 python3 -m tools.mandate --directory "$BUDGET_DIR" --approval "$VERIFIED_COPY"
 ```
 
-评测套接字放在按预算编号固定的持久目录，评测账号独占写入，组仅允许执行账号连接。评测端在同目录按问题写入 `query-*.json` 独立计数，重启、换机或升级须保留，重复查询拒绝执行。调度端和评测端共用原审批摘要。各执行进程按所在节点选用一条命令，现场单独预检可追加 `--preflight`。
+下列评测和 CPU 工作进程命令只用于普通跨期研究。评测套接字放在按预算编号固定的持久目录，评测账号独占写入，组仅允许执行账号连接。评测端在同目录按问题写入 `query-*.json` 独立计数，重启、换机或升级须保留，重复查询拒绝执行。调度端和评测端共用原审批摘要。各执行进程按所在节点选用一条命令，现场单独预检可追加 `--preflight`。
 
 ```bash
 approval="$ISSUED/approval.json"

@@ -17,7 +17,7 @@ from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, file_hash, number, plain, read, require, save
 
 
-def _prepare(record, args, *, station=None, authorization=None):
+def _prepare(record, args, *, station=None, authorization=None, training_only=False):
     fields(record, "schema_version signature key_sha256 paths planner_sha256 site round_id max_card_hours "
                    "study_sha256 version env_id protected_version protected_sha256 expires memory_bytes "
                    "truth_sha256 acceptance_sha256")
@@ -43,7 +43,11 @@ def _prepare(record, args, *, station=None, authorization=None):
                 for original, resolved in zip(site["runtime"], runtime, strict=True)),
             "03§1：未经批准的运行时路径别名")
     # 资源池只在调度端登记和评测。工作节点及清账操作不挂载评测服务。
-    evaluating = station is None or (args.schedule and not args.close)
+    if training_only:
+        require(station is not None and authorization and record["truth_sha256"] == {}
+                and args.eval_socket is None and args.eval_uid is None,
+                "00§4、01§8：训练内研究必须经 v2，禁止评测材料或接口")
+    evaluating = not training_only and (station is None or (args.schedule and not args.close))
     guard.disjoint(*paths.values(), args.approval, args.key, args.authority,
                    *([args.eval_socket] if evaluating else []), *runtime)
     require(all(len(p.parts) > 1 and p.exists() and not os.access(p, os.W_OK) and p.parts[1] not in ("dev", "proc", "sys", "run")
@@ -75,12 +79,17 @@ def _prepare(record, args, *, station=None, authorization=None):
     settings = dict(code=paths["code"], views=paths["views"], round_id=permit["round_id"],
                     max_card_hours=permit["max_card_hours"], evidence=first_round._document(paths["evidence"]),
                     catalog=first_round._document(paths["catalog"]))
-    graph = study.build(**settings)
-    handoff._request("tune", permit, graph, None)
-    anchors = [row["anchor"] for row in settings["catalog"]["views"][-2:]]
-    require(set(record["truth_sha256"]) == set(anchors) and all(
-        valid_hash(record["truth_sha256"][a])
-        for a in anchors), "01§10：评测端两期真值快照不符")
+    if training_only:
+        from launcher import pwm_training
+        graph = pwm_training.build(**settings)
+        handoff._request("pwm_train", permit, graph, None)
+    else:
+        graph = study.build(**settings)
+        handoff._request("tune", permit, graph, None)
+        anchors = [row["anchor"] for row in settings["catalog"]["views"][-2:]]
+        require(set(record["truth_sha256"]) == set(anchors) and all(
+            valid_hash(record["truth_sha256"][a])
+            for a in anchors), "01§10：评测端两期真值快照不符")
     # 00§4：任何可遍历的真值目录都拒绝，避免执行账号同时持有回执密钥和评测数据。
     require(not service.visible_truth(paths), "00§4：执行账号可访问评测材料", "POLICY_BLOCKED")
     from launcher.judge import Client
@@ -95,7 +104,7 @@ def _prepare(record, args, *, station=None, authorization=None):
             and not state.stat().st_mode & 0o077 and not inbox.stat().st_mode & 0o022,
             "00§5：账本、请求或投递目录权限不符")
     return SimpleNamespace(record=record, paths=paths, key=args.key, judge=judge, permit=permit, settings=settings, tune=graph,
-                           npu=npu, cann=cann)
+                           npu=npu, cann=cann, training_only=training_only)
 
 
 def _signed(ctx, name, body, *, exclusive=False):

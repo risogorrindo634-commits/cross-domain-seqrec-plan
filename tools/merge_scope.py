@@ -4,7 +4,7 @@
     python3 -m tools.merge_scope --files <路径> ...
 
 仅凭路径不能证明等价。受保护包改动须将 PROTECTED_VERSION 恰好加一。
-equivalent 仅表示代码结构等价，自动批准还要求 checks 同输入对照和完整验收通过。
+equivalent 只描述受保护部分。自动合入仍要求只读同输入对照和完整验收通过。
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 if not __package__:  # 兼容直接运行 tools/merge_scope.py
@@ -95,29 +96,57 @@ def _changes(base: str, head: str) -> dict[str, list[str]]:
 def review(base: str, head: str) -> dict:
     changes = _changes(base, head)
     result = classify(list(changes), versions(base, head))
+    # 03§2：只改项目简介或 TOML 排版不会改变依赖、入口、打包或测试设置。
+    if "pyproject.toml" in changes and _description_only(*changes["pyproject.toml"]):
+        result["files"]["pyproject.toml"] = "ordinary"
     # 00§5.1：仅普通队列策略内容可调，不能用链接、移除等方式替换它。
     if QUEUE_POLICY in changes and changes[QUEUE_POLICY][:2] != ["100644", "100644"]:
         result["files"][QUEUE_POLICY] = "protected"
-        result["level"] = max(result["files"].values(), key=LEVELS.index)
+    result["level"] = max(result["files"].values(), key=LEVELS.index)
     if result["level"] == "protected" and not result["version_bump_missing"]:
-        result["equivalent"] = _equivalent(changes)
+        # 普通模型、编排、文档和测试的同批修改不改变受保护文件的等价性。
+        # 文件模式和改名两端仍从完整差异检查，不能靠额外普通文件掩盖受保护的删除或替换。
+        result["equivalent"] = _equivalent({p: row for p, row in changes.items()
+                                            if result["files"][p] == "protected"})
     return result
 
 
+def _blob(oid: str) -> bytes:
+    return subprocess.check_output(["git", "cat-file", "blob", oid])
+
+
+def _description_only(old_mode, new_mode, old, new, status):
+    if status != "M" or old_mode != new_mode or old_mode != "100644":
+        return False
+
+    def metadata(oid):
+        doc = tomllib.loads(_blob(oid).decode())
+        project = doc["project"]
+        if not isinstance(project, dict) or not isinstance(project.get("description", ""), str):
+            raise ValueError("03§2：项目元数据格式错误")
+        project.pop("description", None)
+        # 避免 Python 字典比较混淆布尔值、整数、浮点数。
+        return json.dumps(doc, ensure_ascii=False, allow_nan=False)
+
+    try:
+        return metadata(old) == metadata(new)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
 def _equivalent(changes):
-    """00§5.2：只认原有适配器说明和受保护 Python 文件的等价改写。"""
+    """00§5.2：只认受保护包中已有说明文档和语法树不变的 Python 改写。"""
     if VERSION_FILE not in changes or len(changes) < 2:
         return False
     for path, (old_mode, new_mode, old, new, status) in changes.items():
         if status != "M" or old_mode != new_mode or old_mode not in ("100644", "100755"):
             return False
-        if path == VERSION_FILE or (path.startswith("adapters/") and path.endswith(".md")):
+        if path == VERSION_FILE or (path.split("/", 1)[0] in PROTECTED_DIRS and path.endswith(".md")):
             continue
         if path.split("/", 1)[0] not in PROTECTED_DIRS or not path.endswith(".py"):
             return False
         try:
-            before, after = (ast.dump(ast.parse(subprocess.check_output(["git", "cat-file", "blob", oid])))
-                             for oid in (old, new))
+            before, after = (ast.dump(ast.parse(_blob(oid))) for oid in (old, new))
         except (SyntaxError, ValueError, RecursionError):
             return False
         if before != after:

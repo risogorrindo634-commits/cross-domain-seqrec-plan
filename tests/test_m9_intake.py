@@ -106,7 +106,7 @@ def test_exclusive_delivery(tmp_path):
     assert schema.read(path) == dict(a=1) and path.stat().st_nlink == 1
 
 
-@pytest.mark.parametrize("pool", [False, True])
+@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto"])
 def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     base = data.out.parent
     paths = {k: str(base / k) for k in ("state", "work", "trust", "inbox")}
@@ -146,6 +146,28 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         spec.update(schema_version="m9-intake-v2", workers=[
             dict(worker, slot="cpu", lease=None, acceptance=str(base/"cpu")),
             worker, dict(worker, host="other", acceptance=str(base/"other"), lease=str(base/"other-lease"))])
+    pilot = pool in ("pwm", "pwm_auto")
+    if pilot:
+        from rsi import pwm_pilot
+        # 沿用测试夹具里已生成的标准七窗投影，新准备只收到五个训练窗名。
+        delivery = base / "old"
+        delivery.mkdir()
+        initial = delivery / "input"
+        freeze.freeze(str(data.source), initial, data.names, data.settings)
+        export = base / "export"
+        shutil.copytree(initial / "views", export / "views")
+        shutil.copyfile(initial / "catalog.json", export / "catalog.json")
+        shutil.copyfile(initial / "evidence.json", export / "coverage.json")
+        spec.update(anchors=data.names[:5], source=dict(export=str(export), truth=str(initial / "truth"),
+                                                       vault=str(initial / "vault")))
+        plan = pwm_pilot.proposal(Path(paths["code"]))
+        expected = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]))
+        if pool == "pwm_auto":
+            for field in expected:
+                del budget[field]
+        else:
+            budget.update(expected)
+        spec["template"].update(training_only="pwm-yambda-v1", max_card_hours=42)
     schema.save(args.spec, spec)
     monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
     monkeypatch.setattr(intake, "_trusted", lambda p: p.read_bytes())
@@ -173,6 +195,11 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         return info
 
     monkeypatch.setattr(Path, "stat", stat)
+    if pool == "pwm_auto":
+        # 草案阶段也不能替人修补半份或不匹配的指定摘要。
+        for bad in (dict(goal_sha256=expected["goal_sha256"]), dict(expected, classes_sha256="a"*64)):
+            with pytest.raises(schema.Blocked):
+                intake._draft(dict(spec, budget=dict(budget, **bad)), data.out)
     with pytest.raises(core.LaunchError, match="等待"):
         intake.prepare(args)
     frozen = schema.read(data.out/"freeze.json")
@@ -188,6 +215,10 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         intake.prepare(args)
     assert not approval.exists()
     draft = schema.read(data.out/"draft.json")
+    if pilot:
+        assert draft["budget"] == dict(budget, **expected)
+        assert schema.read(args.spec)["budget"] == budget
+        assert not args.review.read_text().startswith(schema.digest(draft))
     args.review.write_text(schema.digest(draft)+"\n")
     assert intake.prepare(args)["state"] == "reviewed"
     assert not approval.exists()
@@ -238,7 +269,11 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     def execute(record, options):
         ctx = campaign.prepare(record, options)
         if pool:
-            assert ctx.pin == proof and (ctx.judge is not None) == options.schedule
+            assert ctx.pin == proof and (ctx.judge is not None) == (options.schedule and not pilot)
+            if pilot:
+                assert ctx.training_only and len(ctx.tune["jobs"]) == 21
+                assert not ctx.tune["comparisons"] and not signed["template"]["truth_sha256"]
+                assert all(j["backend"] == "npu" and j["role"] == "train" for j in ctx.tune["jobs"])
         assert ctx.tune["study_sha256"] == frozen["study_sha256"]
         assert ctx.permit["authorization_sha256"] == result["authorization_sha256"]
         calls.append(record)
@@ -264,9 +299,14 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     if pool:
         schema.save(base/"cpu", campaign.station(signed["template"], signed["workers"][0]))
         monkeypatch.setattr(sys, "argv", ["service", "--schedule", *common])
-        assert service.main() == 2 and calls == [signed]
-        monkeypatch.setattr(sys, "argv", ["service", "--schedule", *common, *evaluation])
-        assert service.main() == 0 and calls.pop() == signed
+        if pilot:
+            assert service.main() == 0 and calls.pop() == signed
+            monkeypatch.setattr(sys, "argv", ["service", "--schedule", *common, *evaluation])
+            assert service.main() == 2 and calls == [signed]
+        else:
+            assert service.main() == 2 and calls == [signed]
+            monkeypatch.setattr(sys, "argv", ["service", "--schedule", *common, *evaluation])
+            assert service.main() == 0 and calls.pop() == signed
     approval.chmod(0o600)
     schema.save(approval, dict(signed, budget=dict(budget, rounds=21)), replace=True)
     assert service.main() == 2 and calls == [signed]

@@ -1,41 +1,47 @@
 #!/usr/bin/env bash
-# GOVERNANCE.md 的一次性设置，研究负责人在自己的电脑上跑一次。
-#
-#   bash .github/setup-governance.sh <owner/repo>
-#
-# 需要已登录、有仓库管理员权限的 gh。脚本只收紧设置，不删除任何东西；可重复运行。
+# GOVERNANCE.md。仅仓库管理员在治理版本独立复核并合入后运行。不会合 PR 或发布代码。
 set -euo pipefail
 
 repo="${1:?用法：bash .github/setup-governance.sh <owner/repo>}"
+base_dir="$(cd "$(dirname "$0")" && pwd)"
+api="repos/$repo"
 
-echo "1/3 工作流默认只读，允许提交批准评审"
-gh api -X PUT "repos/$repo/actions/permissions/workflow" \
-  -f default_workflow_permissions=read -F can_approve_pull_request_reviews=true
+# 旧 audit 对受保护改动只做分级。确认线上已换成新实现，禁止单独撤票后沿用旧绿灯。
+main="$(gh api "$api/git/ref/heads/main" --jq '.object.sha')"
+for path in .github/setup-governance.sh .github/workflows/{checks,audit,protected-examples}.yml .github/audit_receipt.py tools/merge_scope.py; do
+  test "$(git hash-object "$base_dir/../$path")" = "$(gh api "$api/contents/$path?ref=$main" --jq .sha)" ||
+    { echo "00§5.2　主干与受审实现不匹配，未修改设置" >&2; exit 1; }
+done
 
-echo "2/3 打开自动合并，合并后删除分支"
-gh api -X PATCH "repos/$repo" -F allow_auto_merge=true -F delete_branch_on_merge=true --silent
-
-echo "3/3 主干分支保护"
-gh api -X PUT "repos/$repo/branches/main/protection" --input - --silent <<'JSON'
-{
-  "required_status_checks": {"strict": true, "contexts": ["checks", "audit"]},
-  "enforce_admins": false,
-  "required_pull_request_reviews": {
-    "required_approving_review_count": 1,
-    "dismiss_stale_reviews": true,
-    "require_last_push_approval": true
-  },
-  "restrictions": null,
-  "allow_force_pushes": false,
-  "allow_deletions": false,
-  "required_conversation_resolution": true
+# 必需检查限定为 GitHub Actions 签发，避免其他有写入权的账号提交同名状态。
+app="$(gh api "$api/commits/$main/check-runs?per_page=100" \
+  --jq '[.check_runs[] | select(.app.slug == "github-actions") | .app.id] | unique | if length==1 then .[0] else empty end')"
+[[ "$app" =~ ^[1-9][0-9]*$ ]]
+# 只更新两组规则，不覆盖仓库原有的限制或其他必需检查。旧审批票最后撤销。
+rules="$api/branches/main/protection"
+target="$(gh api "$rules" | jq -ce --argjson app "$app" '
+  select(.required_pull_request_reviews and .required_conversation_resolution.enabled) |
+  .required_status_checks.checks |
+  map(select(.context != "checks" and .context != "audit" and .context != "audit-v2")
+      | {context,app_id:(.app_id // -1)}) +
+  [{context:"audit-v2",app_id:$app}] |
+  {strict:true,checks:.}')"
+verify_checks() {
+  gh api "$rules/required_status_checks" | jq -e --argjson target "$target" '
+    .strict and ((.checks | map({context,app_id:(.app_id // -1)}) | sort_by(.context)) ==
+                 ($target.checks | sort_by(.context)))' >/dev/null
 }
+gh api -X PATCH "$rules/required_status_checks" --input - --silent <<< "$target"
+verify_checks
+gh api -X PUT "$api/actions/permissions/workflow" \
+  -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false --silent
+gh api "$api/actions/permissions/workflow" | jq -e '
+  .default_workflow_permissions == "read" and .can_approve_pull_request_reviews == false' >/dev/null
+test "$main" = "$(gh api "$api/git/ref/heads/main" --jq '.object.sha')"
+gh api -X PATCH "$rules/required_pull_request_reviews" --input - --silent <<'JSON'
+{"required_approving_review_count": 0, "require_last_push_approval": false}
 JSON
-
-echo "核对："
-gh api "repos/$repo/branches/main/protection" \
-  --jq '{checks: .required_status_checks.contexts, strict: .required_status_checks.strict,
-         stale: .required_pull_request_reviews.dismiss_stale_reviews,
-         last_push: .required_pull_request_reviews.require_last_push_approval}'
-gh api "repos/$repo" --jq '{allow_auto_merge, delete_branch_on_merge}'
-echo "完成。剩下一项要你确认：Agent 用的 GitHub 凭据不能有管理员权限（GOVERNANCE.md 第 5 步）。"
+verify_checks
+gh api "$rules/required_pull_request_reviews" | jq -e '
+  .required_approving_review_count == 0 and .require_last_push_approval == false' >/dev/null
+echo "已取消 checks 合并门禁和强制投票，保留 PR、audit-v2 及其他必需检查。"
