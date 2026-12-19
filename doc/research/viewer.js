@@ -29,7 +29,7 @@ const batch = n => a('timeline/'+n,idB(n),'chip')
 const question = (e,txt,cl='') => a('question/'+e.q+'/'+e.id,txt||e.a+' → '+e.b,cl)
 const role = r => (r.backend==='cpu'?'强树':'单网')+(r.role==='predict'?'推理':r.backend==='cpu'?'选参':'训练')
 const score = (r,metric) => r.exit?badge('退出 '+r.exit,'bad'):a('run/'+r.arm.toLowerCase()+'-'+r.seed,num(r[metric]),'score')
-let study, statusInfo, revision, Q, A, B, R, E, selected='H07', windowKey='L', measure='auc', emphasis=-1
+let study, statusInfo, pilotInfo, revision, Q, A, B, R, E, selected='H07', windowKey='L', measure='auc', emphasis=-1
 let lookup='', failedOnly=false, currentPath='', downloading=false
 const scrollPositions = new Map()
 const done = type => statusInfo.steps.filter(r=>!r.exit_code&&r.backend+'_'+r.role===type).length
@@ -359,13 +359,13 @@ function directionsHome(){
  return `<div class="overview-lines" aria-label="并行研究路线">
    <a class="path-index" href="#routes">研究路线 <span>看全部分支 →</span></a>
    <a href="#round"><span class="path-id">01</span><span><b>Yambda 单网与强树</b><small>真实收听记录 · 跨期验证</small></span>${arrow}</a>
-   <a href="#pwm"><span class="path-id">02</span><span><b>用户状态演化模型 <em>PWM</em></b><small>合成验证 · 已完成两项对照</small></span>${arrow}</a>
+   <a href="#pwm"><span class="path-id">02</span><span><b>用户状态演化模型 <em>PWM</em></b><small id="pilot-summary">${pilotInfo?'Yambda · '+pilotStatus():'合成验证 · 已完成两项对照'}</small></span>${arrow}</a>
  </div>`
 }
 const backToRoutes=(area,tag)=>`<div class="crumb">${a('routes','← 研究路线')}<span>/</span>${safe(area)}<span>/</span>${safe(tag)}</div>`
-const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'用户状态演化 · 合成验证'}
+const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'用户状态演化 · 合成验证',pilot:'用户状态演化 · Yambda 训练'}
 function selectSeries(tab,current='explore'){
- const options=Object.entries(sequenceName).map(([k,v])=>[k==='explore'?tab:tab+'/'+k,v])
+ const options=Object.entries(sequenceName).filter(([k])=>k!=='pilot'||pilotInfo).map(([k,v])=>[k==='explore'?tab:tab+'/'+k,v])
  return `<div class="area-switch">${a('routes','← 研究路线')}${pick('series-picker','研究记录',options,current==='explore'?tab:tab+'/'+current)}</div>`
 }
 const way=(url,name,desc,state='')=>`<a class="way" href="#${url}">
@@ -388,16 +388,17 @@ function routesPage(){
    <div class="links">${a('lineage','并行假设')}${a('timeline/round','验证进度')}${a('decisions','决策回放')}</div>
   </article>
   <article class="paper path-card">
-   <header><span class="path-id">02</span>${badge('合成数据 · 机制验证','warn')}</header>
+   <header><span class="path-id">02</span>${pilotInfo?badge('真实数据 · 契约 1.4','good'):badge('合成数据 · 机制验证','warn')}</header>
    <h2>用户状态演化模型 <em>PWM</em></h2>
    <p>每周更新一次用户状态，能否看出兴趣逐渐减弱，分清短暂沉默和持续流失？</p>
    <div class="ways">
-    ${way('pwm/bundle','整体替换','保持训练方法一致，把原有逐列网络换成多组状态模型。在两个合成时期都落后。',badge(pwmDirection(0),'bad'))}
-    ${way('pwm/groups','分组消融','保持参数量一致，比较单组与多组。两期都没有足够证据支持多组更好。',badge(pwmDirection(1)))}
-    ${way('decisions/pwm','下一步怎样选','为什么先查末期捷径，再查状态写入？哪项观察能否定这些解释？',badge('待检验'))}
+    ${pilotInfo?way('pwm/yambda','Yambda 五窗训练','三组主比较，四组结构消融。固定 3 个种子，只比较训练内留出。',badge(pilotStatus(),pilotInfo.stop?'bad':pilotInfo.verified?'good':'warn')):''}
+    ${way('pwm/bundle','合成对照 · 整体替换','保持训练方法一致，把原有逐列网络换成多组状态模型。在两个合成时期都落后。',badge(pwmDirection(0),'bad'))}
+    ${way('pwm/groups','合成对照 · 分组消融','保持参数量一致，比较单组与多组。两期都没有足够证据支持多组更好。',badge(pwmDirection(1)))}
+    ${pilotInfo?'':way('decisions/pwm','下一步怎样选','为什么先查末期捷径，再查状态写入？哪项观察能否定这些解释？',badge('待检验'))}
    </div>
-   ${sub('当前配置停止追加训练。合成结果只用来检查模型机制，无法说明真实数据上的收益。')}
-   <div class="links">${a('pwm','逐期证据')}${a('timeline/pwm','执行过程')}${a('decisions/pwm','决策回放')}</div>
+   ${sub('合成验证已结束。合成结果只用来检查模型机制，无法说明真实数据上的收益。')}
+   <div class="links">${pilotInfo?a('timeline/pilot','逐次记录')+a('decisions/pilot','决策规则'):a('timeline/pwm','执行过程')}${a('pwm/bundle','合成证据')}${a('decisions/pwm','合成回放')}</div>
   </article>
  </div>`
 }
@@ -406,6 +407,7 @@ function runTable(s){
  i+1,role(v),code(v.arm),v.seed,num(v.wall_seconds,1),num(v.card_hours),v.exit_code?'退出 '+v.exit_code:'成功']))
 }
 function stageHistory(series){
+ if(series==='pilot')return pilotPage('timeline')
  const prefix=selectSeries('timeline',series)
  if(series==='round'){
    const s=statusInfo
@@ -428,6 +430,7 @@ function stageHistory(series){
   }).join('')+sub('卡片按执行先后展示。卡内并发，表格按模型和种子排列，不能把各行秒数相加当成总时长。'+a('decisions/pwm','回看分支决策 →'))
 }
 function reasonHistory(series){
+ if(series==='pilot')return pilotPage('decisions')
  const prefix=selectSeries('decisions',series)
  if(series==='round'){
   const s=statusInfo
@@ -525,6 +528,69 @@ matchMedia('(max-width:565px)').addEventListener('change',()=>{
  chart.outerHTML=pwmIntervals(pwmData.cards[Number(key==='groups')],metric==='ap'?'ap':'auc')
 })
 const interval=(p,k)=>'['+p['ci_'+k].map(signed).join(', ')+']'
+// 00§5.3：与跨期结果独立更新。这里的状态来自已核对的五窗训练任务，不能反推即时卡利用率。
+const pilotDesign=[
+ ['joint_E','主力单网 E','保留专家路由，检查原有单网的表现。'],
+ ['joint_J','容量对照 J','关闭专家路由，与状态模型只差 184 个参数。'],
+ ['pwm_base','状态模型','十组字段与每周状态交互，跨周只传递状态。'],
+ ['pwm_single','单组压缩','把十组压成一组。较早压缩会损失信息吗？'],
+ ['pwm_mean','组均值','用均值代替可学习状态。专门的状态通道有用吗？'],
+ ['pwm_block','整块注意力','打开全部历史字段通道。只传状态会漏掉细节吗？'],
+ ['pwm_no_conv','去掉逐列卷积','只保留状态演化。单列的时间趋势是否提供额外信号？']
+]
+const pilotState={queued:'排队',reserved:'已预留',started:'已启动',settled:'已结算',failed:'失败'}
+function pilotStatus(){
+ if(!pilotInfo)return '暂无公开快照'
+ if(pilotInfo.stop)return '已停止 · 待核对'
+ if(pilotInfo.verified)return '训练回传已核验'
+ const n=pilotInfo.rows.filter(r=>r.state==='settled').length
+ const active=pilotInfo.rows.filter(r=>r.state==='started').length
+ return n===21?'已结算 · 待核验':`${active} 项执行中 · 已结算 ${n} / 21`
+}
+function pilotPage(view='pilot'){
+ const info=pilotInfo
+ if(!info)return backToRoutes('用户状态演化模型','真实数据')+tip('还没有五窗训练的公开快照','无法从合成验证或其他研究的进度推断本轮是否已经启动。')
+ const rows=info.rows, known=info.verified
+ const running=rows.filter(r=>r.state==='started').length
+ const reserved=rows.filter(r=>r.state==='reserved').length
+ const queued=rows.filter(r=>r.state==='queued').length
+ const closed=rows.filter(r=>['settled','failed'].includes(r.state))
+ const failed=closed.filter(r=>r.state==='failed').length
+ const cost=closed.reduce((n,r)=>n+r.card_hours,0)
+ const badgeStatus=badge(pilotStatus(),info.stop?'bad':known?'good':'warn')
+ const panel=backToRoutes('用户状态演化模型','Yambda 五窗训练')+
+  intro('Yambda 5B   /   真实数据   /   契约 1.4','用户状态演化模型',
+   '每周先让不同字段组交换信息，再把用户状态传给下一周。与参数量接近的单网 J 相比，这样做能否更早识别播放下降？',badgeStatus)
+ const step=(name,n,unit='项')=>`<div><dt>${safe(name)}</dt><dd>${safe(n)} <small>${unit}</small></dd></div>`
+ const matrix=pilotDesign.map(([key,label,desc],i)=>{
+   const cells=rows.filter(r=>r.arm===key).map(r=>`<span class="pilot-cell pc-${safe(r.state)}" title="${safe(key)} · 种子 ${safe(r.seed)} · ${pilotState[r.state]}">${known?num(r.val_auc,5):pilotState[r.state]}</span>`)
+   return `<div class="pilot-r${i===2?' main':''}" role="row"><div role="rowheader"><b>${label}</b>${code(key)}<p>${desc}</p></div>${cells.map(v=>`<div role="cell">${v}</div>`).join('')}</div>`
+ }).join('')
+ const progress=`<article class="paper pilot-board"><div class="linehead"><h2>${known?'配对结果 · 末轮留出 AUC':'并行训练 · 七种配置'}</h2><small>截至 ${stamp(info.date)} 北京时间</small></div>
+ <dl class="pilot-totals">${step('待派发',queued)}${step('已预留',reserved)}${step('已启动',running)}${step('已结算',closed.length)}${step('失败',failed)}${step('结算卡时',num(cost,2),'h')}</dl>
+ ${sub('已启动包含分片解码、模型计算和等待结算，卡时只累计已结算项。')}
+ <div class="pilot-matrix" role="table" aria-label="各配置的逐种子${known?'末轮留出 AUC':'任务状态'}">
+ <div role="row" class="pilot-r pilot-header"><div role="columnheader">方案与问题</div>${seeds.map(n=>`<div role="columnheader">种子 ${n}</div>`).join('')}</div>${matrix}</div>
+ ${sub(known?'矩阵展示原报告的逐种子 AUC，下方可查八位小数值与 AP。':'只有整批回传核验通过后才显示训练内指标。')}</article>`
+ const rules=`<article class="paper"><div class="linehead"><h2>哪些结果会改变下一步？</h2>${badge('训练内选优')}</div>
+ <div class="pilot-rules"><div><h3>01　先看整体</h3><p>分别按同一种子比较状态模型与 J。若三次的 AUC 和 AP 都落后，停止追加这套配置。方向不一致就保留疑问。</p></div>
+ <div><h3>02　再查机制</h3><p>把四项改动分别与完整状态模型比较。单组或组均值表现相近时，优先保留简单方案。整块注意力更好时，检查跨周状态丢掉了哪些信号。</p></div>
+ <div><h3>03　保持边界</h3><p>五窗未接入测试或独立锁定数据。训练内改进还需要跨期对照，无法据此确认相对强树的挑战目标。</p></div></div></article>`
+ const links=`<div class="links pilot-links">${a('pwm/yambda','配对矩阵')}${a('timeline/pilot','逐次记录')}${a('decisions/pilot','决策规则')}${a('pwm/bundle','回看合成验证')}</div>`
+ const history=table(['配置','种子','状态','退出码','卡时',...(known?['AUC','AP','预计步数','参数量','峰值 / GiB','回执摘要']:[])],rows.map(r=>[
+   code(r.arm),safe(r.seed),pilotState[r.state],safe(r.exit_code??'—'),num(r.card_hours),
+   ...(known?[num(r.val_auc,8),num(r.val_ap,8),safe(r.expected_steps),safe(r.parameters),num(r.peak_bytes/2**30,3),code(r.receipt)]:[])
+ ]))
+ const record=`<article class="paper"><div class="linehead"><h2>逐次记录</h2>${badge(pilotStatus())}</div>${sub('按预登记的配置和种子排列。同一批并发领取，表格顺序不表示先后。')}${history}</article>`
+ const method=`<article class="paper pilot-method"><h2>怎样做同条件比较</h2>
+ <p>截至第 11、13、15、17、19 周，各取 12 周历史和 346 列，预测未来四周合格播放次数是否下降过半。每组使用种子 17、29、43，批量 512，固定训练 10 轮。</p>
+ <p>仅在最后一个训练窗口留出 25% 的用户，取末轮结果。测试查询 0 次，推理任务 0 次。J 与状态模型的差异只能归因于整体方案。使用外网档，负责人采纳，独立技术审计暂停。</p>
+ ${sub('任务图摘要')}${code(info.study)}<div class="links">${ext(repo+'/blob/b560a054563ca1086112de4ee67b24e79094d310/doc/pwm/pilot.md','预登记方案')}${ext(repo+'/blob/b560a054563ca1086112de4ee67b24e79094d310/rsi/pwm_pilot.py','配方和种子')}${ext(repo+'/blob/b560a054563ca1086112de4ee67b24e79094d310/contracts/00_constitution.md#53-单人阶段的外网正式发布','适用范围')}</div></article>`
+ if(view==='timeline')return selectSeries('timeline','pilot')+panel+links+record
+ if(view==='decisions')return selectSeries('decisions','pilot')+panel+links+rules+method
+ return panel+links+progress+(known?record:'')+rules+method
+}
+
 function pwmPage(key,measure){
  const d=pwmData,groups=key==='groups',card=d.cards[Number(groups)],metric=measure==='ap'?'ap':'auc'
  const label=groups?'单组 PWM':'smoke',route='pwm/'+(groups?'groups':'bundle')
@@ -584,11 +650,11 @@ function pwmPage(key,measure){
    <p><b>H8 · 末期捷径</b>　先单独关闭捷径，若两期不能同时改善，暂缓这条解释。Yambda 跨期验证中的 E 和 J 已关闭捷径。</p>
    <p><b>H7 · 状态写入</b>　另从原版出发，单独给 STATE 加组均值残差。若中间层响应提高但两期排序不改善，放弃这一解释。</p></div></section>
    ${tip('本轮已停止 · H8 与 H7 均未执行','合成面板只有两个语义组。人工扰动无法说明真实用户中该问题的频率，也无法量化它对 AUC 的贡献。本轮没有检验自监督预训练。')}
-   <article class="paper"><div class="linehead"><h2>什么时候用真实收听记录验证？</h2>${badge('研究提案 · 未排期')}</div>
-   <p>首批计划用 Yambda 的五个训练窗口跑 7 种配置，每种配对种子 17、29、43，共 21 次训练。主力单网 E、关闭专家路由的 J 和多组状态模型先比整体表现。状态模型有 104,761 个参数，比 J 多 184 个。三者都关闭末期捷径。</p>
+   <article class="paper"><div class="linehead"><h2>怎样用真实收听记录验证？</h2>${pilotInfo?a('pwm/yambda','查看五窗训练 →'):badge('未载入五窗进度')}</div>
+   <p>首批使用 Yambda 的五个训练窗口，比较 7 种配置，每种配对种子 17、29、43，共 21 次训练。主力单网 E、关闭专家路由的 J 和多组状态模型先比整体表现。状态模型有 104,761 个参数，比 J 多 184 个。三者都关闭末期捷径。</p>
    <p><b>P0 · 信息怎样传递</b>　分别改为单组、组均值和整块因果注意力。若单组或均值不差，暂缓增加分组或状态通道的复杂度。若整块更强，检查状态是否丢掉跨期线索。</p>
    <p><b>P1 · 时间线索</b>　关闭逐列卷积，检查它对状态演化的独立贡献。未来字段分布预测和 P2 潜在状态预测仍待单独验证。</p>
-   ${sub('本批只看训练内留出，不查询测试集。资源范围已确认，待独立复核、匹配的发布包和现场验收。已冻结的跨期验证继续独立执行。')}</article>`
+   ${sub('本批只看训练内留出，不查询测试集。已冻结的跨期验证独立执行。')}</article>`
 }
 
 function method(){
@@ -602,7 +668,7 @@ function method(){
  <h2>Yambda 跨期验证与目标</h2><p>实验限定为端到端纯单网。训练期指数移动平均（EMA）只输出一套参数。没有树网融合、树教师或独立网络预测集成。训练内筛选反复接触相同留出，无法证明时间外领先。另见${a('round','跨期验证预先登记的六项比较')}。</p>
  <h2>阅读和核对</h2><p>验证 AUC 衡量排序，AP 为平均精确率。↑、↓、= 表示对照与实验在报告原值上的数值变化，不表示统计显著。正式判定只显示核验后的评测反馈，页面不重新计算指标。时间均为北京时间。</p>
  <p>实验方案只显示科研内容。单次记录展示配方、指标和回执摘要，不含用户级数据、主机位置或授权材料。失联时保留最后可用的快照。网页在前台每 90 秒检查已发布的新版本，源端提交和 Pages 发布各有延迟。</p>
- <p>Yambda 训练探索和跨期验证使用契约 1.1 的版本 ${code(study.release)}。用户状态演化模型使用契约 1.3 的合成验证，单独记录成本、对照和结论。公开摘录 SHA-256</p><pre>${safe(revision)}</pre>
+ <p>Yambda 训练探索和跨期验证使用契约 1.1 的版本 ${code(study.release)}。用户状态演化模型分别展示契约 1.3 的合成验证和契约 1.4 的 Yambda 训练内研究，单独记录成本、对照和结论。公开摘录 SHA-256</p><pre>${safe(revision)}</pre>
  <div class="links">${ext(repo+'/tree/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7','实验版本')}${ext(repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/contracts/04_research_contract.md','研究目标')}${ext(repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/contracts/02_eval_contract.md','评测规则')}</div>
  </article>`
 }
@@ -616,7 +682,7 @@ function render(initial=false){
  const [route,k,p]=here.split('/')
  let nav='home',content,title
  const q=Object.hasOwn(Q,k), b=Object.hasOwn(B,k)
- const scoped=k==='round'||k==='pwm'
+ const scoped=k==='round'||k==='pwm'||k==='pilot'
  if(route==='routes'){nav='routes';content=routesPage()}
  else if(route==='timeline'){
    nav='timeline'
@@ -630,6 +696,7 @@ function render(initial=false){
    content=scoped?reasonHistory(k):selectSeries('decisions')+decisions(b?Number(k):20)
  }
  else if(route==='round'){nav='routes';title='Yambda 跨期验证';content=round()}
+ else if(route==='pwm'&&(k==='yambda'||(!k&&pilotInfo))){nav='routes';title='用户状态演化模型 · Yambda';content=pilotPage()}
  else if(route==='pwm'){nav='routes';title='用户状态演化模型 · 合成验证';content=pwmPage(k,p)}
  else if(route==='question'&&q){nav='routes';title=Q[k].short;selected=k;content=detail(Q[k],p)}
  else if(route==='model'&&Object.hasOwn(A,k)){title='配置 '+k;content=record(k)}
@@ -722,7 +789,8 @@ async function checksum(raw){
 }
 function dataStamp(){
  const old=Date.now()-Date.parse(statusInfo.date)>7200000&&!statusInfo.finish&&!statusInfo.stop
- $('stamp').textContent=(localCopy?'离线快照 · ':'Yambda 跨期验证更新于 ')+stamp(statusInfo.date)+' 北京时间'
+ const onPilot=pilotInfo&&['pwm','pwm/yambda','timeline/pilot','decisions/pilot'].includes(currentPath)
+ $('stamp').textContent=(localCopy?'离线快照 · ':onPilot?'用户状态演化训练更新于 ':'Yambda 跨期验证更新于 ')+stamp(onPilot?pilotInfo.date:statusInfo.date)+' 北京时间'
  if($('brief-time'))$('brief-time').textContent='截至 '+stamp(statusInfo.date).slice(5,16)+' 北京时间'
  document.querySelectorAll('.pulse').forEach(el=>{
    el.classList.toggle('delayed',old||statusInfo.stop)
@@ -744,7 +812,13 @@ async function refresh(manual=false){
      return
    }
    if(statusInfo&&Date.parse(next.formal.date)<Date.parse(statusInfo.date))throw Error('快照滞后')
-   const start=!study, changed=JSON.stringify(next.formal)!==JSON.stringify(statusInfo)||revision!==next.study
+   const pilot=next.pilot
+   if(pilot&&(pilot.study!=='b98f05b3980ae27a0fe297c3cc8c1bc831c657e234b838ee649f120dc44fa2df'||!Number.isFinite(Date.parse(pilot.date))||
+     pilot.queries!==0||pilot.predictions!==0||!Array.isArray(pilot.rows)||pilot.rows.length!==21||
+     pilot.rows.some((r,i)=>r.arm!==pilotDesign[Math.floor(i/3)][0]||r.seed!==seeds[i%3]||!Object.hasOwn(pilotState,r.state))))throw Error('五窗快照不匹配')
+   if(pilotInfo&&(!pilot||Date.parse(pilot.date)<Date.parse(pilotInfo.date)||(pilotInfo.verified&&!pilot.verified)))throw Error('五窗快照滞后')
+   const pilotChanged=JSON.stringify(pilot)!==JSON.stringify(pilotInfo)
+   const start=!study, changed=pilotChanged||JSON.stringify(next.formal)!==JSON.stringify(statusInfo)||revision!==next.study
    if(revision!==next.study){
      const path='study-'+next.study+'.json'
      const raw=localCopy?embedded.raw:await getText(path)
@@ -755,8 +829,10 @@ async function refresh(manual=false){
      if(!localCopy){$('raw-data').href='./'+path;$('raw-data').hidden=false}
    }
    statusInfo=next.formal
+   pilotInfo=pilot
    if(start)render(true)
-   else if(changed&&['routes','round','timeline/round','decisions/round'].includes(currentPath)){
+   else if(changed&&(['routes','round','timeline/round','decisions/round'].includes(currentPath)||
+     (pilotChanged&&['pwm','pwm/yambda','timeline/pilot','decisions/pilot','pwm/bundle','pwm/groups'].includes(currentPath)))){
      const scroll=scrollY, opened=[...$('paper').querySelectorAll('details')].map(d=>d.open)
      const active=document.activeElement?.id
      render(true)
@@ -764,8 +840,9 @@ async function refresh(manual=false){
      if(active)$(active)?.focus({preventScroll:true})
      window.scrollTo(0,scroll)
    }
+   if(pilotChanged&&$('pilot-summary'))$('pilot-summary').textContent='Yambda · '+pilotStatus()
    dataStamp()
-   message(!start&&changed?'记录已更新至 '+stamp(statusInfo.date)+' 北京时间。':manual?'已检查，当前为最新发布的快照。':'')
+   message(!start&&changed?'记录已更新至 '+stamp(pilotChanged&&pilot?pilot.date:statusInfo.date)+' 北京时间。':manual?'已检查，当前为最新发布的快照。':'')
  }catch(_){
    message(study?'更新暂时不可用，已保留上一次核对过的快照。':'未能核对公开快照。请稍后重试或刷新页面。')
    if(!study)$('paper').innerHTML='<p class="loading">研究记录暂不可用。未读取到数据，不能推断实验没有运行。</p>'
