@@ -49,6 +49,7 @@ def check_scope(record):
     plan = proposal(integrity.repo_root(), b)
     if device_pool.active(b):
         require(b["family_sha256"] == device_pool.plan_family(plan)
+                and b["workload_sha256"] == device_pool.workload(plan)
                 and t["max_card_hours"] == device_pool.job_hours(plan, t["site"]["seconds"]),
                 "03§4.2：设备范围与当前模型类别或预留不一致")
         return

@@ -14,13 +14,15 @@ from test_m9_pwm_training import export, nodes, _wave
 from tools.mandate import apply
 
 
-def _record(closing=None, *, tag="v1"):
+def _record(closing=None, *, tag="v1", initial=False):
     raw = [dict(host="a", slot="cpu")]
     raw.extend(dict(host=h, slot=i) for h in ("a", "b") for i in range(8))
-    plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
+    root = Path(__file__).resolve().parents[1]
+    pair = pwm_pilot.recipes(root/"recipes", initial=initial)
+    plan = dict(pwm_pilot.outline(pair, initial=initial), pair=pair)
     b = device_pool.accounting("joint", closing, raw)
     b.update(commit="1"*40, spec_sha256="0"*64, goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]),
-             family_sha256=device_pool.plan_family(plan))
+             family_sha256=device_pool.plan_family(plan), workload_sha256=device_pool.workload(plan))
     t = dict(expires=None, catalog_sha256="a"*64, training_only=pwm_pilot.ROUTE, truth_sha256={},
              env_id="b"*64, protected_sha256="c"*64, memory_bytes=2**36, site=dict(seconds=120),
              max_card_hours=device_pool.job_hours(plan, 120), version=tag)
@@ -76,7 +78,7 @@ def test_authorized_family_includes_new_candidate_but_not_training_change():
 def test_advance_protects_roster_scope_and_history(tmp_path, change):
     directory = tmp_path.resolve()/"joint"
     directory.mkdir()
-    record = _record()
+    record = _record(initial=True)
     old = apply(directory, record)
     closing = _prior(record, old)
     amended = _record(closing, tag="v2")
@@ -95,6 +97,7 @@ def test_advance_protects_roster_scope_and_history(tmp_path, change):
     lambda r: r["budget"].update(prior_queries=-1),
     lambda r: r["budget"].update(trials=10000),
     lambda r: r["budget"].update(rounds=None),
+    lambda r: r["budget"].update(workload_sha256="7"*64),
     lambda r: r["budget"].update(goal_sha256="4"*64),
     lambda r: r["budget"].update(classes_sha256="5"*64),
     lambda r: r["budget"].update(family_sha256="6"*64),
@@ -124,7 +127,7 @@ def test_unlimited_ledger_does_not_upgrade_old_grant_or_consume_old_proof(tmp_pa
     monkeypatch.setattr(intake, "_trusted", lambda p: p.read_bytes())
     path = tmp_path.resolve()/"joint"
     path.mkdir()
-    record = _record()
+    record = _record(initial=True)
     event = apply(path, record)
     closing = _prior(record, event)
     new = _record(closing, tag="v2")
@@ -159,7 +162,7 @@ def test_previous_rounds_and_card_hours_do_not_block_new_graph(nodes, tmp_path):
     cpu = nodes[0]
     root = tmp_path.resolve()/"pool"/"joint"
     root.mkdir(parents=True)
-    old = _record()
+    old = _record(initial=True)
     prior = _prior(old, apply(root, old))
     record = _record(prior, tag="v2")
     control = apply(root, record, closing=prior)
@@ -236,7 +239,7 @@ def test_device_topology_can_follow_actual_healthy_nodes(tmp_path):
     """03§4.2：前批结清后，下一批可按实际设备数量启动，原账保留。"""
     directory = tmp_path.resolve()/"joint"
     directory.mkdir()
-    first = _record()
+    first = _record(initial=True)
     prior = _prior(first, apply(directory, first))
     new = _record(prior, tag="v2")
     new["workers"] = new["workers"][:3]
@@ -245,3 +248,52 @@ def test_device_topology_can_follow_actual_healthy_nodes(tmp_path):
     assert event["prior"] == prior["totals"]
     assert event["authorization"] == schema.digest(new)
     assert event["authorization"] != schema.digest(first)
+
+
+def test_training_identity_ignores_names_and_text_but_keeps_network_changes(tmp_path, monkeypatch):
+    from panel_io import integrity
+    plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
+    monkeypatch.setattr(integrity, "repo_root", lambda: tmp_path)
+    (tmp_path/"train.py").write_text("pass\n")
+    (tmp_path/"model").mkdir()
+    layer = tmp_path/"model"/"net.py"
+    layer.write_text('"""模型"""\nx=1\n')
+    original = device_pool.workload(plan)
+    variant = deepcopy(plan)
+    variant["pair"] = {name+"_new": dict(recipe, name=name+"_new")
+                       for name, recipe in reversed(list(variant["pair"].items()))}
+    variant["goal"]["seeds"].reverse()
+    layer.write_text('# 重新排版\n"""新说明"""\n\nx = 1\n')
+    assert device_pool.workload(variant) == original
+    layer.write_text("x=2\n")
+    assert device_pool.workload(variant) != original
+    layer.write_text("x=1\n")
+    variant["pair"]["alias"] = dict(next(iter(variant["pair"].values())), name="alias")
+    with pytest.raises(core.LaunchError, match="重复配方"):
+        device_pool.workload(variant)
+
+
+def test_prior_workload_cannot_be_relabelled_or_revived(tmp_path):
+    """03§4.2：跨机器或新增一次中间试验，都不能把同一批改成新任务。"""
+    directory = tmp_path.resolve()/"joint"
+    directory.mkdir()
+    first = _record(initial=True)
+    closing = _prior(first, apply(directory, first))
+    again = _record(closing, tag="docs", initial=True)
+    again["budget"].update(commit="2"*40, spec_sha256="3"*64)
+    again["workers"] = again["workers"][:3]
+    again["budget"]["cards"] = 2
+    with pytest.raises(core.LaunchError, match="禁止换批"):
+        apply(directory, again, closing=closing, stage=True)
+    assert not (directory/"2").exists()
+    second = _record(closing, tag="second")
+    staged = apply(directory, second, closing=closing, stage=True)
+    assert apply(directory, second, closing=closing) == staged
+    prior = _prior(second, staged)
+    repeated = _record(prior, tag="repeated", initial=True)
+    with pytest.raises(core.LaunchError, match="禁止换批"):
+        apply(directory, repeated, closing=prior)
+    (directory/"1").unlink()
+    with pytest.raises(core.LaunchError, match="历史登记缺失"):
+        apply(directory, repeated, closing=prior)
+    assert not (directory/"3").exists() and schema.read(directory/"active") == staged

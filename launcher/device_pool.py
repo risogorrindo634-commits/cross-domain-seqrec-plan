@@ -73,7 +73,7 @@ def binding(record):
     """跨批固定研究和隔离边界。物理卡随本批部署发现结果变动，受本批完整签名约束。"""
     b, t, workers = record["budget"], record["template"], record["workers"]
     _check(set(b) == {"policy", "budget_id", "cards", "family_sha256", "goal_sha256",
-                      "classes_sha256", "closing_sha256", "commit", "spec_sha256",
+                      "classes_sha256", "closing_sha256", "commit", "spec_sha256", "workload_sha256",
                       *("prior_"+k for k in COUNTERS)}
            and active(b) and record["schema_version"] == "m9-campaign-v2"
            and t.get("training_only") == "pwm-yambda-v1" and t.get("truth_sha256") == {}
@@ -82,7 +82,7 @@ def binding(record):
     _check(type(b["cards"]) is int and b["cards"] == len(roster)
            and type(b["budget_id"]) is str and re.fullmatch("[A-Za-z0-9][A-Za-z0-9_-]{0,79}", b["budget_id"])
            and all(_counter(k, b["prior_"+k]) for k in COUNTERS)
-           and all(_hash(b[k + "_sha256"]) for k in ("family", "goal", "classes", "closing"))
+           and all(_hash(b[k + "_sha256"]) for k in ("family", "goal", "classes", "closing", "workload"))
            and _hash(b["spec_sha256"]) and type(b["commit"]) is str and re.fullmatch("[0-9a-f]{40}", b["commit"])
            and _hash(t["catalog_sha256"]) and _hash(t["protected_sha256"])
            and type(t["env_id"]) is str and t["env_id"]
@@ -110,6 +110,26 @@ def plan_family(plan):
                and recipe["train"] == controls["joint_J"]["train"],
                "自动调度只接受已登记输入与训练方法的状态模型")
     return core.record_digest(dict(task=fixed, controls=controls, category="supervised-pwm"))
+
+
+def workload(plan):
+    """03§4.2：同样的训练不会因提交、卡位、次序、名称、解读或版本号改变而获得新身份。"""
+    import ast
+    from panel_io import integrity
+
+    # 只比较可执行的模型和训练入口。忽略注释、文档与排版，保留同配方下真正的模型实现变化。
+    root = integrity.repo_root()
+    code = {}
+    for path in [root/"train.py", *sorted((root/"model").rglob("*.py"))]:
+        tree = ast.parse(path.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                if ast.get_docstring(node, clean=False) is not None:
+                    node.body.pop(0)
+        code[path.relative_to(root).as_posix()] = hashlib.sha256(ast.dump(tree).encode()).hexdigest()
+    configs = [core.record_digest({k: v for k, v in r.items() if k != "name"}) for r in plan["pair"].values()]
+    _check(len(set(configs)) == len(configs), "同批存在仅名称不同的重复配方")
+    return core.record_digest([code, sorted(configs), sorted(plan["goal"]["seeds"])])
 
 
 def job_hours(plan, seconds):
@@ -156,7 +176,7 @@ def release_pin(commit, release, catalog, plan, seconds):
     selected = dict(catalog, views=rows[:5])
     return dict(commit=commit, env_id=release["env_id"], protected_sha256=release["protected_sha256"],
                 catalog_sha256=hashlib.sha256(core.canonical(selected)+b"\n").hexdigest(),
-                family_sha256=plan_family(plan), goal_sha256=core.record_digest(plan["goal"]),
+                family_sha256=plan_family(plan), workload_sha256=workload(plan), goal_sha256=core.record_digest(plan["goal"]),
                 classes_sha256=core.record_digest(plan["classes"]), max_card_hours=job_hours(plan, seconds))
 
 
@@ -196,7 +216,7 @@ def verify_delivery(spec, draft, directory, frozen):
     binding(draft)
     pin, t = spec["release"], draft["template"]
     _check(set(pin) == {"commit", "catalog_sha256", "family_sha256", "env_id", "protected_sha256",
-                        "goal_sha256", "classes_sha256", "max_card_hours"}
+                        "goal_sha256", "classes_sha256", "workload_sha256", "max_card_hours"}
            and set(spec["template"]) == {"round_id", "site", "memory_bytes", "training_only"}
            and len(spec["anchors"]) == len(set(spec["anchors"])) == 5
            and spec["paths"]["code"] == str(integrity.repo_root()), "发布或五窗配置不完整")
@@ -215,7 +235,7 @@ def verify_delivery(spec, draft, directory, frozen):
     workers = [dict(w, acceptance_sha256=station_hash(template, w)) for w in spec["workers"]]
     budget = accounting(spec["series_id"], spec["closing"], spec["workers"])
     budget.update(spec_sha256=core.record_digest(spec), **{k: pin[k] for k in (
-        "commit", "family_sha256", "goal_sha256", "classes_sha256")})
+        "commit", "family_sha256", "goal_sha256", "classes_sha256", "workload_sha256")})
     expected = dict(schema_version="m9-campaign-v2", paths=paths, workers=workers, template=template,
                     key_sha256=spec["key_sha256"], planner_sha256=spec["planner_sha256"], budget=budget)
     _check(core.canonical(draft) == core.canonical(expected), "部署配置、清账或训练范围与冻结结果不符")

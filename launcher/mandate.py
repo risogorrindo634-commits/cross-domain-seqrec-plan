@@ -46,6 +46,8 @@ def read_state(path, expected, record=None):
               "授权范围、编号或有效期不符")
         if record is not None:
             valid(item["scope"] == binding(record) and item["prior"] == initial(record), "审批与结转不符")
+            if device_pool.active(item["scope"]):
+                valid(item.get("workload_sha256") == record["budget"]["workload_sha256"], "实际训练与登记不符")
         # 下一条事件先落盘，再原子切换快照。中断或回退时不能依据旧的 active 启动。
         n = item["seq"]
         valid(type(n) is int and n > 0 and _trusted(path.with_name(str(n))) == raw

@@ -283,6 +283,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
                        dict(workers=spec["workers"][:2]), dict(key_sha256="f"*64),
                        dict(release=dict(spec["release"], commit="2"*7+"3"*33)),
                        dict(release=dict(spec["release"], classes_sha256="0"*64)),
+                       dict(release=dict(spec["release"], workload_sha256="1"*64)),
                        dict(release=dict(spec["release"], catalog_sha256="0"*64)),
                        dict(budget=budget), dict(owner_id=37)):
             schema.save(seal.spec, dict(spec, **change), replace=True)

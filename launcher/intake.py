@@ -83,6 +83,7 @@ def _draft(spec, out, *, deadline=0):
         plan = pwm_training.proposal(paths["code"])
         budget = device_pool.accounting(identifier(spec["series_id"]), spec["closing"], spec["workers"])
         budget.update(spec_sha256=digest(spec), commit=spec["release"]["commit"],
+                      workload_sha256=device_pool.workload(plan),
                       family_sha256=device_pool.plan_family(plan), goal_sha256=digest(plan["goal"]),
                       classes_sha256=digest(plan["classes"]))
         template = dict(template, expires=None, max_card_hours=device_pool.job_hours(plan, template["site"]["seconds"]))
