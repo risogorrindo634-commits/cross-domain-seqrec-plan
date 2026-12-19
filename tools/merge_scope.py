@@ -1,51 +1,30 @@
-"""00§5.2@1.3、AGENTS.md 第七节：按改动文件判定合并级别，供 CI 和审计工作流使用。
+"""00§5.1–5.2：主干按完整差异分级，取最严一级，不执行候选代码。
 
-    python3 -m tools.merge_scope --base <基线提交> --head <候选提交>
-    python3 -m tools.merge_scope --files <路径> [<路径> ...]
+    python3 -m tools.merge_scope --base <基线> --head <候选>
+    python3 -m tools.merge_scope --files <路径> ...
 
-输出一行 JSON：每个文件的级别、整体级别（取最严的一级），以及 ``version_bump_missing``：改了受保护包，
-但 ``PROTECTED_VERSION`` 没在本次改动里加一。给了 ``--base/--head`` 时按两端文件内容核对，必须是正整数且
-恰好比合并基线大 1（00§5.2#2@1.3「版本号在受审提交内加一」）；只给 ``--files`` 时只能看路径。
-受保护包只有这一个版本号，审计、发布和 ``PROTECTED_SHA256SUMS`` 都读它。级别从宽到严：
-
-- ``ordinary``：模型、配方、非受保护代码、测试和文档。即 00§5.2#2@1.3 的「经审定的变更类别」：
-  `audit` 闸门据此批准，检查全绿后自动合并。
-- ``protected``：受保护包（`panel_io.integrity.PROTECTED_DIRS`）、``PROTECTED_VERSION``，以及 1.3 要求
-  逐版全量审计的发布链（`tools/publish.py`、`tools/bundle.py`、`tools/offline.py`）和依赖白名单与
-  可写白名单及其核查（`pyproject.toml`、`tools/env_policy.py`、`tools/doctor.py`，03§2）。
-  逐版全量审计（00§5.2#2@1.3）。授权与预算计量的部署端单写者 `tools/mandate.py`（03§4.2）同样按受保护处理：
-  它不在受保护包目录里，但改它就是改写预算计量，00§5.2#10@1.3 不许自动放行。1.3 允许的轻量级要求闸门能用旧实现核对等价，这个闸门还没有，
-  按“闸门无法证明等价时转全量审计”处理。
-- ``owner``：``contracts/``、``.github/``、本文件、``AGENTS.md``、``tools/check.py``（必需检查跑的就是它）。契约只接受审批版原文同步（00§7），
-  闸门和合并规则不能由待审版本自行放行（00§5.2#10@1.3），这一级只由研究负责人合入。
-
-判定只看实际改动的路径，不采信 PR 标题或起草者自述（00§5.2#2@1.3）。重命名按新旧两个路径都算。
-审计工作流用基线上的这份文件判定，PR 改不了判定它自己的规则。
+仅凭路径不能证明等价。受保护包改动须将 PROTECTED_VERSION 恰好加一。
+equivalent 仅表示代码结构等价，自动批准还要求 checks 同输入对照和完整验收通过。
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import ast
 import json
 import re
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
+if not __package__:  # 兼容直接运行 tools/merge_scope.py
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-def _protected_dirs() -> tuple[str, ...]:
-    # 按文件路径加载 integrity，不走 `import panel_io`：包的 __init__ 会带进 pandas，
-    # 而审计工作流只装解释器、不装依赖（与 tools.doctor._load_integrity 同理）。
-    path = Path(__file__).resolve().parents[1] / "panel_io" / "integrity.py"
-    spec = importlib.util.spec_from_file_location("_merge_scope_integrity", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module  # dataclass 需要能按名字找到模块
-    spec.loader.exec_module(module)
-    return tuple(module.PROTECTED_DIRS)
+from tools.doctor import _load_integrity, repo_root
 
-
-PROTECTED_DIRS = _protected_dirs()
+_integrity = _load_integrity(repo_root())
+PROTECTED_DIRS = _integrity.PROTECTED_DIRS
+QUEUE_POLICY = _integrity.QUEUE_POLICY
 
 LEVELS = ("ordinary", "protected", "owner")
 
@@ -63,6 +42,8 @@ def _match(path: str, patterns: tuple[str, ...]) -> bool:
 
 def level(path: str) -> str:
     path = path.removeprefix("./")
+    if path == QUEUE_POLICY:
+        return "ordinary"
     if _match(path, OWNER_PATHS):
         return "owner"
     if path.split("/", 1)[0] in PROTECTED_DIRS or _match(path, PROTECTED_EXTRA):
@@ -93,17 +74,55 @@ def classify(paths: list[str], versions: tuple[str | None, str | None] | None = 
     files = {p: level(p) for p in sorted(set(paths))}
     overall = max(files.values(), key=LEVELS.index)
     # 00§5.2#2@1.3：改了受保护包就要在同一提交内加版本号，PROTECTED_SHA256SUMS 才对得上号。
-    touched = any(p.removeprefix("./").split("/", 1)[0] in PROTECTED_DIRS for p in files)
-    missing = touched and VERSION_FILE not in {p.removeprefix("./") for p in files}
-    if touched and not missing and versions is not None:
-        missing = not bumped(*versions)
+    protected = {p.removeprefix("./") for p, v in files.items() if v == "protected"}
+    touched = bool(protected.difference(PROTECTED_EXTRA))
+    missing = touched and (VERSION_FILE not in protected
+                           or versions is not None and not bumped(*versions))
     return dict(level=overall, files=files, version_bump_missing=missing)
 
 
 def changed(base: str, head: str) -> list[str]:
-    out = subprocess.run(["git", "diff", "--name-status", "--no-renames", f"{base}...{head}"],
-                         check=True, capture_output=True, text=True).stdout
-    return [line.split("\t", 1)[1] for line in out.splitlines() if "\t" in line]
+    return list(_changes(base, head))
+
+
+def _changes(base: str, head: str) -> dict[str, list[str]]:
+    # 不合并改名，保留文件模式和两端对象。NUL 分隔避免带中文、制表符的路径被 Git 转义。
+    raw = subprocess.check_output(["git", "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
+                                   f"{base}...{head}"]).split(b"\0")[:-1]
+    return {path.decode(): meta[1:].decode().split() for meta, path in zip(raw[::2], raw[1::2], strict=True)}
+
+
+def review(base: str, head: str) -> dict:
+    changes = _changes(base, head)
+    result = classify(list(changes), versions(base, head))
+    # 00§5.1：仅普通队列策略内容可调，不能用链接、移除等方式替换它。
+    if QUEUE_POLICY in changes and changes[QUEUE_POLICY][:2] != ["100644", "100644"]:
+        result["files"][QUEUE_POLICY] = "protected"
+        result["level"] = max(result["files"].values(), key=LEVELS.index)
+    if result["level"] == "protected" and not result["version_bump_missing"]:
+        result["equivalent"] = _equivalent(changes)
+    return result
+
+
+def _equivalent(changes):
+    """00§5.2：只认原有适配器说明和受保护 Python 文件的等价改写。"""
+    if VERSION_FILE not in changes or len(changes) < 2:
+        return False
+    for path, (old_mode, new_mode, old, new, status) in changes.items():
+        if status != "M" or old_mode != new_mode or old_mode not in ("100644", "100755"):
+            return False
+        if path == VERSION_FILE or (path.startswith("adapters/") and path.endswith(".md")):
+            continue
+        if path.split("/", 1)[0] not in PROTECTED_DIRS or not path.endswith(".py"):
+            return False
+        try:
+            before, after = (ast.dump(ast.parse(subprocess.check_output(["git", "cat-file", "blob", oid])))
+                             for oid in (old, new))
+        except (SyntaxError, ValueError, RecursionError):
+            return False
+        if before != after:
+            return False
+    return True
 
 
 def versions(base: str, head: str) -> tuple[str | None, str | None]:
@@ -130,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.files:
             result = classify(args.files)
         else:
-            result = classify(changed(args.base, args.head), versions(args.base, args.head))
+            result = review(args.base, args.head)
     except (ValueError, subprocess.CalledProcessError) as exc:
         print(f"merge_scope：{exc}", file=sys.stderr)
         return 2
