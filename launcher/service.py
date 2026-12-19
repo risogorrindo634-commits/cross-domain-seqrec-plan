@@ -22,6 +22,17 @@ def start_isolated(seconds):
     return time.monotonic() + seconds
 
 
+def training_only(record):
+    """00§4：在加载宿主计划前仅按签名模板识别训练范围，未知用途不得回落到评测路径。"""
+    template = record.get("template", {})
+    if "training_only" not in template:
+        return False
+    if (record.get("schema_version") not in ("m9-intake-v2", "m9-campaign-v2")
+            or template["training_only"] != "pwm-yambda-v1"):
+        raise core.LaunchError("00§4：未知训练范围或资源池版本")
+    return True
+
+
 def visible_truth(paths):
     return any(os.access(paths[k], bit) for k in ("truth", "vault") for bit in (os.R_OK, os.X_OK))
 
@@ -131,7 +142,10 @@ def main():
             wait_for(args.authority, args.deadline)
         record = verify(args.approval, args.authority, args.key, args.issuer_uid)
         pool = record.get("schema_version") == "m9-campaign-v2"
-        if not pool or (args.schedule and not args.close):
+        if training_only(record):
+            if args.eval_socket is not None or args.eval_uid is not None:
+                raise core.LaunchError("00§4、01§8：训练内研究禁止接入评测端")
+        elif not pool or (args.schedule and not args.close):
             if (not args.eval_socket or not args.eval_uid or args.eval_uid <= 0
                     or args.eval_uid in (args.issuer_uid, os.geteuid())):
                 raise core.LaunchError("00§4：评测、签发与执行身份须分离")

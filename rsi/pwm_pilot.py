@@ -20,8 +20,9 @@ CHANGES = {
 
 def variants():
     """将 P0 的组数、状态来源和跨期通路，以及 P1 的逐列卷积分开改动。"""
+    # 03 §4.1：346 列、批量 512 的独立算子核对见 doc/pwm/ascend.md。宽表仍可显式分块。
     base = dict(d_model=64, n_heads=4, d_col=8, n_layers=1, enc_layers=1, n_bins=8,
-                column_chunks=8, recompute_chunks=True, dropout=0.3, use_shortcut=False,
+                column_chunks=1, recompute_chunks=False, dropout=0.3, use_shortcut=False,
                 input_layer="columns", pwm="factored", pwm_state=True,
                 pwm_causal=True, pwm_grouping="semantic")
     return {"pwm_base": base, **{arm: {**base, key: value} for arm, (key, value) in CHANGES.items()}}

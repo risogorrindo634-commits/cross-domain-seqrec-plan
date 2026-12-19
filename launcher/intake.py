@@ -54,7 +54,8 @@ def _draft(spec, out, *, deadline=0):
 
     fields(spec, "schema_version source anchors paths planner_sha256 key_sha256 budget workers template")
     fields(spec["paths"], "code planner trust state inbox work")
-    fields(spec["template"], "round_id max_card_hours expires memory_bytes site")
+    pilot = service.training_only(spec)
+    fields(spec["template"], "round_id max_card_hours expires memory_bytes site" + (" training_only" if pilot else ""))
     fields(spec["template"]["site"], "runtime bwrap bwrap_sha256 dev proc env seconds")
     pool = spec["schema_version"] == "m9-intake-v2"
     require(pool or spec["schema_version"] == "m9-intake-v1", "00§5：准备计划版本不符")
@@ -73,9 +74,13 @@ def _draft(spec, out, *, deadline=0):
     root = out / "snapshot"
     settings = dict(code=paths["code"], round_id=identifier(template["round_id"]),
                     max_card_hours=template["max_card_hours"])
-    frozen = freeze.freeze(source, root, spec["anchors"], settings)
-    paths.update(views=root / "views", truth=root / "truth", vault=root / "vault",
-                 catalog=root / "catalog.json", evidence=root / "evidence.json")
+    if pilot:
+        # 01§8：两条路径只作跨身份的拒读探针，不能替换成空目录冒充隔离。
+        require(isinstance(source, dict) and not service.visible_truth(source),
+                "00§4、01§8：训练内准备端只读已投影的训练交付，拒绝可见真值")
+    frozen = freeze.freeze(source, root, spec["anchors"], settings, training_only=pilot)
+    paths.update(views=root / "views", catalog=root / "catalog.json", evidence=root / "evidence.json",
+                 **{k: Path(source[k]) if pilot else root / k for k in ("truth", "vault")})
     _publish(out / "freeze.json", dict(**frozen, **release, anchors=spec["anchors"]))
     workers = []
     for worker in spec["workers"]:
@@ -132,7 +137,7 @@ def prepare(args):
     service.wait_for(args.review, deadline, expires=draft["template"]["expires"])
     require(_trusted(args.review) == (stamp + "\n").encode(), "00§5：复核未确认本次数据和授权范围")
     service.planner(Path(spec["paths"]["planner"]), spec["planner_sha256"])
-    if waiting or draft["schema_version"] == "m9-campaign-v1":
+    if waiting or draft["schema_version"] == "m9-campaign-v1" or service.training_only(draft):
         require(digest(_draft(spec, out)) == stamp, "00§5：复核期间材料改变")
     require(raw == _trusted(args.spec), "00§5：复核期间材料改变")
     _publish(out / "reviewed.json", draft)
@@ -158,6 +163,8 @@ def issue(args):
             or type(template["expires"]) is not int or template["expires"] <= time.time()
             or service.visible_truth(draft["paths"])):
         raise core.LaunchError("00§4、03§4：审批无效、过期或签发端可访问评测数据")
+    if service.training_only(draft) and draft["template"].get("truth_sha256") != {}:
+        raise core.LaunchError("01§8：训练内交付不能含真值快照")
     secret = service.private_key(args.authority)
     if hashlib.sha256(secret).hexdigest() == draft["key_sha256"]:
         raise core.LaunchError("00§4：审批和回执密钥须独立")

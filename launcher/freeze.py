@@ -1,4 +1,4 @@
-"""00§5.1、01§8：仅在受保护准备端冻结已构建的七个开发面板，不解码独立标签库。"""
+"""00§5.1、01§8：受保护准备端按范围冻结七窗开发面板或仅五窗训练投影，不解码独立标签库。"""
 
 import os
 from pathlib import Path
@@ -44,17 +44,20 @@ def sources(value):
     return {"legacy": plain(Path(value))}
 
 
-def _build(source, root, names):
+def _build(source, root, names, *, training_only=False):
     schedule = [(role, end, aliases) for role, group in taste.DEVELOPMENT.items() for end, aliases in group.items()]
+    if training_only:
+        require("export" in source, "01§8：训练内研究仅接受显式投影")
+        schedule = [item for item in schedule if item[0] == "train"]
     # 校验全部名字在任何面板访问之前。禁止从父目录发现测试、备用或锁定锚点。
     require(isinstance(names, list) and len(names) == len(schedule)
             and all(name in (*aliases, f"W{end}") for name, (_, end, aliases) in zip(names, schedule)),
-            "01§2.1、02§5：限七个有序开发窗")
+            "01§2.1、02§5：须为批准的有序开发窗")
     split = "export" in source
     export = source["export" if split else "legacy"]
     vault_root = source["vault"] if split else export / "vault"
     _copy(export / ("coverage.json" if split else "evidence.json"), root / "evidence.json")
-    if split:
+    if split and not training_only:
         require({p.name for p in (export / "views").iterdir()} == set(names)
                 and all({p.name for p in source[k].iterdir()} == set(names[-2:]) for k in ("truth", "vault")),
                 "01§4：交付窗口与批准范围不一致")
@@ -103,26 +106,41 @@ def _build(source, root, names):
                          eval_users_sha256=None if training else ParquetSource(view).eval_users_sha256(round_jobs.TASK)))
     catalog = dict(evidence_sha256=digest(evidence), views=rows)
     if split:
-        require(digest(read(plain(export / "catalog.json"))) == digest(catalog),
-                "01§10：交付清单与七窗重建结果不符")
+        origin = read(plain(export / "catalog.json"))
+        if training_only:
+            # 01§8：允许复用原开发交付的公开清单。只按五个事先校验的名字打开投影。
+            fields(origin, "evidence_sha256 views")
+            require(isinstance(origin["views"], list) and len(origin["views"]) in (5, 7),
+                    "01§10：训练侧来源清单长度不符")
+            origin = dict(origin, views=origin["views"][:5])
+        require(digest(origin) == digest(catalog), "01§10：交付清单与重建结果不符")
     save(root / "catalog.json", catalog)
     save(root / "snapshots.json", truth)
 
 
-def inspect(root, settings):
+def inspect(root, settings, *, training_only=False):
     """按正式执行端相同的检查重建范围。投递前重新核对，不能只看旧摘要。"""
     paths = {k: root / k for k in ("views", "truth", "vault")}
     catalog = read(root / "catalog.json")
     truth = read(root / "snapshots.json")
-    graph = study.build(**settings, views=paths["views"], evidence=read(root / "evidence.json"), catalog=catalog)
-    round_jobs.preflight_inputs(paths, catalog["views"], truth)
+    options = dict(**settings, views=paths["views"], evidence=read(root / "evidence.json"), catalog=catalog)
+    if training_only:
+        from launcher import pwm_training
+        require(truth == {} and not any(os.path.lexists(root / k) for k in ("truth", "vault")),
+                "01§8：训练内快照禁止附带真值")
+        graph = pwm_training.build(**options)
+    else:
+        graph = study.build(**options)
+        round_jobs.preflight_inputs(paths, catalog["views"], truth)
     return dict(study_sha256=graph["study_sha256"], truth_sha256=truth)
 
 
-def freeze(source, root, names, settings):
+def freeze(source, root, names, settings, *, training_only=False):
     """原子发布只读候选。新版本使用新目录，旧版本只能复验。"""
     source, root = sources(source), plain(root)
     guard.disjoint(*source.values(), root)
+    if training_only:
+        require("export" in source, "01§8：禁止从原始面板准备训练内快照")
     origin = str(source["legacy"]) if "legacy" in source else {k: str(v) for k, v in source.items()}
     with core.locked_directory(root.parent) as fd:
         if root.exists():
@@ -130,12 +148,12 @@ def freeze(source, root, names, settings):
                         for p in [root, *root.rglob("*")]), "01§10：已冻结目录出现写权限或链接")
             require(read(root / "origin.json") == dict(source=origin, anchors=names),
                     "01§10：不能在同一位置切换来源或窗口")
-            return inspect(root, settings)
+            return inspect(root, settings, training_only=training_only)
         with tempfile.TemporaryDirectory(dir=root.parent) as temp:
             staging = Path(temp) / "candidate"
-            _build(source, staging, names)
+            _build(source, staging, names, training_only=training_only)
             save(staging / "origin.json", dict(source=origin, anchors=names))
-            result = inspect(staging, settings)
+            result = inspect(staging, settings, training_only=training_only)
             for path in staging.rglob("*"):
                 path.chmod(0o550 if path.is_dir() else 0o440)
             # 跨目录 rename 需要对被移动目录有写权限。发布前仅准备账号可访问。

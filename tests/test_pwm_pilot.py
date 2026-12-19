@@ -45,6 +45,7 @@ def test_one_factor_at_a_time():
     variants = pwm_pilot.variants()
     base = variants.pop("pwm_base")
     assert base["pwm_causal"] and base["pwm_state"] and not base["use_shortcut"]
+    assert base["column_chunks"] == 1 and base["recompute_chunks"] is False
     assert (base["pwm"], base["pwm_grouping"], base["enc_layers"]) == ("factored", "semantic", 1)
     assert variants.keys() == pwm_pilot.CHANGES.keys()
     for name, planned in pwm_pilot.CHANGES.items():
@@ -87,7 +88,7 @@ def test_pair_preserves_original_except_for_training_cache():
         assert schema.digest(source) == pwm_pilot.BASELINES[arm]
     proposed = pwm_pilot.outline(configs)
     assert proposed["goal_sha256"] == "1f900dbee9c46afac031fb244c747fa2d90fee3d4a8d724881766003bd9e30af"
-    assert proposed["classes_sha256"] == "ddb1f501f2d20e318ea5cc5537b322f3a49bb5c6be915d9bd9e7e6e60edd705a"
+    assert proposed["classes_sha256"] == "23f228ca4ec4bb089cc065bb5e324fabaaf9cdfec1f4c86efa03bb298b08fe00"
     configs["pwm_mean"]["model"]["pwm_causal"] = False
     assert pwm_pilot.outline(configs)["classes_sha256"] != proposed["classes_sha256"]
     with pytest.raises(schema.Blocked, match="顺序"):

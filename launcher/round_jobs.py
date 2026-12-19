@@ -22,6 +22,11 @@ def preflight_inputs(paths, rows, truth):
     require([(r["role"], r["feature_end"]) for r in rows]
             == [(role, end) for role, ends in taste.DEVELOPMENT.items() for end in ends],
             "01§2.1、02§5：须按顺序提供五个训练窗和两个判定窗", "PREMISE_FAILED")
+    _check_inputs(paths, rows, truth)
+
+
+def _check_inputs(paths, rows, truth):
+    """01§8：角色和窗口先由各路线限定。按所给的每个角色重新核对可读文件。"""
     try:
         fingerprints = set()
         for row in rows:
@@ -41,7 +46,7 @@ def preflight_inputs(paths, rows, truth):
             else:
                 check_snapshot(plain(paths["truth"] / anchor), plain(paths["vault"] / anchor), TASK,
                                truth[anchor], view, row["view_sha256"], row["eval_users_sha256"])
-        require(len(fingerprints) == 1, "01§9：首轮七窗的结构或冻结坐标不一致", "PREMISE_FAILED")
+        require(len(fingerprints) == 1, "01§9：各窗的结构或冻结坐标不一致", "PREMISE_FAILED")
     except Blocked:
         raise
     except (OSError, TypeError, ValueError, KeyError, core.LaunchError) as exc:
@@ -53,9 +58,17 @@ def request(ctx, job):
     paths = ctx.paths
     train = job["role"] == "train"
     directory = paths["state"]
+    registry = directory / "registry"
+    if getattr(ctx, "training_only", False):
+        from launcher import pwm_training
+        pwm_training.check_job(ctx, job)
+        # 03§4.2：跨主机不能依赖共享盘的本机追加锁。一个指纹独占一个登记目录。
+        registry = registry / job["fingerprint"]
     recipe = parent = None
     if train:
-        rows = ctx.settings["catalog"]["views"][:-2]
+        rows = ctx.settings["catalog"]["views"]
+        if not getattr(ctx, "training_only", False):
+            rows = rows[:-2]
         panels = [plain(paths["views"] / r["anchor"]) for r in rows]
         recipes = paths["code"] / "recipes"
         if job["backend"] == "cpu":
@@ -66,7 +79,9 @@ def request(ctx, job):
         elif getattr(ctx, "pair", None):
             # 04§4：仅落盘独立端从已签反馈重建的配方，不能让宿主传入路径或覆盖上轮。
             params = ctx.pair[job["arm"]]
-            recipe = directory / "recipes" / (job["recipe_sha256"] + ".json")
+            # 同一配方的三个种子能跨机同时启动。独立文件避免并发创建时临时硬链接相互干扰。
+            name = job["fingerprint"] if getattr(ctx, "training_only", False) else job["recipe_sha256"]
+            recipe = directory / "recipes" / (name + ".json")
             save(recipe, params)
         else:
             recipe = recipes / (job["arm"] + ".json")
@@ -84,7 +99,7 @@ def request(ctx, job):
         require(checked[panel] == required, "01§10：冻结视图漂移")
     return core.LaunchRequest(role=job["role"], task=TASK, panels=panels, formal=True,
                               out=directory / "outputs" / job["fingerprint"], key=ctx.key,
-                              registry=directory / "registry", seed=job["seed"] if train else None,
+                              registry=registry, seed=job["seed"] if train else None,
                               recipe=recipe, model=parent, question_id=job["fingerprint"],
                               extra_args=["--quiet"] + (["--require-npu"] if job["backend"] == "npu" else []))
 
@@ -104,6 +119,9 @@ def inspect(ctx, job):
             and log["role"] == job["role"] and log["task"] == report["task"] == TASK
             and report["device"].split(":")[0] == job["backend"]
             and log["devices"] == int(job["backend"] == "npu"), "03§1.1：签名记录与任务不符")
+    if getattr(ctx, "training_only", False):
+        from launcher import pwm_training
+        pwm_training.check_trial(req.registry, log)
     if job["role"] == "train":
         require(log["self_report"] == dict(checked=True, undeclared=[], not_mounted=[])
                 and log["seed"] == report["seed"] == job["seed"]

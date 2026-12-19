@@ -133,6 +133,7 @@ def handle(record, request, files, directory):
     from rsi.recorded import valid_hash
     from rsi.schema import plain, decode, save
 
+    _check(not service.training_only(record))
     template = record.get("template", record)
     _check(request["approval"] == core.record_digest(record) and template["expires"] > time.time())
     paths = {k: plain(Path(record["paths"][k])) for k in ("truth", "vault", "views", "catalog")}
@@ -184,6 +185,7 @@ def main():
     service.wait_for(args.approval, deadline)
     service.wait_for(args.authority, deadline)
     record = service.approved(args.approval, args.authority, args.issuer_uid)
+    _check(not service.training_only(record))
     if record["schema_version"] == "m9-campaign-v2":
         _check(record["workers"][0]["host"] == os.uname().nodename)
     service.load_planner(record)
