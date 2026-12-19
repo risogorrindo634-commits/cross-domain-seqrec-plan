@@ -62,6 +62,51 @@ def _group_ids(plan: ColumnPlan, mode: str) -> tuple[int, ...]:
     return tuple(mapping[key] for key in plan.token_names)
 
 
+class _WindowEmbedding(nn.Module):
+    """01 §6、§9：相邻两个不重叠窗口，每个数值列独立映射到原令牌空间。"""
+
+    def __init__(self, plan: ColumnPlan, cfg: ModelConfig):
+        super().__init__()
+        self.mode = cfg.pwm_window
+        self.span = cfg.pwm_span
+        if plan.n_numeric < 1 or plan.n_periods <= self.span:
+            raise ModelError("01 §6、04 §4：分窗对照需要数值列，且至少能看到上一个窗口的一期")
+        lag = torch.arange(plan.n_periods)
+        age = lag[:, None] - lag[None, :]
+        self.register_buffer("recent", ((age >= 0) & (age < self.span)).float(), persistent=False)
+        # 零初始化使新增路径首次前向等于父项，也不额外消耗父项的初始化随机数。
+        # 矩阵按 _layout 后的列序索引。三个模式的每列容量、可见截止和缺席处理相同。
+        self.weight = nn.Parameter(torch.zeros(plan.n_numeric, 4, cfg.d_col))
+
+    def features(self, values, present):
+        """输入是按训练期位置标准化的数值。变化量描述标准化值，不能解释成原始播放降幅。"""
+        # 01 §9：每一行只读截至当期的 span 个位置。前窗取完整结果向后移，不循环回绕。
+        # 观察数是独立输入。全缺席与真实全零即使均值相同，也具有不同覆盖率。
+        visible = present > 0
+        data = torch.where(visible, values.clamp(-8.0, 8.0), 0.0)
+        sums = self.recent @ torch.cat((data, visible.to(data.dtype)), dim=-1)
+        counts = sums[..., -1:]
+        mean = sums[..., :-1] / counts.clamp_min(1.0)
+        coverage = (counts / self.span).expand_as(mean)
+
+        def previous(x):
+            return torch.cat((torch.zeros_like(x[:, :self.span]), x[:, :-self.span]), dim=1)
+
+        older, past = previous(mean), previous(coverage)
+        signal = older
+        if self.mode != "level":
+            change = mean - older
+            if self.mode == "relative":
+                change = change / (1.0 + mean.abs() + older.abs())
+            # 缺一侧就不能算变动。三臂都保留相同的可见水平，不把失访解释成下降。
+            signal = torch.where((coverage > 0) & (past > 0), change, older)
+        return torch.stack((mean, signal, coverage, past), dim=-1)
+
+    def forward(self, normalized, present, sl):
+        features = self.features(normalized[..., sl], present)
+        return torch.einsum("bpcf,cfd->bpcd", features, self.weight[sl])
+
+
 class PwmMixer(DomainMixer):
     """保留到同期注意力之前的组令牌，形状为 (B, P, G, D)。"""
 
@@ -92,6 +137,7 @@ class PwmMixer(DomainMixer):
         self.cell = nn.Sequential(nn.Linear(cfg.d_col, cfg.d_col), nn.GELU())
         self.out = nn.Linear(cfg.d_col, cfg.d_model)
         self.presence = nn.Linear(1, cfg.d_model, bias=False)
+        self.window = _WindowEmbedding(self.plan, cfg) if cfg.pwm_span else None
         # 保存结构摘要。不把物理顺序保存成可覆盖本地输入索引的权重。
         self.register_buffer("signature", torch.tensor(list(bytes.fromhex(recipe_sha256(self.audit()))),
                                                        dtype=torch.uint8))
@@ -105,6 +151,8 @@ class PwmMixer(DomainMixer):
         # 03 §1：两种选择不改变权重形状。仅凭形状会把不同实验互相加载。
         if c.pwm_bridge_mean or c.pwm_readout_mean:
             record.update(version=2, bridge_mean=c.pwm_bridge_mean, readout_mean=c.pwm_readout_mean)
+        if c.pwm_span:
+            record.update(version=3, window=c.pwm_window, span=c.pwm_span)
         return record
 
     def numeric(self, x: torch.Tensor) -> torch.Tensor:
@@ -130,6 +178,13 @@ class PwmMixer(DomainMixer):
 
     def _part(self, enc, batch, normalized, edges, sl):
         x = enc.tokens(batch, normalized, edges, sl)
+        if self.window is not None and sl.start < self.plan.n_numeric:
+            # 01 §10：分块可能跨越数值与枚举边界。枚举和历史标签保持原来的可见性和编码。
+            end = min(sl.stop, self.plan.n_numeric)
+            correction = self.window(normalized, batch.present, slice(sl.start, end))
+            length = end - sl.start
+            updated = x[:, :, :length] + correction
+            x = updated if end == sl.stop else torch.cat((updated, x[:, :, length:]), dim=2)
         tokens = self.cell(x + group_lookup(self.types, self.kinds[sl]))
         return group_sum(tokens, self.ids[sl], self.groups)
 

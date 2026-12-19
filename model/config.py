@@ -125,6 +125,9 @@ class ModelConfig:
     #: 04 §2：保留 STATE 的位置和参数，分别改变跨周消息和末端读出的来源。
     pwm_bridge_mean: bool = False
     pwm_readout_mean: bool = False
+    #: 04 §4：比较逐列相邻窗口的水平、差或有界差，默认关闭以沿用已有结构。
+    pwm_window: str = "off"
+    pwm_span: int = 0
 
     def __post_init__(self) -> None:
         if (self.pwm not in ("off", "block", "factored", "local")
@@ -132,6 +135,11 @@ class ModelConfig:
                 or type(self.pwm_state) is not bool or type(self.pwm_causal) is not bool
                 or type(self.pwm_bridge_mean) is not bool or type(self.pwm_readout_mean) is not bool):
             raise ConfigError("03 §1：PWM 的跨期通道、分组或布尔开关无效")
+        if (self.pwm_window not in ("off", "level", "delta", "relative")
+                or type(self.pwm_span) is not int or self.pwm_span < 0
+                or (self.pwm_window == "off") != (self.pwm_span == 0)
+                or (self.pwm_span and (self.pwm != "factored" or not self.pwm_causal))):
+            raise ConfigError("04 §4：相邻分窗需要因果分解骨干和正整数窗宽，关闭时窗宽为零")
         if (self.pwm_bridge_mean or self.pwm_readout_mean) and (
                 not self.pwm_state or self.pwm not in ("factored", "local")):
             raise ConfigError("04 §2：分离组均值的传递与读出须保留 STATE，且使用分解或同期通道")
@@ -165,6 +173,9 @@ class ModelConfig:
         if self.first_week == "off":
             # 旧配方、省略此字段的权重继续沿用原先摘要。
             out.pop("first_week")
+        if self.pwm_window == "off":
+            out.pop("pwm_window")
+            out.pop("pwm_span")
         for key in ("pwm_bridge_mean", "pwm_readout_mean"):
             if not out[key]:
                 out.pop(key)
