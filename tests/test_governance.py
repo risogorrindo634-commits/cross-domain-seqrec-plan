@@ -1,10 +1,12 @@
 """00§4、§5.2：审计身份、回执和管理员一次性设置。只用内存与替身，不访问 GitHub。"""
 
 import json
+import os
 from pathlib import Path
 import runpy
 import shutil
 import subprocess
+import textwrap
 
 import pytest
 
@@ -46,41 +48,99 @@ def test_no_github_review_grant():
     assert 'git merge-base --is-ancestor "$BASE_SHA" "$HEAD_SHA"' in flow
 
 
-@pytest.mark.parametrize("outdated", [False, True])
-def test_setup_no_review_keeps_status_checks(tmp_path, outdated):
-    # 只模拟 REST 返回值。旧工作流还在线时必须在第一个写请求前退出。
+def _fake_cli(tmp_path, program, **overrides):
+    gh = tmp_path / "gh"
+    gh.write_text("#!/bin/bash\nset -eu\n" + program)
+    gh.chmod(0o700)
+    return dict(os.environ, PATH=str(tmp_path)+os.pathsep+os.environ["PATH"], STUB=str(tmp_path), **overrides)
+
+
+@pytest.mark.parametrize("case", ["ok", "old", "wrong_app", "voting", "moved"])
+def test_setup_no_review_keeps_status_checks(tmp_path, case):
+    # 只模拟 REST 返回值。主干未安装或检查来源不符时，不能撤销旧审批票。
     if not all(shutil.which(tool) for tool in ("bash", "jq", "git")):
-        # 在纯 Python 环境仍验证设置文件，不请求额外依赖。
         script = (GITHUB/"setup-governance.sh").read_text()
         assert '"required_approving_review_count": 0' in script and '"require_last_push_approval": false' in script
         return
-    import os
-    gh = tmp_path / "gh"
-    gh.write_text("""#!/bin/bash
-set -eu
+    env = _fake_cli(tmp_path, r"""
 case "$2" in
-  */git/ref/heads/main) echo abc ;;
+  */git/ref/heads/main)
+    if [[ "$CASE" == moved && -f "$STUB/settings" ]]; then echo def; else echo abc; fi ;;
   */contents/*)
     file=${2#*/contents/}
-    if [[ "$OLD" = yes ]]; then echo old; else git hash-object "${file%%[?]*}"; fi ;;
+    if [[ "$CASE" == old ]]; then echo old; else git hash-object "${file%%[?]*}"; fi ;;
   */check-runs*) echo 123 ;;
-  -X) echo "$@" >> "$STUB/calls"; if [[ "$4" == */protection ]]; then cat > "$STUB/settings"; fi ;;
-  */protection) cat "$STUB/settings" ;;
+  */protection)
+    echo '{"required_pull_request_reviews":{"required_approving_review_count":1},
+      "required_conversation_resolution":{"enabled":true},
+      "required_status_checks":{"checks":[{"context":"audit","app_id":null},
+        {"context":"checks","app_id":123},{"context":"extra","app_id":456}]}}' ;;
+  -X)
+    echo "$@" >> "$STUB/calls"
+    case "$3:$4" in
+      PATCH:*/required_status_checks) cat > "$STUB/settings" ;;
+      PATCH:*/required_pull_request_reviews) cat > "$STUB/reviews" ;;
+      PUT:*/actions/permissions/workflow) ;;
+      *) exit 5 ;;
+    esac ;;
+  */required_status_checks)
+    if [[ "$CASE" == wrong_app ]]; then sed 's/123/321/g' "$STUB/settings"; else cat "$STUB/settings"; fi ;;
+  */required_pull_request_reviews) cat "$STUB/reviews" ;;
+  */actions/permissions/workflow)
+    if [[ "$CASE" == voting ]]; then echo '{}'
+    else echo '{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}'; fi ;;
   *) exit 3 ;;
 esac
-""")
-    gh.chmod(0o700)
-    env = dict(os.environ, PATH=str(tmp_path)+os.pathsep+os.environ["PATH"], STUB=str(tmp_path),
-               OLD="yes" if outdated else "no")
+""", CASE=case)
     run = subprocess.run(["bash",str(GITHUB/"setup-governance.sh"),"owner/repo"],cwd=ROOT,env=env,capture_output=True)
-    if outdated:
-        assert run.returncode and not (tmp_path/"calls").exists()
+    if case != "ok":
+        assert run.returncode and not (tmp_path/"reviews").exists()
+        if case == "old":
+            assert not (tmp_path/"calls").exists()
         return
     assert run.returncode == 0, run.stderr
-    doc = json.loads((tmp_path/"settings").read_bytes())
-    assert doc["required_pull_request_reviews"]["required_approving_review_count"] == 0
-    assert doc["required_pull_request_reviews"]["require_last_push_approval"] is False
-    assert doc["required_status_checks"] == dict(strict=True,checks=[
-        dict(context="checks",app_id=123),dict(context="audit-v2",app_id=123)])
-    assert doc["required_conversation_resolution"] and not doc["allow_force_pushes"] and not doc["allow_deletions"]
+    assert json.loads((tmp_path/"reviews").read_bytes()) == dict(
+        required_approving_review_count=0, require_last_push_approval=False)
+    assert json.loads((tmp_path/"settings").read_bytes()) == dict(strict=True,checks=[
+        dict(context="extra",app_id=456), dict(context="checks",app_id=123),dict(context="audit-v2",app_id=123)])
     assert "can_approve_pull_request_reviews=false" in (tmp_path/"calls").read_text()
+
+
+@pytest.mark.parametrize("level,case,expected", [
+    ("ordinary","none","success"), ("equivalent","none","success"), ("protected","none","pending"),
+    ("protected","ok","success"), ("protected","wrong","pending"), ("protected","refused","failure"),
+    ("version","ok","failure"), ("owner","ok","failure"), ("ordinary","old",None),
+    ("protected","draft",None), ("equivalent","moved",None),
+])
+def test_workflow_status(tmp_path, level, case, expected):
+    # 从实际工作流取发布状态的步骤。服务的结果只对目标基线、PR 和当前头提交有效。
+    flow = (GITHUB/"workflows/audit.yml").read_text()
+    step = textwrap.dedent(flow.rsplit("        run: |\n", 1)[1])
+    if not all(shutil.which(tool) for tool in ("bash", "jq", "python3")):
+        assert "case" in step and "audit_receipt.py" in step and ".draft | not" in step
+        return
+    base, head = "a"*40, "b"*40
+    pull = dict(state="open",draft=case=="draft",user=dict(id=7),
+                base=dict(ref="main",sha="c"*40 if case=="moved" else base),
+                head=dict(sha="d"*40 if case=="old" else head))
+    (tmp_path/"pr").write_text(json.dumps(pull))
+    receipt = mark("failure" if case=="refused" else "success",actor=8 if case=="wrong" else 51)
+    (tmp_path/"pages").write_text(json.dumps([[], [receipt]] if case!="none" else [[]]))
+    env = _fake_cli(tmp_path, r"""
+case "$2" in
+  repos/test/repo/pulls/7) cat "$STUB/pr" ;;
+  --paginate)
+    test "$3" = --slurp
+    test "$4" = "repos/test/repo/commits/$HEAD_SHA/statuses?per_page=100"
+    cat "$STUB/pages" ;;
+  repos/test/repo/statuses/"$HEAD_SHA") echo "$@" > "$STUB/status" ;;
+  *) exit 3 ;;
+esac
+""",GITHUB_REPOSITORY="test/repo",PR="7",BASE_SHA=base,HEAD_SHA=head,LEVEL=level,AUDITOR="51")
+    run = subprocess.run(["bash", "-c", step], cwd=ROOT, env=env, capture_output=True)
+    status = tmp_path / "status"
+    if expected is None:
+        assert run.returncode and not status.exists()
+    else:
+        assert run.returncode == 0, run.stderr
+        assert "context=audit-v2 -f state=" + expected in status.read_text()

@@ -13,10 +13,6 @@ env:
   BASE_SHA: ${{ github.sha }}
   AUDITOR: ${{ vars.PANEL_AUDITOR_ID }}
 
-concurrency:
-  group: audit-v2-${{ github.event.workflow_run.head_sha || github.event.sha }}
-  cancel-in-progress: false
-
 jobs:
   scope:
     if: >-
@@ -64,6 +60,10 @@ jobs:
 
   audit:
     needs: scope
+    # 仅串行化会写结果的同一头提交。无关状态事件不能挤掉等待中的回执。
+    concurrency:
+      group: audit-v2-${{ github.event.workflow_run.head_sha || github.event.sha }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read

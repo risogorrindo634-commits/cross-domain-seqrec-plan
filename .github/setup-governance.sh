@@ -8,7 +8,7 @@ api="repos/$repo"
 
 # 旧 audit 对受保护改动只做分级。确认线上已换成新实现，禁止单独撤票后沿用旧绿灯。
 main="$(gh api "$api/git/ref/heads/main" --jq '.object.sha')"
-for path in .github/workflows/audit.yml .github/audit_receipt.py tools/merge_scope.py; do
+for path in .github/setup-governance.sh .github/workflows/{checks,audit}.yml .github/audit_receipt.py tools/merge_scope.py; do
   test "$(git hash-object "$base_dir/../$path")" = "$(gh api "$api/contents/$path?ref=$main" --jq .sha)" ||
     { echo "00§5.2　主干与受审实现不匹配，未修改设置" >&2; exit 1; }
 done
@@ -17,31 +17,31 @@ done
 app="$(gh api "$api/commits/$main/check-runs?check_name=checks" \
   --jq '[.check_runs[] | select(.app.slug == "github-actions") | .app.id] | unique | if length==1 then .[0] else empty end')"
 [[ "$app" =~ ^[1-9][0-9]*$ ]]
-gh api -X PATCH "$api" -F allow_auto_merge=true -F delete_branch_on_merge=true --silent
-gh api -X PUT "$api/branches/main/protection" --input - --silent <<JSON
-{
-  "required_status_checks": {
-    "strict": true,
-    "checks": [{"context":"checks","app_id":$app},{"context":"audit-v2","app_id":$app}]
-  },
-  "enforce_admins": false,
-  "required_pull_request_reviews": {
-    "required_approving_review_count": 0,
-    "dismiss_stale_reviews": true,
-    "require_last_push_approval": false
-  },
-  "restrictions": null,
-  "allow_force_pushes": false,
-  "allow_deletions": false,
-  "required_conversation_resolution": true
+# 只更新两组规则，不覆盖仓库原有的限制或其他必需检查。旧审批票最后撤销。
+rules="$api/branches/main/protection"
+target="$(gh api "$rules" | jq -ce --argjson app "$app" '
+  select(.required_pull_request_reviews and .required_conversation_resolution.enabled) |
+  .required_status_checks.checks |
+  map(select(.context != "checks" and .context != "audit" and .context != "audit-v2")
+      | {context,app_id:(.app_id // -1)}) +
+  [{context:"checks",app_id:$app},{context:"audit-v2",app_id:$app}] |
+  {strict:true,checks:.}')"
+verify_checks() {
+  gh api "$rules/required_status_checks" | jq -e --argjson target "$target" '
+    .strict and ((.checks | map({context,app_id:(.app_id // -1)}) | sort_by(.context)) ==
+                 ($target.checks | sort_by(.context)))' >/dev/null
 }
-JSON
+gh api -X PATCH "$rules/required_status_checks" --input - --silent <<< "$target"
+verify_checks
 gh api -X PUT "$api/actions/permissions/workflow" \
   -f default_workflow_permissions=read -F can_approve_pull_request_reviews=false --silent
-
-gh api "$api/branches/main/protection" | jq -e --argjson app "$app" '
-  .required_pull_request_reviews.required_approving_review_count == 0 and
-  .required_pull_request_reviews.require_last_push_approval == false and
-  .required_status_checks.strict and
-  ([.required_status_checks.checks[] | select(.app_id==$app) | .context] | sort) == ["audit-v2","checks"]'
-echo "已保留 PR 和两项自动检查，取消强制投票。"
+gh api "$api/actions/permissions/workflow" | jq -e '
+  .default_workflow_permissions == "read" and .can_approve_pull_request_reviews == false' >/dev/null
+test "$main" = "$(gh api "$api/git/ref/heads/main" --jq '.object.sha')"
+gh api -X PATCH "$rules/required_pull_request_reviews" --input - --silent <<'JSON'
+{"required_approving_review_count": 0, "require_last_push_approval": false}
+JSON
+verify_checks
+gh api "$rules/required_pull_request_reviews" | jq -e '
+  .required_approving_review_count == 0 and .require_last_push_approval == false' >/dev/null
+echo "已保留 PR 和必需检查，取消强制投票。"
