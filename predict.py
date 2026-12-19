@@ -99,7 +99,7 @@ def _score_neural(args, cfg, ledger, meta, data_usage):
     check_session(meta, args.task, cfg.behavior)
     check_listens(meta, args.task, cfg.listen_mode)
     check_activity(meta, args.task, cfg.activity, cfg.daily_encoder)
-    check_repertoire(meta, cfg.repertoire, cfg.direct, cfg.taste)
+    check_repertoire(meta, cfg.repertoire, cfg.direct, cfg.taste, role="inference")
     if cfg.repertoire_train_ends:
         from model.repertoire_layout import check_forecast
 
