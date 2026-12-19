@@ -34,6 +34,98 @@ def _final():
     return state
 
 
+def _pilot(verified=True):
+    """07§5：仅在测试中生成演示行，网页构建不内置成绩。"""
+    rows = []
+    for arm in pages.PILOT_ARMS:
+        for seed in pages.SEEDS:
+            row = dict(arm=arm, seed=seed, state="queued")
+            if verified:
+                row.update(state="settled", card_hours=0.1, exit_code=0, expected_steps=3,
+                           peak_bytes=512, parameters=42, val_ap=0.1, val_auc=0.6,
+                           receipt=pages.digest(pages.encode([arm, seed])))
+            rows.append(row)
+    return dict(study=pages.PILOT_STUDY, date="2026-12-19T10:30:00Z", queries=0, predictions=0,
+                verified=verified, stop=False, rows=rows)
+
+
+def test_pilot_pending_and_failed():
+    p = _pilot(False)
+    for i in range(16):
+        p["rows"][i].update(state="started" if i else "reserved")
+    pages.validate_pilot(p)
+    p["rows"][16].update(state="started")
+    with pytest.raises(ValueError, match="在途"):
+        pages.validate_pilot(p)
+    p["rows"][16].update(state="failed", card_hours=0.2, exit_code=2)
+    with pytest.raises(ValueError, match="结算"):
+        pages.validate_pilot(p)
+    p["stop"] = True
+    pages.validate_pilot(p)
+    p["rows"][0].update(val_auc=0.85)
+    with pytest.raises(ValueError, match="字段"):
+        pages.validate_pilot(p)
+
+
+@pytest.mark.parametrize("bad", [
+    lambda p: p.update(study=pages.REVIEWED),
+    lambda p: p.update(host="不可公开"),
+    lambda p: p.update(date="2026-02-30T02:40:35Z"),
+    lambda p: p.update(date="2026-12-19T10:30:00.123Z"),
+    lambda p: p.update(queries=1),
+    lambda p: p.update(predictions=False),
+    lambda p: p.update(stop=True),
+    lambda p: p.update(verified=False),
+    lambda p: p["rows"].pop(),
+    lambda p: p["rows"].reverse(),
+    lambda p: p["rows"][1].update(receipt=p["rows"][0]["receipt"]),
+    lambda p: p["rows"][0].update(receipt="模拟地址"),
+    lambda p: p["rows"][0].update(arm="pwm_unsupported"),
+    lambda p: p["rows"][0].update(user_id=99),
+    lambda p: p["rows"][0].update(seed=17.0),
+    lambda p: p["rows"][0].update(state="started"),
+    lambda p: p["rows"][0].update(state="pending"),
+    lambda p: p["rows"][0].update(state="failed"),
+    lambda p: p["rows"][0].update(exit_code=2),
+    lambda p: p["rows"][0].update(card_hours=2.5),
+    lambda p: p["rows"][0].update(card_hours=0),
+    lambda p: p["rows"][0].update(val_auc=float("nan")),
+    lambda p: p["rows"][0].update(val_ap=1.01),
+    lambda p: p["rows"][0].update(peak_bytes=None),
+    lambda p: p["rows"][0].update(parameters=23),
+    lambda p: p["rows"][0].update(expected_steps=19),
+])
+def test_pilot_rejects_scope_change_and_unverified_metrics(bad):
+    item = _pilot()
+    bad(item)
+    with pytest.raises(ValueError, match="07§"):
+        pages.validate_pilot(item)
+
+
+def test_pilot_progress_is_independent_of_cross_period(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "doc" / "research"
+    study, state, pilot = (tmp_path / n for n in ("study", "state", "pilot"))
+    study.write_bytes(pages.encode({"edition": pages.EDITION}))
+    monkeypatch.setattr(pages, "REVIEWED", pages.digest(study.read_bytes()))
+    state.write_bytes(pages.encode(_final()))
+    before = _pilot(False)
+    pilot.write_bytes(pages.encode(before))
+    a, b = tmp_path / "pending", tmp_path / "closed"
+    build_id = pages.build(root, study, state, a, pilot=pilot)
+    pilot.write_bytes(pages.encode(_pilot()))
+    assert pages.build(root, study, state, b, pilot=pilot) == build_id
+    assert pages.build(root, study, state, b, check=True, pilot=pilot) == build_id
+    with pytest.raises(ValueError, match="过期"):
+        pages.build(root, study, state, a, check=True, pilot=pilot)
+    left, right = [json.loads((folder / "latest.json").read_bytes()) for folder in (a, b)]
+    assert left.pop("pilot") == before and right.pop("pilot") == _pilot()
+    assert left == right and left["formal"] == _final()
+    pilot.write_bytes(pages.encode(dict(_pilot(), extra="未知字段")))
+    with pytest.raises(ValueError, match="字段"):
+        pages.build(root, study, state, tmp_path / "other", pilot=pilot)
+    assert not (tmp_path / "other").exists()
+
+
 def test_closed_and_partial():
     state = _example()
     state["pending"] = dict(arm="joint_E", backend="npu", role="train", seed=17)
@@ -191,7 +283,8 @@ def test_navigation_is_by_activity_and_retains_the_original_evidence_links():
     js = pages.read(root / "viewer.js").decode()
     assert "正式首轮" not in js
     assert "用户状态演化模型" in js and "面板世界模型" not in js
-    assert "研究提案 · 未排期" in js
+    assert "研究提案 · 未排期" not in js
+    assert "pwm/yambda" in js and "timeline/pilot" in js and "decisions/pilot" in js
     assert "共 21 次训练" in js and "只看训练内留出，不查询测试集" in js
     for route in ("round", "pwm", "routes"):
         assert "route==='" + route + "'" in js

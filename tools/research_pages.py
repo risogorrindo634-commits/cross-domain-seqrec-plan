@@ -1,7 +1,7 @@
 """M9 · 07§3.5、§5。将已复核的开发摘录和首轮公开进度装成静态网页。
 
 此工具不访问账本、私有目录、运行服务或网络。敏感信息在生成摘录时剔除，
-构建时只接收已经逐字段复核的那一版摘录。首轮进度另走无自由文本的窄接口。
+构建时只接收已经逐字段复核的那一版摘录。跨期验证和五窗训练各有独立的公开字段。
 摘要用来发现变化，不能替代评测签名。静态展示不重新计算指标或作晋级判定。
 """
 from __future__ import annotations
@@ -22,6 +22,9 @@ REVIEWED = "e2275b200368decea51ba40d76c6aeeb46e2690465c85d9b6519bcefa6700dcf"
 # 纯合成验证另有一份可公开的聚合摘录，固定两期、三种子和两张卡。禁止把日志嵌入网页。
 PWM_REVIEWED = "fab063661d237f20c0e4b1b5c4526ce39831a884e5dc18e582f699759267a34c"
 SEEDS = (17, 29, 43)
+# 00§5.3：只展示本次实机重建的任务图，不能把合成卡或另一批训练的状态套上来。
+PILOT_STUDY = "b98f05b3980ae27a0fe297c3cc8c1bc831c657e234b838ee649f120dc44fa2df"
+PILOT_ARMS = ("joint_E", "joint_J", "pwm_base", "pwm_single", "pwm_mean", "pwm_block", "pwm_no_conv")
 TREES = {f"{name}_{size}" for name in ("history", "statistics", "qualified", "qualified_statistics")
          for size in (31, 63)}
 NETWORKS = {"joint_E", "joint_J"}
@@ -152,7 +155,54 @@ def validate(progress):
         require(not progress["evidence"], "不得输出未核验的结果")
 
 
-def build(source: Path, study: Path, progress: Path, out: Path, check: bool = False):
+def validate_pilot(pilot):
+    """00§5.3、04§2：只显示五窗单网的结算进度与整轮回传，不接收测试比较或自定义文字。"""
+    exact(pilot, "date study queries predictions stop verified rows")
+    require(pilot["study"] == PILOT_STUDY, "用户状态演化的任务图不符")
+    require(type(pilot["date"]) is str and
+            re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", pilot["date"]), "训练时间格式无效")
+    try:
+        datetime.strptime(pilot["date"], "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise ValueError("07§5.4：训练日期无效") from exc
+    for key in ("queries", "predictions"):
+        numeric(pilot[key], 0, 0, integer=True)
+    require(all(type(pilot[k]) is bool for k in ("stop", "verified"))
+            and not (pilot["stop"] and pilot["verified"]), "停止的训练不得展示结论")
+    rows = pilot["rows"]
+    pairs = [(a, s) for a in PILOT_ARMS for s in SEEDS]
+    require(type(rows) is list and len(rows) == len(pairs), "训练矩阵不完整")
+    active, receipts, sizes = 0, set(), {}
+    for row, (arm, seed) in zip(rows, pairs, strict=True):
+        require(type(row) is dict and row.get("arm") == arm and type(row.get("seed")) is int
+                and row["seed"] == seed, "训练臂或种子偏离预登记次序")
+        state = row.get("state")
+        require(state in ("queued", "reserved", "started", "settled", "failed"), "未知的训练状态")
+        closed = state in ("settled", "failed")
+        active += state in ("reserved", "started")
+        exact(row, "arm seed state" + (" card_hours exit_code" if closed else "")
+              + (" val_auc val_ap expected_steps parameters peak_bytes receipt" if pilot["verified"] else ""))
+        if closed:
+            numeric(row["exit_code"], -255, 255, integer=True)
+            numeric(row["card_hours"], 0, 2)
+            require((state == "failed") == (row["exit_code"] != 0)
+                    and (pilot["stop"] if state == "failed" else row["card_hours"] > 0), "退出码或结算状态不符")
+        if pilot["verified"]:
+            require(state == "settled", "配对未全部结算，拒绝展示末轮指标")
+            for k in ("val_auc", "val_ap"):
+                numeric(row[k], 0, 1)
+            for k in ("expected_steps", "parameters", "peak_bytes"):
+                numeric(row[k], 1, 2**53 - 1, integer=True)
+            require(sizes.setdefault(arm, row["parameters"]) == row["parameters"]
+                    and row["expected_steps"] == rows[0]["expected_steps"], "配对训练步数或同臂参数量不一致")
+            receipt = row["receipt"]
+            require(type(receipt) is str and re.fullmatch("[0-9a-f]{64}", receipt)
+                    and receipt not in receipts, "训练回执摘要缺失或重复")
+            receipts.add(receipt)
+    require(active <= 16, "同时在途的训练超过卡位数")
+
+
+def build(source: Path, study: Path, progress: Path, out: Path, check: bool = False, *, pilot: Path | None = None):
     """只写新目录，不递归复制任何输入。脚本和数据中都不能夹带额外文件。"""
     raw = read(study)
     checked_study(raw)
@@ -171,7 +221,12 @@ def build(source: Path, study: Path, progress: Path, out: Path, check: bool = Fa
     files["index.html"] = files["index.html"].replace(b"__REV__", build_id.encode()).replace(
         b"__STUDY__", REVIEWED.encode())
     files[f"study-{REVIEWED}.json"] = raw
-    files["latest.json"] = encode(dict(schema=1, shell=build_id, study=REVIEWED, formal=state))
+    latest = dict(schema=1, shell=build_id, study=REVIEWED, formal=state)
+    if pilot is not None:
+        item = json.loads(read(pilot), object_pairs_hook=_unique)
+        validate_pilot(item)
+        latest["pilot"] = item
+    files["latest.json"] = encode(latest)
     files[".nojekyll"] = b""
     if check:
         require(not out.is_symlink() and out.is_dir() and {p.name for p in out.iterdir()} == set(files),
@@ -189,6 +244,7 @@ def main():
     parser = argparse.ArgumentParser(description="07§5 · 生成外网公开数据的只读研究页")
     for key in ("source", "study", "progress", "out"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--pilot", type=Path, help="公开核对端的 Yambda 五窗训练进度，不接收原始回执")
     parser.add_argument("--check", action="store_true", help="只读核对现有快照")
     print("静态页面版本", build(**vars(parser.parse_args())))
 
