@@ -1,0 +1,561 @@
+'use strict'
+// 07§5：只显示公开摘录。配对方向来自逐种子报告，判定只使用已回传的结论。
+const $ = id => document.getElementById(id)
+const localCopy = !!$('embedded')
+const pinnedStudy = document.currentScript.dataset.study
+const shellId = document.currentScript.dataset.release
+const pages = {home:'研究总览',timeline:'实验时间线',decisions:'决策回放',round:'正式首轮'}
+const seeds = [17,29,43]
+const repo = 'https://github.com/risogorrindo634-commits/panel-lab'
+const safe = v => String(v).replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]))
+const num = (v,n=6) => Number.isFinite(v) ? v.toFixed(n) : '—'
+const idB = id => 'B'+String(id).padStart(2,'0')
+const time = (t,n=8) => new Date((t+28800)*1000).toISOString().slice(11,11+n)
+const stamp = s => new Date(Date.parse(s)+28800000).toISOString().slice(0,19).replace('T',' ')
+const a = (route,txt,cl='') => `<a class="${cl}" href="#${safe(route)}">${safe(txt)}</a>`
+const ext = (url,txt) => `<a href="${safe(url)}" target="_blank" rel="noopener noreferrer">${safe(txt)} ↗</a>`
+const badge = (txt,cl='') => `<span class="badge ${cl}">${safe(txt)}</span>`
+const arrow = '<span class="go" aria-hidden="true">↗</span>'
+const code = s => `<code>${safe(s)}</code>`
+const sub = s => `<p class="note">${s}</p>`
+const chips = elems => `<div class="chips">${elems.join('')}</div>`
+const details = (title,body,open=false) => `<details${open?' open':''}><summary>${safe(title)}</summary>${body}</details>`
+const table = (labels,rows,cl='') => `<div class="scroll ${cl}"><table><thead><tr>${labels.map(t=>`<th scope="col">${safe(t)}</th>`).join('')}</tr></thead><tbody>${rows.map(cells=>`<tr>${cells.map(t=>`<td>${t}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+const intro = (k,t,txt='',side='') => `<div class="top"><div><div class="eyebrow">${safe(k)}</div><h1>${safe(t)}</h1>${txt?`<p>${txt}</p>`:''}</div>${side}</div>`
+const tip = (title,msg) => `<div class="call"><b>${safe(title)}</b><p>${msg}</p></div>`
+const pick = (id,label,items,key) => `<label class="select"><span>${safe(label)}</span><select id="${id}">${items.map(([k,v])=>`<option value="${safe(k)}"${String(k)===String(key)?' selected':''}>${safe(v)}</option>`).join('')}</select></label>`
+const arm = k => a('model/'+k,k,'chip')
+const batch = n => a('timeline/'+n,idB(n),'chip')
+const question = (e,txt,cl='') => a('question/'+e.q+'/'+e.id,txt||e.a+' → '+e.b,cl)
+const role = r => (r.backend==='cpu'?'强树':'单网')+(r.role==='predict'?'推理':r.backend==='cpu'?'选参':'训练')
+const score = (r,metric) => r.exit?badge('退出 '+r.exit,'bad'):a('run/'+r.arm.toLowerCase()+'-'+r.seed,num(r[metric]),'score')
+let study, statusInfo, revision, Q, A, B, R, E, selected='H07', windowKey='L', measure='auc', emphasis=-1
+let lookup='', failedOnly=false, currentPath='', downloading=false
+const scrollPositions = new Map()
+const done = type => statusInfo.steps.filter(r=>!r.exit_code&&r.backend+'_'+r.role===type).length
+function phase(){
+ const f=statusInfo
+ if(f.stop)return '执行停止，待核对'
+ if(f.verified)return '开发反馈已核验'
+ if(f.finish)return '回传待核验'
+ if(f.queries||f.done===48)return '逐期评测 '+f.comparisons+' / 6'
+ if(f.done>=30)return '独立推理 '+(done('npu_predict')+done('cpu_predict'))+' / 18'
+ if(f.done>=24)return f.pending||f.done>24?'单网训练 '+done('npu_train')+' / 6':'选参结束，等待交接'
+ return '强树选参 '+done('cpu_train')+' / 24'
+}
+function loadStudy(d){
+ study=d;B=d.batches;A=d.models;R=d.runs
+ Q=Object.fromEntries(d.groups.map(q=>[q.id,q]))
+ E={}
+ d.groups.forEach(q=>q.edges.forEach(e=>{e.q=q.id;E[e.id]=e}))
+ for(const b of Object.values(B)){
+   b.runs=b.arms.flatMap(k=>A[k].trials.map(name=>R[name])).sort((x,y)=>x.at-y.at)
+   b.from=Math.min(...b.runs.map(r=>r.at))
+   b.to=Math.max(...b.runs.map(r=>r.at+r.wall))
+ }
+}
+// 首页是装饰性线稿，描绘听觉波形。真实数据图另外标出刻度、来源和种子。
+function sound(){
+ const lines=[]
+ for(let i=0;i<53;i++){
+   const u=i/52, points=[]
+   for(let j=0;j<=195;j++){
+     const x=j/195
+     const peak=(c,w)=>Math.exp(-(((x-c)/w)**2))
+     const y=133+(u-.5)*93*Math.sin(Math.PI*x)**1.35
+       -41*peak(.206+.092*u,.087)+29*peak(.347+.066*u,.11)
+       -(84-10*u)*peak(.572+.131*u,.11+.038*u)
+       +43*peak(.73+.11*u,.085)-12*peak(.9+.025*u,.05)
+       -12*Math.sin(6*x+u*5)*Math.sin(Math.PI*x)
+     points.push((x*540).toFixed(1)+','+y.toFixed(1))
+   }
+   lines.push(`<polyline points="${points.join(' ')}" stroke="url(#copper)" stroke-width="${i%7===0?1.3:.8}" opacity="${(.65+.32*Math.cos(5*u)).toFixed(2)}"/>`)
+ }
+ return `<svg class="art" viewBox="0 0 540 240" aria-hidden="true" fill="none">
+   <defs><linearGradient id="copper"><stop offset="0" stop-color="#d68b63" stop-opacity=".13"/><stop offset=".18" stop-color="#d37d51"/><stop offset=".66" stop-color="#b94c29"/><stop offset=".9" stop-color="#c76f45"/><stop offset="1" stop-color="#d68b63" stop-opacity=".1"/></linearGradient></defs>
+   <g stroke="#cdbdaa" stroke-width=".8" stroke-dasharray="2 5"><path d="M88 38v157M300 9v209M443 26v194M30 133h481"/></g>${lines.join('')}
+   <path stroke="#b7512d" stroke-width="1.35" d="M84 38h8m-4-4v8M439 26h8m-4-4v8M296 218h8m-4-4v8"/></svg>`
+}
+function facts(rows){
+ return `<div class="stats">${rows.map(([n,title,url])=>`<a href="#${url}"><strong>${n}</strong><span>${safe(title)}</span></a>`).join('')}</div>`
+}
+function home(){
+ const trials=Object.values(R), ok=trials.filter(r=>!r.exit).length
+ return `<section class="hero"><div class="lede">
+ <div class="eyebrow"><i></i> M9 / Yambda 5B / 契约 1.1</div>
+ <h1>用户会减少收听吗<span>？</span></h1>
+ <p>用过去的收听行为，预测未来四周的合格播放次数是否会下降过半。我们检验纯神经网络在每个判定期能否领先两种强树对照 <b>超过 0.200 AUC</b>。</p>
+ <div class="track"><a class="pulse" href="#round"><i></i>正式首轮<span>${safe(phase())}</span>${arrow}</a><span id="brief-time">截至 ${stamp(statusInfo.date).slice(5,16)} 北京时间</span></div>
+ </div>${sound()}</section>
+ ${facts([[study.groups.length,'研究问题','home/list'],[Object.keys(B).length,'实验批次','timeline'],[Object.keys(A).length,'网络配置','models'],[Object.keys(E).length,'配方对照','lineage'],[ok+'<em> / '+trials.length+'</em>','训练成功','models'],[trials.length-ok,'技术退出','models/failed']])}
+ <section id="grid" class="grid">
+ <div><div class="linehead"><h2>研究问题</h2>${a('method','如何读这份记录 ↗','minor')}</div>
+ <div class="topics" aria-label="选择研究问题">${study.groups.map(q=>`<button type="button" data-topic="${q.id}" aria-pressed="${selected===q.id}">
+ <span class="id">${q.id}</span><b>${safe(q.short)}</b>${badge(q.status,q.style)}<span class="chev" aria-hidden="true">›</span></button>`).join('')}</div>
+ ${sub('问题按原计划事后归类。不同问题可以复用同一对照。')}
+ </div><div id="focus" class="focus" aria-live="polite">${feature(Q[selected])}</div></section>
+ <section class="readmore"><h2>沿着证据回看</h2><div class="reads">
+ ${[['18','一轮和两轮，是两条并行的假设','L2 尚未结清，L3 就已按原计划登记。'],['20','AUC 上升，为什么仍保留简单方案？','逐个种子核对 AP，回看事前的取舍标准。'],['13','加宽没有奏效，反例来自哪里？','两种读序下检验容量假设，保留不同意见。']].map(([id,title,text])=>`<a href="#decisions/${id}"><span class="id">B${id} ${arrow}</span><h3>${title}</h3><p>${text}</p></a>`).join('')}
+ </div></section>`
+}
+function blip(t){
+ return t===undefined?'<span class="na" aria-label="缺失">缺</span>':`<span class="mark ${t==='↑'?'up':t==='↓'?'down':'same'}" aria-label="${t==='↑'?'提高':t==='↓'?'降低':'一致'}">${t}</span>`
+}
+function directions(e,metric){
+ return '<span class="marks">'+e.pairs.map(p=>blip(p[metric])).join('')+'</span>'
+}
+function feature(q){
+ const matched=q.edges.reduce((n,e)=>n+e.pairs.filter(p=>!p.missing).length,0)
+ const block=q.id==='H07'?plot():table(['对照 → 实验','AUC','AP','计划'],q.edges.slice(0,4).map(e=>[question(e),directions(e,'auc'),directions(e,'ap'),batch(e.source)]),'summary-table')+
+ sub('每列依次为种子 17、29、43。↑ 提高，↓ 降低，= 一致。'+(q.edges.length>4?' 此处列出前四项。':''))
+ return `<div class="linehead"><span class="eyebrow">${q.id} &nbsp; / &nbsp; 训练内留出</span>${badge(q.status,q.style)}</div>
+ <h2>${safe(q.title)}</h2><p class="finding">${safe(q.finding)}</p>${block}
+ <div class="rule"></div>
+ <div class="summary-bottom"><div><div class="kicker">当前取舍</div><p>${safe(q.action)}</p></div>
+ ${a('question/'+q.id,'查看 '+q.edges.length+' 项对照 →','primary')}</div>
+ ${sub(`同种子配齐 ${matched} / ${3*q.edges.length} 对。结论只用于开发选路。`)}`
+}
+
+
+// 数据图只使用报告中的单次验证指标。折线连接同一网络和种子，不汇总不同人群。
+function plot(){
+ const ks=[1,2,3].map(i=>windowKey+i)
+ const rows=seeds.map((seed,i)=>ks.map(k=>R[A[k].trials[i]]))
+ const vals=rows.flat().map(r=>r[measure])
+ const step=.0002
+ const low=Math.floor((Math.min(...vals)-.00005)/step)*step
+ const high=Math.ceil((Math.max(...vals)+.00005)/step)*step
+ const x=i=>85+181*i, y=v=>17+158*(high-v)/(high-low)
+ const divisors=(high-low)/step>6?2:1
+ const grid=[]
+ for(let v=low;v<high+.00001;v+=step*divisors){
+   grid.push(`<path d="M72 ${y(v)} H468" class="guide"/><text x="60" y="${y(v)+5}" text-anchor="end">${num(v,4)}</text>`)
+ }
+ const stages=['46.6 万','一轮','两轮']
+ const title=measure.toUpperCase()
+ const guide=stages.map((v,i)=>`<text x="${x(i)}" y="204" text-anchor="middle">${v}</text>`).join('')
+ const curves=[0,1,2].sort((a,b)=>(a===emphasis)-(b===emphasis)).map(i=>{
+   const rr=rows[i]
+   const d=rr.map((r,j)=>x(j)+','+y(r[measure])).join(' ')
+   const dots=rr.map((r,j)=>{
+     const name=A[ks[j]].trials[i], info=`${ks[j]} · 种子 ${r.seed} · ${title} ${num(r[measure])}`
+     const shape=['<circle r="5"/>','<rect x="-4.6" y="-4.6" width="9.2" height="9.2" rx="1"/>','<path d="M0 -6.2 6 5 -6 5Z"/>'][i]
+     return `<a href="#run/${name}" transform="translate(${x(j)} ${y(r[measure])})" aria-label="${info}" data-info="${info}"><circle class="hit" r="10"/>${shape}<title>${info}</title></a>`
+   }).join('')
+   return `<g class="seed s${i}${emphasis>=0&&emphasis!==i?' dim':''}"><polyline points="${d}"/>${dots}</g>`
+ }).join('')
+ return `<div class="plot"><div class="linehead"><div class="split">${['L','S'].map((k,i)=>`<button type="button" data-window="${k}" aria-pressed="${k===windowKey}">${i?'五窗 · W19':'三窗 · W15'}</button>`).join('')}</div>
+ <div class="split">${['auc','ap'].map(k=>`<button type="button" data-measure="${k}" aria-pressed="${k===measure}">${k.toUpperCase()}</button>`).join('')}</div></div>
+ <svg viewBox="0 0 495 218" role="group" aria-label="EMA 时间常数与训练内留出 ${title}">${grid.join('')}${guide}${curves}</svg>
+ <div class="legend">${seeds.map((s,i)=>`<button type="button" data-seed="${i}" class="s${i}" aria-pressed="${i===emphasis}"><i>${['●','■','▲'][i]}</i> 种子 ${s}</button>`).join('')}</div>
+ <div class="readout" id="readout" aria-live="polite">EMA 时间常数按有效样本计。点选种子突出曲线，点选数据点查看原值。</div>
+ ${details('查看九个数据点',table(['种子',...stages],rows.map((rr,i)=>[seeds[i],...rr.map(r=>score(r,measure))]),'plot-data'))}
+ </div>`
+}
+function comparisons(edges,active){
+ return table(['对照 → 实验','分支','AUC','AP','计划'],edges.map(e=>[
+   question(e,null,e.id===active?'chosen':''),safe(e.label)+(e.origin==='回顾补充'?'　'+badge('补充','warn'):''),
+   directions(e,'auc'),directions(e,'ap'),a('decisions/'+e.source,idB(e.source))
+ ]),'contrast')
+}
+function detail(q,choice){
+ const e=q.edges.find(v=>v.id===choice)||q.edges[0]
+ const from=A[e.a],to=A[e.b],plan=B[e.source]
+ const rows=e.pairs.map((p,i)=>{
+   const left=R[from.trials[i]],right=R[to.trials[i]]
+   return [p.seed,score(left,'auc'),score(right,'auc'),blip(p.auc),score(left,'ap'),score(right,'ap'),blip(p.ap)]
+ })
+ return `<div class="crumb">${a('home/'+q.id,'← 全部问题')}<span>/</span>${q.id}</div>
+ ${intro(q.id+'   /   '+q.short,q.title,safe(q.expect),badge(q.status,q.style))}
+ <div class="twos"><section class="tint"><h3>结论与选择</h3><p>${safe(q.finding)}</p><b>${safe(q.action)}</b></section>
+ <section><h3>证据限制</h3><p>${safe(q.limit)}</p><h3>什么会改变判断</h3><p>${safe(q.next)}</p></section></div>
+ <div class="section-title"><h2>逐种子对照</h2>${pick('compare','切换分支',q.edges.map(z=>[z.id,z.a+' → '+z.b+'　'+z.label]),e.id)}</div>
+ <article class="paper">
+  <div class="linehead"><h2>${arm(e.a)} <span class="thin">→</span> ${arm(e.b)}　${safe(e.label)}</h2>
+  ${chips([badge('第 '+from.ends.at(-1)+' 周留出'),badge(e.kind),badge(e.origin,e.origin==='回顾补充'?'warn':'')])}</div>
+  ${table(['种子',e.a+' AUC',e.b+' AUC','趋势',e.a+' AP',e.b+' AP','趋势'],rows,'paired')}
+  ${sub('箭头按未舍入值标出。点击分数核对该次训练。退出项没有指标，不按零计。')}
+  <div class="diff"><div><h3>实际变化的字段</h3>
+    ${table(['字段',e.a,e.b],e.edits.map(cells=>cells.map(code)),'fields')}</div>
+  <div><h3>这项比较从何而来</h3>
+  <p>${safe(plan.explanation)}</p><div class="links">${a('decisions/'+e.source,'回放 '+idB(e.source)+' 的决定 →')}${a('timeline/'+e.source,'看执行时间 →')}</div></div></div>
+  ${details('读取顺序、权重与运行时长',table(['种子','读序摘要','权重摘要',e.a+' 秒',e.b+' 秒'],e.pairs.map((p,i)=>[
+    p.seed,p.missing?'未配齐':p.order?'一致':'改变',p.missing?'未配齐':p.weights?'一致':'不同',num(R[from.trials[i]].wall,1),num(R[to.trials[i]].wall,1)
+  ])))}
+ </article>
+ <div class="section-title"><h2>全部 ${q.edges.length} 项分支对照</h2>${a('models','配置索引 ↗')}</div>
+ ${sub('每列按种子 17、29、43 排列。对照箭头不代表训练顺序或权重继承。选择左侧配对查看详情。')}
+ ${comparisons(q.edges,e.id)}`
+}
+function modelTable(){
+ const rows=Object.entries(A).filter(([k,v])=>{
+   const text=[k,v.name,v.setting,...v.trials].join(' ').toLowerCase()
+   return text.includes(lookup.trim().toLowerCase())&&(!failedOnly||v.trials.some(t=>R[t].exit))
+ })
+ if(!rows.length)return '<p class="empty">没有符合的配置。</p>'
+ return table(['配置','网络与训练方案','批次','种子 17','种子 29','种子 43'],rows.map(([k,v])=>[
+   arm(k),safe(v.name+' · '+v.setting),batch(v.batch),...v.trials.map(n=>R[n].exit?a('run/'+n,'退出 '+R[n].exit,'negative'):score(R[n],'auc'))
+ ]),'models')
+}
+function modelIndex(){
+ return intro('Yambda 5B   /   开发留出','配置与训练记录','每行列出三个种子的末轮验证 AUC。不同时间窗的数值不宜直接比较。')+
+ `<div class="tools"><input id="query" type="search" placeholder="按配置、名称或种子检索" aria-label="检索配置" value="${safe(lookup)}">
+ <label><input id="errors" type="checkbox" ${failedOnly?'checked':''}> 仅有技术失败的配置</label></div>
+ <div id="matches">${modelTable()}</div>`
+}
+function record(k,t){
+ const cfg=A[k], ids=cfg.trials, refs=Object.values(E).filter(e=>[e.a,e.b].includes(k))
+ const row=t?R[t]:null
+ const rows=ids.map(n=>{
+   const r=R[n]
+   return [a('run/'+n,n,n===t?'chosen':''),r.seed,r.exit?badge('退出 '+r.exit,'bad'):badge('完成','good'),score(r,'auc'),score(r,'ap'),num(r.wall,1),num(r.cost)]
+ })
+ const back=t?a('model/'+k,'← 配置 '+k):a('models','← 配置索引')
+ return `<div class="crumb">${back}${a('decisions/'+cfg.batch,'计划 '+idB(cfg.batch))}</div>
+ ${intro('W'+cfg.ends.at(-1)+'   /   训练内留出',t?'单次训练 · '+t:'配置 '+k,safe(cfg.name+' · '+cfg.setting)+'。共 '+cfg.ends.length+' 个训练窗，固定 '+cfg.train.epochs+' 轮。')}
+ ${row?tip(row.exit?'技术失败 · 退出 '+row.exit:'核对训练报告原值',
+   (row.exit?'退出原因尚未确认，费用已记入。':`AUC ${code(row.auc)}　AP ${code(row.ap)}`)+
+   `<br>训练时间 ${time(row.at)}–${time(row.at+row.wall)}　回执摘要 ${code(row.ref)}`):''}
+ ${table(['训练','种子','状态','末轮 AUC','末轮 AP','耗时 / 秒','卡时'],rows)}
+ ${sub('三份独立训练，仅列单网成绩。回执和配方仅展示摘要前十六位，供源端对账。')}
+ ${details('模型与训练配方 · '+cfg.recipeRef,`<pre>${safe(JSON.stringify({model:cfg.model,train:cfg.train},null,2))}</pre>`)}
+ <div class="section-title"><h2>哪些结论依赖这项配置？</h2></div>
+ ${study.groups.filter(q=>refs.some(e=>q.id===e.q)).map(q=>`<div class="pair-row">${a('question/'+q.id,q.id+' · '+q.short)}
+ ${chips(refs.filter(e=>e.q===q.id).map(e=>question(e,null,'chip')))}</div>`).join('')}`
+}
+
+const switchTime=active=>`<div class="cases">${a('timeline','按实验批次',active?'chip':'chip chosen')}${a('lineage','按研究问题',active?'chip chosen':'chip')}</div>`
+function axis(t,y){
+ return [0,.5,1,8,8.5,9,9.5,10,10.5,11].map(h=>{
+   const xx=xTime(t+h*3600)
+   const anchor=h===1?'end':h===8?'start':'middle'
+   return `<path d="M${xx} 37V${y}" class="guide"/><text class="axis" text-anchor="${anchor}" x="${xx}" y="22">${time(t+h*3600,5)}</text>`
+ }).join('')+'<text x="484" y="22" text-anchor="middle" class="axis">//</text>'
+}
+const dayStart=Date.UTC(2026,11,18,16)/1000
+const xTime=t=>{const h=(t-dayStart)/3600;return 258+206*(h>7?h-7:h)+(h>7?42:0)}
+// 同一配置会回答多个问题。只画此次比较中新列入的配置，先合并真实的并发区间，不重复记账。
+function lineage(){
+ const h=54, end=42+h*study.groups.length
+ const times=study.groups.map((q,i)=>{
+   const ids=new Set(q.edges.flatMap(e=>[e.a,e.b].filter(k=>A[k].batch===e.source)))
+   const runs=[...ids].flatMap(k=>A[k].trials.map(n=>R[n])).sort((a,b)=>a.at-b.at)
+   const intervals=[]
+   for(const r of runs){
+     const prev=intervals.at(-1)
+     if(!prev||prev[1]<r.at)intervals.push([r.at,r.at+r.wall])
+     else prev[1]=Math.max(prev[1],r.at+r.wall)
+   }
+   const y=42+h*i
+   const spans=intervals.map(([l,r])=>`<rect rx="5" x="${xTime(l)}" y="${y+21}" width="${xTime(r)-xTime(l)}" height="11">
+    <title>${time(l)}–${time(r)}</title></rect>`).join('')
+   return `<a href="#lineage/${q.id}" aria-label="${q.id} ${safe(q.short)}">
+    <rect class="row-bg" x="1" y="${y+1}" width="1140" height="${h-2}" rx="6"/>
+    <text x="10" y="${y+31}" class="tid">${q.id}</text><text x="58" y="${y+31}">${safe(q.short)}</text>
+    <g class="activity">${spans}</g></a>`
+ })
+ return intro('Yambda 5B   /   12 月 19 日 · 北京时间','哪些假设在并行探索？','每个时间段表示至少一个与该问题相关的新配置在训练。一个实验可能回答多个问题。')+
+ switchTime(true)+`<article class="paper"><h2>研究问题与真实运行区间</h2>
+ ${sub('按每项对照中新登记的配置合并重叠时间。包含技术失败。空档 01:00 至 08:00 已折叠。点击一行查看分支。')}
+ <div class="scroll"><svg viewBox="0 0 1156 ${end}" class="timeline" role="group" aria-label="开发研究按问题的运行区间">
+ <text x="10" y="22" class="axis">问题　　研究内容</text>${axis(dayStart,end)}${times.join('')}</svg></div></article>
+ <div class="section-title"><h2>从问题追到原计划</h2></div>
+ ${sub('左侧是同条件或注明差异的实验对照。右侧是登记它的计划。点击批次可还原当时已知的证据。')}
+ ${study.groups.map(q=>{
+    const batches=[...new Set(q.edges.map(e=>e.source))].sort((a,b)=>a-b)
+    return `<section id="line-${q.id}" class="line-block"><div class="linehead"><h3>${a('question/'+q.id,q.id+' · '+q.short)}</h3>${badge(q.status,q.style)}</div>
+      <p>${safe(q.action)}</p>
+      ${batches.map(n=>`<div class="pair-row">${chips(q.edges.filter(e=>e.source===n).map(e=>question(e,e.a+' → '+e.b+(e.origin==='回顾补充'?' · 补充':''),'chip')))}
+      ${a('decisions/'+n,idB(n)+' · '+B[n].title+' ↗')}</div>`).join('')}</section>`
+ }).join('')}`
+}
+
+const range = b => time(b.from)+'–'+time(b.to)
+const associated = id => Object.values(E).filter(e=>e.source===id)
+const ordered = () => Object.values(B).sort((x,y)=>x.from-y.from)
+const branchPicker = (kind,id,all=false) => pick(kind,'批次',[...(all?[['all','全部批次']]:[]),...Object.values(B).map(b=>[b.id,idB(b.id)+'　'+B[b.id].title])],id)
+function timeline(id){
+ const b=B[id]
+ let y=39
+ const x=xTime
+ const slots=ordered().map(v=>{
+   const tracks=[]
+   const strips=v.runs.map(t=>{
+     let n=tracks.findIndex(end=>end<=t.at)
+     if(n<0)n=tracks.length
+     tracks[n]=t.at+t.wall
+     const w=x(t.at+t.wall)-x(t.at)
+     return `<rect class="${t.exit?'failed':'strip'}" rx="1.5" x="${x(t.at)}" y="${n*5}" width="${w}" height="4"/>`
+   }).join('')
+   const h=Math.max(38,tracks.length*5+13),mid=y+h/2
+   const row=`<a href="#timeline/${v.id}" aria-label="${idB(v.id)} ${safe(v.title)}，${range(v)}" class="${b&&b.id===v.id?'current':''}">
+   <rect class="row-bg" x="1" y="${y+1}" width="1142" height="${h-2}" rx="7"/>
+   <text x="10" y="${mid+5}" class="tid">${idB(v.id)}</text>
+   <text x="58" y="${mid+5}">${safe(v.title)}</text>
+   <g transform="translate(0 ${mid-tracks.length*2.5})">${strips}</g>
+   <title>${idB(v.id)} · ${range(v)} · ${v.runs.length} 次训练</title></a>`
+   y+=h
+   return row
+ })
+ const ticks=axis(dayStart,y)
+ return intro('Yambda 5B   /   12 月 19 日 · 北京时间','哪些实验同时在跑？','每段是一项训练的实际起止时间。按首项开跑时间排序，批号沿用计划登记顺序。',branchPicker('timeline-pick',b?b.id:'all',true))+
+ switchTime(false)+(b?batchDetail(b):'')+
+ `<section class="paper"><div class="linehead"><h2>开发训练时间线</h2><div class="legend"><span class="s1"><i>━</i> 成功</span><span class="s0"><i>━</i> 退出</span></div></div>
+ ${sub('01:00 至 08:00 没有开发训练，图中折叠这段空档。点击一行查看逐项训练与并行批次。')}
+ <div class="scroll"><svg class="timeline" viewBox="0 0 1156 ${y+2}" role="group" aria-label="各批训练的实际起止时间">
+ <text class="axis" x="10" y="22">批次　　研究内容</text>${ticks}${slots.join('')}</svg></div></section>
+ <div class="section-title"><h2>逐批索引</h2>${a('decisions','按计划登记顺序回放 →')}</div>
+ ${table(['批次','问题','运行时段','成功 / 尝试','重叠批次'],ordered().map(t=>[batch(t.id),a('timeline/'+t.id,t.title),code(range(t)),
+ t.runs.filter(r=>!r.exit).length+' / '+t.runs.length,t.concurrent.map(i=>a('timeline/'+i,idB(i))).join(' ')||'无']))}`
+}
+function batchDetail(b){
+ return `<article class="paper"><div class="linehead"><h2>${idB(b.id)} · ${safe(b.title)}</h2>${a('decisions/'+b.id,'当时为什么选它？ →')}</div>
+ <p>${safe(b.reading)}</p>
+ <div class="pair-row"><span>与本批有重叠</span>${b.concurrent.length?chips(b.concurrent.map(batch)):'无'}</div>
+ ${details('展开 '+b.runs.length+' 次训练 · '+range(b),table(['训练记录','开始','结束','验证 AUC','验证 AP','退出'],b.runs.map(t=>[
+ a('run/'+t.arm.toLowerCase()+'-'+t.seed,t.arm+' · '+t.seed),time(t.at),time(t.at+t.wall),score(t,'auc'),score(t,'ap'),t.exit||'成功'
+ ])))} </article>`
+}
+function decisions(n){
+ const b=B[n]
+ const inputs=b.inputs.map(i=>question(E[i.edge],null,'chip'))
+ const forward=Object.values(B).filter(v=>v.inputs.some(i=>E[i.edge].source===b.id))
+ const past=b.priorSuccess?new Set(b.priorSuccess):null
+ const before=past?details('核对当时已返回的每个种子',sub('仅列事前已结算的回执，数值依次是 AUC、AP。打开单次训练会进入最终记录。')+
+ table(['配置','种子 17','种子 29','种子 43'],Object.keys(A).filter(k=>A[k].batch<n).sort().map(k=>[
+ code(k),...A[k].trials.map(name=>{
+   const t=R[name]
+   if(b.priorError.includes(name))return a('run/'+name,'退出 '+t.exit,'negative')
+   return past.has(name)?a('run/'+name,num(t.auc)+' / '+num(t.ap),'score'):'未结算'
+ })]),'prior')):''
+ const previous=n>1?a('decisions/'+(n-1),'← '+idB(n-1)):''
+ const next=B[n+1]?a('decisions/'+(n+1),idB(n+1)+' →'):''
+ return intro('研究手记  /  计划登记顺序','决策回放','先看立项时能用的证据。展开最后一节，再看结果和取舍。',branchPicker('decide-pick',n))+
+ `<div class="cases">${[[7,'引用反馈'],[8,'标准含糊'],[13,'证据未齐'],[18,'并行设计'],[20,'保留简单方案']].map(([k,v])=>a('decisions/'+k,idB(k)+' · '+v,n===k?'chip chosen':'chip')).join('')}</div>
+ <article class="paper review">
+ <div class="linehead"><div class="eyebrow">${idB(n)} &nbsp; / &nbsp; ${safe(b.kind)}</div><div class="links">${previous}${next}</div></div>
+ <h2>${safe(b.title)}</h2>
+ <div class="twos"><section><h3>原计划摘录</h3>
+ <blockquote>${safe(b.objective)}</blockquote>
+ <ul>${b.design.map(v=>`<li>${safe(v)}</li>`).join('')}</ul>${sub('计划摘要 '+code(b.planRef))}</section>
+ <section><h3>立项时可用的证据</h3>
+ <p>${past?`此前 ${b.priorN} 次计划中，${past.size} 次成功，${b.priorError.length} 次技术退出，还有 ${b.priorN-b.settled} 次未结算。`:'没有逐项事前快照，未用最终结果补写。'}</p>
+ ${b.context.length?chips(b.context.map(c=>badge(c.arm+'　'+c.ok+'/3',c.ok===3?'good':'')))+sub('与问题相关的早期配置及成功份数。可用的结果不一定用于做决定。'):''}
+ ${inputs.length?'<h3>计划明确引用的对照</h3>'+chips(inputs):''}
+ ${tip('回顾说明',safe(b.explanation))}</section></div>
+ ${before}
+ <details id="later"><summary>揭开结果与取舍</summary>
+ <p class="finding">${safe(b.reading)}</p>
+ ${comparisons(associated(n))}
+ ${sub('AUC、AP 均按种子 17、29、43 排列。配对方向与训练次序分别记录。')}
+ ${forward.length?'<p>后续明确引用此处证据　'+forward.map(v=>a('decisions/'+v.id,idB(v.id)+' '+v.title)).join('　')+'</p>':''}
+ ${a('timeline/'+n,'查看实际运行时间与并行批次 →')}</details></article>
+ ${sub('原计划保留研究部分。标题、分组、回顾说明和取舍为事后整理的研究草稿。完整三种子已结算且计划原文明示影响选择，才标“明确引用”。')}`
+}
+function round(){
+ const s=statusInfo
+ const labels={cpu_train:'强树选参',npu_train:'纯单网训练',npu_predict:'单网推理',cpu_predict:'强树推理',judge:'逐期比较'}
+ const stages=Object.entries({cpu_train:24,npu_train:6,npu_predict:12,cpu_predict:6,judge:6}).map(([key,max])=>{
+    const n=key==='judge'?s.comparisons:done(key)
+    const failures=s.steps.filter(t=>t.backend+'_'+t.role===key&&t.exit_code).length
+    const now=key==='judge'?s.queries>n:s.pending&&s.pending.backend+'_'+s.pending.role===key
+    const state=failures?badge(failures+' 次失败','bad'):n===max?badge('完成','good'):s.stop?badge('已停止','bad'):now?badge('在途','warn'):n?badge('部分结算'):badge('尚无回执')
+    return `<div><b>${labels[key]}</b><span class="numeral">${n} / ${max}</span><progress aria-label="${labels[key]}" max="${max}" value="${n}"></progress>${state}</div>`
+ }).join('')
+ const text=s.stop?'执行已停止，待对账。没有完整结论。':s.verified?'正式流程中的开发反馈已核验。尚未独立锁定确认。':s.finish?'已结束，等待整轮回传核验。':
+ s.pending?`快照时正在执行${role(s.pending)}，配置 ${code(s.pending.arm)}，种子 ${s.pending.seed}。`:'等待下一份回执。'
+ const symbols={moe:'专家消融',same_input:'同输入强树',frozen:'冻结强树'}
+ const evidence=s.verified?table(['判定窗','问题','主网 / 对照','平均 ΔAUC','平均 ΔAP','判定','方向'],s.evidence.map(r=>[
+  'W'+r.week,symbols[r.factor],code(r.candidate+' / '+r.reference),code(r.mean_d_auc),code(r.mean_d_ap),safe(r.verdict),safe(r.direction)]))+
+  sub('原样引用评测反馈的种子平均差和逐期判定。判定通过也不代表已满足严格的 0.200 挑战和独立锁定要求。'):
+  tip('尚无完整、已核验的逐期结论',`已收集 ${s.comparisons} / 6 份比较回执。缺失的结果留空。训练内验证分数不能填入这里。`)
+ return intro('M9   /   契约 1.1   /   第 01 轮 · 开发判定','纯单网与强树的时间外比较',
+  '训练窗固定在第 11、13、15、17、19 周。训练后用同一组权重独立推理第 23、27 周，逐期保留两项树对照和一项专家消融。',badge(phase(),s.stop?'bad':s.verified?'good':'warn'))+
+ `<article class="paper"><div class="linehead"><h2>首轮进度</h2><span class="muted">证据时间 ${safe(stamp(s.date))} 北京时间</span></div>
+ <p>${text}</p><div class="stages">${stages}</div>
+ ${sub('首轮单独结算 '+num(s.cost,6)+' / 8 卡时。选参使用 CPU，纯单网使用 NPU。运行版本 '+code(study.release)+' 固定。')}</article>
+ <section class="twos"><div><h3>主问题 · 纯单网能领先强树多少？</h3>
+ <p>LightGBM 在训练侧比较四种输入、两种叶数、三个种子。选定后作为冻结对照与同输入对照。即使两项复用同一棵树，也分别保留问题，不当作独立重复。</p></div>
+ <div><h3>消融 · 专家路由是否必要？</h3><p>主网 joint_E 与关闭专家路由的 joint_J 各训练三个种子。树只做对照。首轮计划独立冻结，未用本页的训练内结果调换候选。</p></div></section>
+ ${evidence}
+ ${details('已结算执行记录 · '+s.steps.length+' 项',table(['序号','阶段','配置','种子','耗时 / 秒','卡时','状态'],s.steps.map((v,i)=>[
+ i+1,role(v),code(v.arm),v.seed,num(v.wall_seconds,1),num(v.card_hours),v.exit_code?'退出 '+v.exit_code:'成功'])))}
+ ${sub('最终目标需要在每个判定期和独立锁定期，相对两项强树的种子平均 ΔAUC 均严格大于 0.200，且满足约定的严格判定。')}`
+}
+
+function method(){
+ return intro('Panel Lab   /   研究方法','证据能支持哪些结论？','这是一份公开数据集上的研究草稿，保留未采用的尝试和未解决的问题。')+
+ `<article class="prose">
+ <h2>预测对象</h2><p>在 Yambda 5B 中，最近四周至少有 20 次合格播放的用户进入观察。记最近四周的次数为 H，未来四周为 F，只有 2F &lt; H 才算活跃下降，恰好一半计为负例。完整观察期是前提。</p>
+ <h2>训练内探索</h2><p>三窗使用第 11、13、15 周，五窗增加第 17、19 周。各自末周按用户留出，独立训练种子 17、29、43。每次按固定十轮的末轮报告记录 AUC、AP。跨末周的绝对得分不可直接归因给模型。</p>
+ <p>开发共执行 162 次，成功 157 次，5 次退出 137，原因待查。共生成 54 种配置。86 组对照中有 3 组回顾补充。250 个同种子对可比较，8 个缺失。多次引用同一结果，不增加独立证据，也不重复计费。开发合计 35.528923 卡时，已包含失败尝试。</p>
+ <h2>怎样回看一项决定</h2><p>11 个问题根据 22 份原计划事后归类。比较方向表示对照与实验，不代表继承权重或时间先后。执行时间来自训练实际起止，决策依据来自事前记录。前两批没有逐项事前快照。其余批次仅以当时已结算的回执还原手头证据。</p>
+ <p>${a('decisions/18','B18 的两轮设置')}在前一批结果齐备前已写明。${a('decisions/20','B20 的播放质量复查')}明确使用先前结果。区分这两种关系，能防止将最终结论回填成实验动机。</p>
+ <h2>正式首轮与目标</h2><p>实验限定为端到端纯单网。训练期指数移动平均（EMA）只输出一套参数。没有树网融合、树教师或独立网络预测集成。训练内筛选反复接触相同留出，无法证明时间外领先。另见${a('round','首轮预先登记的六项比较')}。</p>
+ <h2>阅读和核对</h2><p>验证 AUC 衡量排序，AP 为平均精确率。↑、↓、= 表示对照与实验在报告原值上的数值变化，不表示统计显著。正式判定只显示核验后的评测反馈，页面不重新计算指标。时间均为北京时间。</p>
+ <p>实验方案只显示科研内容。单次记录展示配方、指标和回执摘要，不含用户级数据、主机位置或授权材料。失联时保留最后可用的快照。网页在前台每 90 秒检查已发布的新版本，源端提交和 Pages 发布各有延迟。</p>
+ <p>本页初始实验与正式首轮使用契约 1.1 的版本 ${code(study.release)}。新研究按 1.3 另行登记。公开摘录 SHA-256</p><pre>${safe(revision)}</pre>
+ <div class="links">${ext(repo+'/tree/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7','实验版本')}${ext(repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/contracts/04_research_contract.md','研究目标')}${ext(repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/contracts/02_eval_contract.md','评测规则')}</div>
+ </article>`
+}
+function focusTopic(){
+ document.querySelectorAll('[data-topic]').forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.topic===selected)))
+ $('focus').innerHTML=feature(Q[selected])
+}
+function render(initial=false){
+ const here=location.hash.slice(1)||'home'
+ if(here==='paper'){$('paper').focus();return}
+ const [route,k,p]=here.split('/')
+ let nav='home',content,title
+ const q=Object.hasOwn(Q,k), b=Object.hasOwn(B,k)
+ if(route==='timeline'){nav='timeline';content=timeline(b?Number(k):null)}
+ else if(route==='lineage'){nav='timeline';title='并行假设';content=lineage()}
+ else if(route==='decisions'){nav='decisions';content=decisions(b?Number(k):20)}
+ else if(route==='round'){nav='round';content=round()}
+ else if(route==='question'&&q){title=Q[k].short;selected=k;content=detail(Q[k],p)}
+ else if(route==='model'&&Object.hasOwn(A,k)){title='配置 '+k;content=record(k)}
+ else if(route==='run'&&Object.hasOwn(R,k)){title=k;content=record(R[k].arm,k)}
+ else if(route==='models'){title='配置索引';failedOnly=k==='failed';lookup='';content=modelIndex()}
+ else if(route==='method'){title='口径与证据';content=method()}
+ else {if(q)selected=k;content=home()}
+ if(currentPath&&currentPath!==here)scrollPositions.set(currentPath,scrollY)
+ const same=currentPath&&currentPath.split('/')[0]==='home'&&route==='home'&&q
+ currentPath=here
+ document.title=(title||pages[nav])+' · Panel Lab'
+ document.querySelectorAll('nav a').forEach(el=>{
+    if(nav===el.dataset.page)el.setAttribute('aria-current','page')
+    else el.removeAttribute('aria-current')
+ })
+ const root=$('paper')
+ if(!same||!$('focus'))root.innerHTML=content
+ else focusTopic()
+ if(!initial&&!same)root.focus({preventScroll:true})
+ let pos=scrollPositions.get(here)??0
+ if(route==='home'&&k&&$('grid'))pos=Math.max(0,$('grid').getBoundingClientRect().top+scrollY-24)
+ if(route==='lineage'&&q)pos=Math.max(0,$('line-'+k).getBoundingClientRect().top+scrollY-28)
+ if(route==='question'&&p&&document.querySelector('.section-title'))pos=Math.max(0,document.querySelector('.section-title').getBoundingClientRect().top+scrollY-32)
+ if(!same)window.scrollTo(0,pos)
+ dataStamp()
+}
+function interactions(){
+ const main=$('paper')
+ main.addEventListener('click',event=>{
+   const btn=event.target.closest('button')
+   if(!btn)return
+   const oldFocus=btn.matches(':focus-visible')
+   if(btn.dataset.topic){
+     selected=btn.dataset.topic
+     history.replaceState(null,'','#home/'+selected)
+     currentPath='home/'+selected
+     focusTopic()
+     if(matchMedia('(max-width: 860px)').matches)$('focus').scrollIntoView({block:'start'})
+   }
+   if(btn.dataset.measure||btn.dataset.window||btn.dataset.seed!==undefined){
+     const before=btn.getBoundingClientRect().top
+     const wasOpen=!!$('focus').querySelector('details[open]')
+     if(btn.dataset.seed!==undefined)emphasis=emphasis===Number(btn.dataset.seed)?-1:Number(btn.dataset.seed)
+     windowKey=btn.dataset.window||windowKey
+     measure=btn.dataset.measure||measure
+     const query=btn.dataset.seed!==undefined?'[data-seed="'+btn.dataset.seed+'"]':btn.dataset.window?'[data-window="'+windowKey+'"]':'[data-measure="'+measure+'"]'
+     focusTopic()
+     if(wasOpen)$('focus').querySelector('details').open=true
+     const after=main.querySelector(query)
+     if(oldFocus)after.focus({preventScroll:true})
+     const shift=after.getBoundingClientRect().top-before
+     if(Math.abs(shift)>2)scrollBy(0,shift)
+   }
+ })
+ main.addEventListener('change',({target:t})=>{
+   if(t.id==='compare')location.hash='question/'+selected+'/'+t.value
+   if(t.id==='decide-pick')location.hash='decisions/'+t.value
+   if(t.id==='timeline-pick')location.hash='timeline/'+t.value
+ })
+ main.addEventListener('input',({target:t})=>{
+   if(t.id==='query'||t.id==='errors'){
+     lookup=$('query').value;failedOnly=$('errors').checked
+     $('matches').innerHTML=modelTable()
+   }
+ })
+ for(const event of ['pointerover','focusin','pointerout','focusout']){
+   main.addEventListener(event,e=>{
+     const point=e.target.closest('[data-info]')
+     if(point&&$('readout'))$('readout').textContent=event.endsWith('out')?'EMA 时间常数按有效样本计。点选种子突出曲线，点选数据点查看原值。':point.dataset.info
+   })
+ }
+ if('scrollRestoration' in history)history.scrollRestoration='manual'
+ window.addEventListener('hashchange',()=>{if(study)render()})
+}
+function message(v){
+ $('message').textContent=v
+}
+async function getText(path){
+ const abort=new AbortController(),timeout=setTimeout(()=>abort.abort(),15000)
+ try{
+   const resp=await fetch('./'+path,{cache:'no-store',credentials:'omit',redirect:'error',signal:abort.signal})
+   if(!resp.ok)throw Error('无法取得公开快照')
+   return await resp.text()
+ }finally{clearTimeout(timeout)}
+}
+async function checksum(raw){
+ const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))
+ return [...new Uint8Array(hash)].map(v=>v.toString(16).padStart(2,'0')).join('')
+}
+function dataStamp(){
+ const old=Date.now()-Date.parse(statusInfo.date)>7200000&&!statusInfo.finish&&!statusInfo.stop
+ $('stamp').textContent=(localCopy?'离线快照 · ':'数据截至 ')+stamp(statusInfo.date)+' 北京时间'
+ if($('brief-time'))$('brief-time').textContent='截至 '+stamp(statusInfo.date).slice(5,16)+' 北京时间'
+ document.querySelectorAll('.pulse').forEach(el=>{
+   el.classList.toggle('delayed',old||statusInfo.stop)
+   el.title=$('stamp').textContent
+   el.querySelector('span').textContent=phase()+(old?' · 超过 2 小时未更新':'')
+ })
+}
+async function refresh(manual=false){
+ if(downloading)return
+ downloading=true
+ $('refresh').disabled=true
+ if(manual)message('正在检查已发布的快照…')
+ try{
+   const embedded=localCopy?JSON.parse($('embedded').textContent):null
+   const next=localCopy?embedded.latest:JSON.parse(await getText('latest.json'))
+   if(next.schema!==1||!/^[a-f0-9]{64}$/.test(next.study)||!Number.isFinite(Date.parse(next.formal.date)))throw Error('快照格式不匹配')
+   if(shellId!==next.shell||next.study!==pinnedStudy){
+     message('页面版本已更新，请刷新浏览器重新加载。')
+     return
+   }
+   if(statusInfo&&Date.parse(next.formal.date)<Date.parse(statusInfo.date))throw Error('快照滞后')
+   const start=!study, changed=JSON.stringify(next.formal)!==JSON.stringify(statusInfo)||revision!==next.study
+   if(revision!==next.study){
+     const path='study-'+next.study+'.json'
+     const raw=localCopy?embedded.raw:await getText(path)
+     if(await checksum(raw)!==next.study)throw Error('公开摘录校验不匹配')
+     const data=JSON.parse(raw)
+     if(data.edition!=='yambda-5b-20261219')throw Error('研究版本不符')
+     loadStudy(data);revision=next.study
+     if(!localCopy){$('raw-data').href='./'+path;$('raw-data').hidden=false}
+   }
+   statusInfo=next.formal
+   if(start)render(true)
+   else if(changed&&location.hash.split('/')[0]==='#round'){
+     const scroll=scrollY, opened=$('paper').querySelector('details[open]')
+     render(true)
+     if(opened)$('paper').querySelector('details').open=true
+     window.scrollTo(0,scroll)
+   }
+   dataStamp()
+   message(!start&&changed?'记录已更新至 '+stamp(statusInfo.date)+' 北京时间。':manual?'已检查，当前为最新发布的快照。':'')
+ }catch(_){
+   message(study?'更新暂时不可用，已保留上一次核对过的快照。':'未能核对公开快照。请稍后重试或刷新页面。')
+   if(!study)$('paper').innerHTML='<p class="loading">研究记录暂不可用。未读取到数据，不能推断实验没有运行。</p>'
+ }finally{
+   downloading=false;$('refresh').disabled=false
+ }
+}
+interactions()
+$('refresh').hidden=localCopy
+$('refresh').addEventListener('click',()=>refresh(true))
+if(!localCopy){
+ setInterval(()=>{if(!document.hidden)refresh()},90000)
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})
+}
+refresh()
