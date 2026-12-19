@@ -244,8 +244,56 @@ def _validate_training(pilot, study, arms):
     require(active <= 16, "同时在途的训练超过卡位数")
 
 
+# 07 §5.4：发布脚本只认已复核的研究问题、配方顺序和任务图，不接受执行端的自由文本。
+PLAN_DIGEST = "e746c16064267864898a7219b8a2a666b6310a3b3871d8ea0192e1f2e7a846b2"
+
+
+def _plans(raw):
+    require(digest(raw) == PLAN_DIGEST, "研究问题清单摘要不匹配")
+    plans = json.loads(raw, object_pairs_hook=_unique)
+    require(type(plans) is list, "研究问题清单格式错误")
+    seen = {PILOT_STUDY, BRIDGE_STUDY, GROUPING_STUDY, "pilot", "bridge", "grouping", "agenda"}
+    for plan in plans:
+        exact(plan, "key topic study release steps title question summary prior design contrasts criteria")
+        for field, pattern in (("key", r"[a-z][a-z0-9_]*"), ("study", r"[0-9a-f]{64}"), ("release", r"[0-9a-f]{40}")):
+            v = plan[field]
+            require(type(v) is str and re.fullmatch(pattern, v) and v not in seen, "路线、任务图或发布版本重复或无效")
+            seen.add(v)
+        numeric(plan["topic"], 1, 6, integer=True)
+        numeric(plan["steps"], 1, 2**53 - 1, integer=True)
+        names, labels = set(), set()
+        for arm, label, explanation, size in plan["design"]:
+            require(re.fullmatch(r"(?:joint_[EJ]|pwm_[a-z0-9_]+)", arm) and arm not in names,
+                    "计划的模型名称重复或无效")
+            require(re.fullmatch(r"[A-Z][a-zA-Z0-9]*", label) and label not in labels and explanation,
+                    "模型代号重复或无效")
+            numeric(size, 1, 2**53 - 1, integer=True)
+            names.add(arm)
+            labels.add(label)
+        require([x[0] for x in plan["design"][:2]] == ["joint_E", "joint_J"] and len(names) >= 3,
+                "缺少主网、容量参照或研究候选")
+        require(plan["contrasts"] and all(len(keys) in (2, 4) and set(keys) <= labels
+                                         for keys in plan["contrasts"]), "配对关系与方案不符")
+    return plans
+
+
+def validate_followup(run, plan, history):
+    """04 §4：只展示上一轮已核验的连续实验。每轮逐项排除借用旧回执、改参数量或训练步数。"""
+    require(history and history[-1] and history[-1]["verified"], "前一轮没有完整回传")
+    sizes = {arm: size for arm, _, _, size in plan["design"]}
+    _validate_training(run, plan["study"], tuple(sizes))
+    require(run["date"] >= history[-1]["date"], "新旧实验时间倒置")
+    if run["verified"]:
+        old = {row["receipt"] for item in history for row in item["rows"]}
+        for row in run["rows"]:
+            require(row["receipt"] not in old, "复用了另一轮的训练回执")
+            require(row["parameters"] == sizes[row["arm"]], "参数量不符合已核对的配方")
+            require(row["expected_steps"] == plan["steps"], "步数与预登记不符")
+
+
 def build(source: Path, study: Path, progress: Path, out: Path, check: bool = False, *,
-          pilot: Path | None = None, bridge: Path | None = None, grouping: Path | None = None):
+          pilot: Path | None = None, bridge: Path | None = None, grouping: Path | None = None,
+          followup: list[Path] | None = None):
     """只写新目录，不递归复制任何输入。脚本和数据中都不能夹带额外文件。"""
     raw = read(study)
     checked_study(raw)
@@ -257,6 +305,10 @@ def build(source: Path, study: Path, progress: Path, out: Path, check: bool = Fa
             "PWM 聚合摘录不在已审范围内")
     require(files["index.html"].count(b"__PWM__") == 1, "缺少独立的 PWM 摘录占位")
     files["index.html"] = files["index.html"].replace(b"__PWM__", pwm)
+    plans = _plans(read(source / "rounds.json"))
+    marker = b"/*__ROUNDS__*/[]"
+    require(files["viewer.js"].count(marker) == 1, "研究清单占位符无效")
+    files["viewer.js"] = files["viewer.js"].replace(marker, encode(plans).rstrip())
     # 代码与记录各自版本化。页面更新时若脚本版本不再兼容，提示完整刷新。
     build_id = digest(encode({k: digest(v) for k, v in files.items()}))[:16]
     require(files["index.html"].count(b"__REV__") == 3, "资源版本占位符无效")
@@ -270,13 +322,22 @@ def build(source: Path, study: Path, progress: Path, out: Path, check: bool = Fa
         validate_pilot(item)
         latest["pilot"] = item
     if bridge is not None:
-        followup = json.loads(read(bridge), object_pairs_hook=_unique)
-        validate_bridge(followup, latest.get("pilot"))
-        latest["bridge"] = followup
+        second = json.loads(read(bridge), object_pairs_hook=_unique)
+        validate_bridge(second, latest.get("pilot"))
+        latest["bridge"] = second
     if grouping is not None:
         batch = json.loads(read(grouping), object_pairs_hook=_unique)
         validate_grouping(batch, latest.get("bridge"), latest.get("pilot"))
         latest["grouping"] = batch
+    if followup:
+        require("grouping" in latest and len(followup) <= len(plans), "缺少分组结果或存在未登记的后续轮次")
+        history = [latest[k] for k in ("pilot", "bridge", "grouping")]
+        latest["followups"] = []
+        for path, plan in zip(followup, plans[:len(followup)], strict=True):
+            run = json.loads(read(path), object_pairs_hook=_unique)
+            validate_followup(run, plan, history)
+            history.append(run)
+            latest["followups"].append(run)
     files["latest.json"] = encode(latest)
     files[".nojekyll"] = b""
     if check:
@@ -298,6 +359,7 @@ def main():
     parser.add_argument("--pilot", type=Path, help="公开核对端的 Yambda 五窗训练进度，不接收原始回执")
     parser.add_argument("--bridge", type=Path, help="第二轮组均值与跨周传递，单独核验 27 项执行摘要")
     parser.add_argument("--grouping", type=Path, help="第三轮字段分组，单独核验 15 项执行摘要")
+    parser.add_argument("--followup", action="append", type=Path, help="第四轮起按登记顺序重复指定训练摘录")
     parser.add_argument("--check", action="store_true", help="只读核对现有快照")
     print("静态页面版本", build(**vars(parser.parse_args())))
 

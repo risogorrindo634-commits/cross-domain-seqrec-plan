@@ -2,7 +2,7 @@
 
 [查看研究页](https://risogorrindo634-commits.github.io/panel-lab/) · [并行问题](https://risogorrindo634-commits.github.io/panel-lab/#lineage) · [决策回放](https://risogorrindo634-commits.github.io/panel-lab/#decisions/20) · [研究路线](https://risogorrindo634-commits.github.io/panel-lab/#routes) · [Yambda 跨期验证](https://risogorrindo634-commits.github.io/panel-lab/#round)
 
-[用户状态演化模型](https://risogorrindo634-commits.github.io/panel-lab/#pwm) 沿用 PWM（Panel World Model）作为研究代号。契约 1.5 的[字段分组](https://risogorrindo634-commits.github.io/panel-lab/#pwm/grouping)与[组均值和跨周传递](https://risogorrindo634-commits.github.io/panel-lab/#pwm/bridge)、契约 1.4 的[首轮五窗训练](https://risogorrindo634-commits.github.io/panel-lab/#pwm/yambda)和契约 1.3 的[合成验证](https://risogorrindo634-commits.github.io/panel-lab/#pwm/bundle)分开展示。`pwm-summary.json` 只保留经复核的指标、成本和摘要引用。构建时核对固定摘要后将其嵌入入口页，不计入真实数据统计。事后诊断及 H8、H7 待检验解释见[研究记录](https://github.com/risogorrindo634-commits/panel-lab/blob/ab5a82e89c89d5084b00f30569aa099f60cd470f/doc/pwm/round-01.md)。
+[用户状态演化模型](https://risogorrindo634-commits.github.io/panel-lab/#pwm) 沿用 PWM（Panel World Model）作为研究代号。契约 1.5 的[近期水平与变化](https://risogorrindo634-commits.github.io/panel-lab/#pwm/windows)、[字段分组](https://risogorrindo634-commits.github.io/panel-lab/#pwm/grouping)与[组均值和跨周传递](https://risogorrindo634-commits.github.io/panel-lab/#pwm/bridge)、契约 1.4 的[首轮五窗训练](https://risogorrindo634-commits.github.io/panel-lab/#pwm/yambda)和契约 1.3 的[合成验证](https://risogorrindo634-commits.github.io/panel-lab/#pwm/bundle)分开展示。`pwm-summary.json` 只保留经复核的指标、成本和摘要引用。构建时核对固定摘要后将其嵌入入口页，不计入真实数据统计。事后诊断及 H8、H7 待检验解释见[研究记录](https://github.com/risogorrindo634-commits/panel-lab/blob/ab5a82e89c89d5084b00f30569aa099f60cd470f/doc/pwm/round-01.md)。
 
 用公开数据上的 Yambda 5B 首批消融演示如何复核研究过程。主干保存静态页源文件和校验器。独立的 [Pages 分支](https://github.com/risogorrindo634-commits/panel-lab/tree/public-pages) 只放七个可公开的文件。它不参与研究安装、外网档签发、预算审批或版本切换。
 
@@ -18,19 +18,22 @@
 - 训练探索的决策回放先显示计划中的科研原文摘录，以及立项时已有回执。后续结果默认折叠。明确引用需要原文和已完整结算的证据。此前缺少的记录无法从事后结果恢复。
 - Yambda 跨期验证展示选参、训练、推理和逐期比较进度，只在整轮核对后显示原始结论。开发选择、真实的时间外比较和独立锁定确认分开。见[研究口径](../../contracts/04_research_contract.md)与[工程参考](../../contracts/07_engineering_reference.md)。
 
-- 五窗训练按预登记矩阵排列，顺序不表示开工先后。已预留表示有派单、尚未确认启动。已启动包括分片解码和等待结算，无法据此推断实时 NPU 利用率。只计算已结算的卡时。首轮 21 项、第二轮 27 项和第三轮 15 项分别在整批核验后展示固定末轮的训练内指标。没有测试查询、跨期判定或自动晋级。
+- 五窗训练按预登记矩阵排列，顺序不表示开工先后。已预留表示有派单、尚未确认启动。已启动包括分片解码和等待结算，无法据此推断实时 NPU 利用率。只计算已结算的卡时。首轮 21 项、第二轮 27 项、第三轮 15 项和第四轮 24 项分别在整批核验后展示固定末轮的训练内指标。没有测试查询、跨期判定或自动晋级。
 
 ## 复建一个已公开版本
 
-只用同一 Pages 提交里的公开文件。研究摘录名称包含其完整 SHA-256。用下列命令从仓库外已有的干净静态目录 `PUBLIC` 复建到新的 `OUTPUT`。这里的示例不访问网络。
+使用与该次发布匹配的主干源码和同一 Pages 提交里的公开文件。研究摘录名称包含其完整 SHA-256。用下列命令从仓库外已有的干净静态目录 `PUBLIC` 复建到新的 `OUTPUT`。这里的示例不访问网络。
 
 ```bash
 python3 -c 'import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 snapshot = json.loads(pathlib.Path(sys.argv[2]).read_bytes())
-for field, filename in (("formal", "progress.json"), ("pilot", "pilot.json"), ("bridge", "bridge.json")):
+for field, filename in (("formal", "progress.json"), ("pilot", "pilot.json"), ("bridge", "bridge.json"),
+                        ("grouping", "grouping.json")):
     if field in snapshot:
-        (p / filename).write_text(json.dumps(snapshot[field], ensure_ascii=False), encoding="utf-8")' "$SCRATCH" "$PUBLIC/latest.json"
+        (p / filename).write_text(json.dumps(snapshot[field], ensure_ascii=False), encoding="utf-8")
+for i, row in enumerate(snapshot.get("followups", [])):
+    (p / f"next-{i:04d}.json").write_text(json.dumps(row, ensure_ascii=False), encoding="utf-8")' "$SCRATCH" "$PUBLIC/latest.json"
 set --
 if test -f "$SCRATCH/pilot.json"; then
     set -- --pilot "$SCRATCH/pilot.json"
@@ -38,6 +41,14 @@ fi
 if test -f "$SCRATCH/bridge.json"; then
     set -- "$@" --bridge "$SCRATCH/bridge.json"
 fi
+if test -f "$SCRATCH/grouping.json"; then
+    set -- "$@" --grouping "$SCRATCH/grouping.json"
+fi
+for packet in "$SCRATCH"/next-*.json; do
+    if test -f "$packet"; then
+        set -- "$@" --followup "$packet"
+    fi
+done
 
 python3 -m tools.research_pages --source doc/research --study "$PUBLIC"/study-*.json \
   --progress "$SCRATCH/progress.json" "$@" --out "$OUTPUT"
@@ -59,6 +70,12 @@ python3 -m tools.research_pages --source doc/research --study "$PUBLIC"/study-*.
 
 [研究方向与停止条件](https://risogorrindo634-commits.github.io/panel-lab/#pwm/agenda)用同一条路线展示下一批问题。已经核验的任务进度来自执行快照，人工输入检查、研究提案和工程缺口不计入真实训练。每个问题列出反例与可追溯的调研来源。
 
+## 第四轮及后续实验
+
+[研究方向](https://risogorrindo634-commits.github.io/panel-lab/#pwm/agenda)把每次预登记的主候选与同轮主网 E 的距离排列在一起。各轮显示的候选由登记时确定，避免事后挑选最高分。点击实验可查全部分支、相同种子下的 AUC 和 AP 差、参数量、峰值显存和费用。首三轮仍沿用原始证据链接。
+
+[第四轮](https://risogorrindo634-commits.github.io/panel-lab/#pwm/windows)检验历史水平与显式差分的区别。[实验清单](rounds.json)保存经核对的执行版本、登记摘要、展示说明、分组、配对和停止条件。新增一轮时，在整批配方与执行端任务图对账后追加该项，并核对生成器中的清单摘要。清单本身不会生成训练记录。没有对应执行快照时不显示该轮。
+
 ## 更新方式与边界
 
 GitHub Pages 由仓库管理员选用 `Deploy from a branch`，来源为 `public-pages` 的 `/ (root)`。一次完整的静态快照作为一个提交。独立分支不合并回主干，也不发布整个代码目录。
@@ -67,6 +84,6 @@ GitHub Pages 由仓库管理员选用 `Deploy from a branch`，来源为 `public
 
 Yambda 跨期进度在独立的核对端从已知研究计划提取，不把别的执行版本套入这份表。构建器只接受可公开的固定枚举、数值和 UTC 时间，不读原始反馈或密钥，不签字。已结算步骤记录配置、种子、任务类型、退出码与耗费。仅在已结束、已核验、两期三项问题齐备时附上各期评测器的原始摘要。数据包不包含服务器标识、用户级数据、预测向量和私有路径。
 
-五窗训练的首轮用 `--pilot` 传入，第二轮另用 `--bridge`，第三轮再用 `--grouping`。各自只认本轮的任务图、预登记配方顺序和三枚种子。后续各轮必须有已核验的前序记录，拒绝借用旧回执、在核验前夹带分数或错用参数量不匹配的对照。进度只含核对时间、执行状态、退出码和费用。回传核验完成后增加末轮 AUC、AP、预期步数、参数量、显存峰值和回执摘要。构建器检查枚举、范围和组合关系，来源仍由独立执行端验证。不得用自填的 `verified` 代替回传。
+五窗训练的首轮用 `--pilot` 传入，第二轮另用 `--bridge`，第三轮再用 `--grouping`。第四轮起按执行顺序逐份追加 `--followup`。各自只认本轮的任务图、预登记配方顺序和三枚种子。后续各轮必须有已核验的前序记录，拒绝借用旧回执、在核验前夹带分数或错用参数量不匹配的对照。进度只含核对时间、执行状态、退出码和费用。回传核验完成后增加末轮 AUC、AP、预期步数、参数量、显存峰值和回执摘要。构建器检查枚举、范围和组合关系，来源仍由独立执行端验证。不得用自填的 `verified` 代替回传。
 
 重要阶段结算后显式重建、复核并发布静态快照。打开的页面每 90 秒或回到前台时检查最新版本。**数据时间是源端最后核对时间**，不等于浏览器刷新时间。遇到旧快照、网络中断或版本变化时提示用户。没有向训练服务器开放接口，也没有把访问令牌放进网页。回退时在静态分支用新提交恢复上一份已复核的完整文件集，保留历史。

@@ -575,3 +575,20 @@ footer a:hover{color:var(--rust)}
 .agenda-now .phase-queued{background:#d7d3c9}
 .agenda-now .phase-failed{background:#80223b}
 @media(max-width:520px){.agenda-amount time{width:100%}.agenda-meter{gap:3px}}
+/* 04 §4。只画整批核验后的训练内差值，使用与主网差值对称的横轴。 */
+.diff-chart{margin:18px 0;font-variant-numeric:tabular-nums}
+.diff-row{display:grid;grid-template-columns:64px 94px minmax(120px,1fr) 108px 94px;align-items:center;column-gap:14px;text-align:right;min-height:42px;border-bottom:1px solid var(--fine)}
+.diff-row b{text-align:left}
+.diff-axis{display:block;width:100%;height:27px}
+.diff-axis .positive{fill:var(--fern)}
+.diff-axis .negative{fill:var(--copper)}
+.diff-axis path{stroke:var(--ink);vector-effect:non-scaling-stroke}
+.diff-key{font-size:13px;color:var(--soft)}
+.diff-key span:nth-child(3){text-align:center}
+.agenda-item footer{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 12px}
+@media(max-width:740px){
+ .diff-row{grid-template-columns:30px 1fr 1.2fr 1fr;column-gap:5px;font-size:clamp(11px,3.25vw,14px);padding:10px 0 6px}
+ .diff-axis{height:15px;grid-column:1/-1;grid-row:2;margin-top:4px}
+ .diff-key span:nth-child(3){display:none}
+ .diff-key{font-size:12px}
+}
