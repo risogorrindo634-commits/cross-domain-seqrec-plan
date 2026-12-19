@@ -6,7 +6,7 @@ from pathlib import Path
 import os
 import time
 
-from launcher import campaign, checkpoint, core, round_jobs, round_service as service
+from launcher import campaign, checkpoint, core, device_pool, round_jobs, round_service as service
 from launcher.mandate import current, read_state
 from rsi.schema import digest, read, require, save
 
@@ -80,10 +80,21 @@ def _collect(ctx, book):
 
 def _closing(ctx, book, control):
     """03§4.2：停机并排空在途记录后自动封存余额。未完成的本轮按已消耗一轮计。"""
-    require(not book["stop"] and not book["pending"] and "evaluating" not in book
+    finished = device_pool.active(book["budget"]) and book["stop"] == "space_exhausted"
+    if finished:
+        require(book["phase"] == "pwm_train" and len(book["history"]) == 1
+                and book["history"][0]["graph"] == book["graph"]["graph_sha256"]
+                and set(book["done"]) == {j["fingerprint"] for j in book["graph"]["jobs"]}
+                and len(book["done"]) == book["history"][0]["own_trials"]
+                and all(row["exit_code"] == 0 for row in book["done"].values())
+                and book["trials"] == book["budget"]["prior_trials"] + len(book["done"])
+                and book["queries"] == book["budget"]["prior_queries"]
+                and book["hours"] == book["history"][0]["hours"],
+                "03§4.2：设备批次未完整结算")
+    require((not book["stop"] or finished) and not book["pending"] and "evaluating" not in book
             and control["authorization"] == ctx.permit["authorization_sha256"], "03§4.2：尚未完成核账")
     rounds = book["budget"].get("prior_rounds", 0) + len(book["history"])
-    if "registration" in book or (book["phase"] == "study" and not book["history"]):
+    if not finished and ("registration" in book or (book["phase"] == "study" and not book["history"])):
         rounds += 1
     totals = dict(rounds=rounds, trials=book["trials"], card_hours=book["hours"], queries=book["queries"])
     return dict(authorization=ctx.permit["authorization_sha256"], generation=digest(control),
@@ -192,7 +203,8 @@ def _execute(ctx, ticket, grant):
         if ctx.backend == "npu":
             # 沙箱准备耗时也占租约窗口。到期后绝不继续使用设备。
             ctx = copy(ctx)
-            ctx.record = dict(ctx.record, expires=min(ctx.lease_end, ctx.record["expires"]))
+            expires = ctx.lease_end if getattr(ctx, "device_scope", False) else min(ctx.lease_end, ctx.record["expires"])
+            ctx.record = dict(ctx.record, expires=expires)
         log = round_jobs.execute(ctx, r["job"], r["seconds"])
         reply = dict(state="finished", reservation=digest(r), log=log)
         service._signed(ctx, "reply-" + ticket, reply, exclusive=True)

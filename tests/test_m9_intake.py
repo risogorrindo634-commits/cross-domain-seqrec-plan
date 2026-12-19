@@ -111,7 +111,7 @@ def _owner_receipt(draft):
     t = draft["template"]
     return dict(schema_version="m9-owner-yambda-v1", owner_id=21, accepted_at=1700000000,
                 base="1"*40, commit="2"*40, tree="3"*40, evidence_sha256="4"*64,
-                contract_set="1.4", env_id=t["env_id"], protected_sha256=t["protected_sha256"],
+                contract_set="1.5", env_id=t["env_id"], protected_sha256=t["protected_sha256"],
                 catalog_sha256=t["catalog_sha256"], draft_sha256=schema.digest(draft))
 
 
@@ -152,7 +152,7 @@ def test_owner_receipt_cannot_change_release(tmp_path, monkeypatch):
     assert not intake._confirmation(raw, draft)
 
 
-@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto", "owner"])
+@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto", "owner", "devices"])
 def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     base = data.out.parent
     paths = {k: str(base / k) for k in ("state", "work", "trust", "inbox")}
@@ -192,7 +192,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         spec.update(schema_version="m9-intake-v2", workers=[
             dict(worker, slot="cpu", lease=None, acceptance=str(base/"cpu")),
             worker, dict(worker, host="other", acceptance=str(base/"other"), lease=str(base/"other-lease"))])
-    pilot = pool in ("pwm", "pwm_auto", "owner")
+    pilot = pool in ("pwm", "pwm_auto", "owner", "devices")
     if pilot:
         from rsi import pwm_pilot
         # 沿用测试夹具里已生成的标准七窗投影，新准备只收到五个训练窗名。
@@ -214,6 +214,9 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         else:
             budget.update(expected)
         spec["template"].update(training_only="pwm-yambda-v1", max_card_hours=42)
+    if pool == "devices":
+        spec.update(schema_version="m9-intake-devices-v1", series_id="state", closing=None)
+        del spec["budget"], spec["template"]["max_card_hours"], spec["template"]["expires"]
     schema.save(args.spec, spec)
     monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
     monkeypatch.setattr(intake, "_trusted", lambda p: p.read_bytes())
@@ -261,11 +264,18 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         intake.prepare(args)
     assert not approval.exists()
     draft = schema.read(data.out/"draft.json")
-    if pilot:
+    if pool == "devices":
+        assert draft["template"]["expires"] is None
+        assert draft["template"]["max_card_hours"] == pytest.approx(27*3601/3600)
+        assert "budget" not in schema.read(args.spec)
+        assert draft["budget"]["cards"] == 2
+        assert not ({"trials", "rounds", "card_hours"} & set(draft["budget"]))
+        assert all(draft["budget"][k] == v for k, v in expected.items())
+    elif pilot:
         assert draft["budget"] == dict(budget, **expected)
         assert schema.read(args.spec)["budget"] == budget
         assert not args.review.read_text().startswith(schema.digest(draft))
-    if pool == "owner":
+    if pool in ("owner", "devices"):
         original_read = Path.read_bytes
         marker = core.canonical(_installed(release))
         monkeypatch.setattr(Path, "read_bytes", lambda p: marker if p == Path(paths["code"])/".installed.json"
@@ -274,13 +284,13 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     else:
         raw = (schema.digest(draft)+"\n").encode()
     args.review.write_bytes(raw)
-    assert intake.prepare(args)["state"] == ("owner_adopted" if pool == "owner" else "reviewed")
+    assert intake.prepare(args)["state"] == ("owner_adopted" if pool in ("owner", "devices") else "reviewed")
     assert not approval.exists()
     role[0] = uid+1
     args.review.write_text("0"*64+"\n")
     with pytest.raises(core.LaunchError, match="复核"):
         intake.issue(seal)
-    if pool == "owner":
+    if pool in ("owner", "devices"):
         assert (data.out/"owner-adoption.json").read_bytes() == raw
         args.review.write_bytes(core.canonical(dict(_owner_receipt(draft), owner_id=37)) + b"\n")
         with pytest.raises(core.LaunchError, match="采纳记录"):
@@ -334,6 +344,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
             assert ctx.pin == proof and (ctx.judge is not None) == (options.schedule and not pilot)
             if pilot:
                 assert ctx.training_only and len(ctx.tune["jobs"]) == 27
+                assert ctx.device_scope == (pool == "devices")
                 assert not ctx.tune["comparisons"] and not signed["template"]["truth_sha256"]
                 assert all(j["backend"] == "npu" and j["role"] == "train" for j in ctx.tune["jobs"])
         assert ctx.tune["study_sha256"] == frozen["study_sha256"]

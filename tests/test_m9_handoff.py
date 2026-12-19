@@ -228,13 +228,13 @@ def test_release_scope_cannot_be_laundered(tmp_path, monkeypatch, scope, version
     (code / lock.parent).mkdir()
     (code / lock).write_text("# scope: " + scope + "\n")
     (code / protected).write_text("reviewed")
-    report = dict(status="verified", contract=dict(version="1.4"), env=dict(profile="external", env_id="a"*64),
+    report = dict(status="verified", contract=dict(version="1.5"), env=dict(profile="external", env_id="a"*64),
                   protected=dict(version=version))
     monkeypatch.setattr(guard, "preflight", lambda *a, **kw: (report, "test", "a"*64))
     assert handoff._external(code, code)["test_only"] is test
 
 
-@pytest.mark.parametrize("version", ["1.1", "1.2", "1.3", "1.5", ""])
+@pytest.mark.parametrize("version", ["1.1", "1.2", "1.3", "1.4", "1.6", ""])
 def test_release_must_match_current_contract_set(tmp_path, monkeypatch, version):
     """00§5.2#9@1.3：新版本只用于新登记的执行；旧版或未知契约集的外网包一律拒收，不改号追认。"""
     code = tmp_path.resolve()
@@ -245,7 +245,7 @@ def test_release_must_match_current_contract_set(tmp_path, monkeypatch, version)
     report = dict(status="verified", contract=dict(version=version), env=dict(profile="external", env_id="a"*64),
                   protected=dict(version="v2"))
     monkeypatch.setattr(guard, "preflight", lambda *a, **kw: (report, "test", "a"*64))
-    with pytest.raises(schema.Blocked, match=r"仅接收 1\.4 外网版"):
+    with pytest.raises(schema.Blocked, match=r"仅接收 1\.5 外网版"):
         handoff._external(code, code)
 
 

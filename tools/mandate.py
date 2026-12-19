@@ -10,7 +10,7 @@ import stat
 import tempfile
 import time
 
-from launcher import core
+from launcher import core, device_pool
 from launcher.mandate import binding, initial, sha, valid
 
 
@@ -22,12 +22,17 @@ def transition(previous, action, record, instruction):
           and instruction["previous"] == sha(previous), "指令未绑定当前授权及历史")
     valid(set(instruction) == {"authorization", "action", "scope", "previous", "receipt"}
           and re.fullmatch("[0-9a-f]{64}", instruction["receipt"]), "缺少独立指令回执")
-    valid(0 <= prior["rounds"] < scope["limits"]["rounds"]
-          and 0 <= prior["trials"] < scope["limits"]["trials"]
-          and 0 <= prior["card_hours"] < scope["limits"]["card_hours"] and prior["queries"] >= 0,
-          "授权已耗尽或历史消耗异常")
-    valid(record["schema_version"] == "m9-campaign-v2" and scope["expires"] > time.time()
-          and re.fullmatch("[A-Za-z0-9_-]{1,80}", scope["budget_id"]), "授权格式或时限不符")
+    if device_pool.active(scope):
+        valid(record["budget"]["closing_sha256"] == instruction["receipt"]
+              and (previous is not None or (instruction["receipt"] == sha(None) and not any(prior.values()))),
+              "首批必须从空账登记，后续批次必须绑定实际清账原件")
+    else:
+        valid(0 <= prior["rounds"] < scope["limits"]["rounds"]
+              and 0 <= prior["trials"] < scope["limits"]["trials"]
+              and 0 <= prior["card_hours"] < scope["limits"]["card_hours"] and prior["queries"] >= 0,
+              "授权已耗尽或历史消耗异常")
+        valid(record["schema_version"] == "m9-campaign-v2" and scope["expires"] > time.time()
+              and re.fullmatch("[A-Za-z0-9_-]{1,80}", scope["budget_id"]), "授权格式或时限不符")
     valid(action == ("advance" if previous else "register"), "只允许首次登记或停机后版本结转")
     if previous:
         valid(scope == previous["scope"], "禁止修改目标、数据、额度或调度主机")

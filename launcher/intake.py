@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from launcher import core, service
+from launcher import core, device_pool, service
 
 
 def _trusted(path):
@@ -22,6 +22,15 @@ def _trusted(path):
             or any(p.stat().st_uid != 0 or p.stat().st_mode & 0o022 for p in path.parents)):
         raise core.LaunchError("00§5：配置和复核确认须由独立系统目录只读投递")
     return path.read_bytes()
+
+
+def _valid_time(draft):
+    """03§4.2：无限期仅来自已核实的新设备授权，旧授权缺期限一律拒绝。"""
+    if device_pool.active(draft.get("budget", {})):
+        device_pool.binding(draft)
+        return True
+    expires = draft.get("template", draft)["expires"]
+    return type(expires) is int and time.time() < expires
 
 
 def _confirmation(raw, draft):
@@ -44,7 +53,8 @@ def _confirmation(raw, draft):
                 or raw != core.canonical(value) + b"\n"
                 or value["schema_version"] != "m9-owner-yambda-v1"
                 or type(value["owner_id"]) is not int or value["owner_id"] <= 0
-                or type(value["accepted_at"]) is not int or not 0 < value["accepted_at"] <= time.time() < t["expires"]
+                or type(value["accepted_at"]) is not int or not 0 < value["accepted_at"] <= time.time()
+                or not _valid_time(draft)
                 or value["base"] == value["commit"]
                 or not all(re.fullmatch("[0-9a-f]{40}", value[k]) for k in ("base", "commit", "tree"))
                 or not re.fullmatch("[0-9a-f]{64}", value["evidence_sha256"])
@@ -93,12 +103,16 @@ def _draft(spec, out, *, deadline=0):
     from rsi.recorded import valid_hash
     from rsi.schema import digest, fields, file_hash, identifier, number, plain, read, require
 
-    fields(spec, "schema_version source anchors paths planner_sha256 key_sha256 budget workers template")
+    devices = spec["schema_version"] == device_pool.INTAKE
+    fields(spec, "schema_version source anchors paths planner_sha256 key_sha256 workers template "
+           + ("series_id closing" if devices else "budget"))
     fields(spec["paths"], "code planner trust state inbox work")
     pilot = service.training_only(spec)
-    fields(spec["template"], "round_id max_card_hours expires memory_bytes site" + (" training_only" if pilot else ""))
+    require(not devices or pilot, "00§5.3：设备清单只适用于五窗训练")
+    fields(spec["template"], "round_id memory_bytes site" + ("" if devices else " max_card_hours expires")
+           + (" training_only" if pilot else ""))
     fields(spec["template"]["site"], "runtime bwrap bwrap_sha256 dev proc env seconds")
-    pool = spec["schema_version"] == "m9-intake-v2"
+    pool = devices or spec["schema_version"] == "m9-intake-v2"
     require(pool or spec["schema_version"] == "m9-intake-v1", "00§5：准备计划版本不符")
     paths = {k: plain(Path(v)) for k, v in spec["paths"].items()}
     source = spec["source"]
@@ -106,7 +120,16 @@ def _draft(spec, out, *, deadline=0):
     require(paths["code"] == integrity.repo_root() and paths["planner"] == guard.SOURCE,
             "00§5：独立安装或计划路径不符")
     template = spec["template"]
-    require(number(template["expires"], integer=True) > time.time(), "03§4.2：预算已过期")
+    if devices:
+        from launcher import pwm_training
+        plan = pwm_training.proposal(paths["code"])
+        budget = device_pool.accounting(identifier(spec["series_id"]), spec["closing"], spec["workers"])
+        budget.update(family_sha256=device_pool.plan_family(plan), goal_sha256=digest(plan["goal"]),
+                      classes_sha256=digest(plan["classes"]))
+        template = dict(template, expires=None, max_card_hours=device_pool.job_hours(plan, template["site"]["seconds"]))
+    else:
+        budget = spec["budget"]
+        require(number(template["expires"], integer=True) > time.time(), "03§4.2：预算已过期")
     number(template["memory_bytes"], integer=True, minimum=1)
     number(template["site"]["seconds"], integer=True, minimum=1)
     valid_hash(spec["key_sha256"])
@@ -115,7 +138,6 @@ def _draft(spec, out, *, deadline=0):
     root = out / "snapshot"
     settings = dict(code=paths["code"], round_id=identifier(template["round_id"]),
                     max_card_hours=template["max_card_hours"])
-    budget = spec["budget"]
     if pilot:
         # 01§8：两条路径只作跨身份的拒读探针，不能替换成空目录冒充隔离。
         require(isinstance(source, dict) and not service.visible_truth(source),
@@ -220,7 +242,7 @@ def issue(args):
         raise core.LaunchError("00§5.3：负责人采纳记录在准备与签发之间改变")
     template = draft.get("template", draft)
     if (draft["schema_version"] not in ("m9-campaign-v1", "m9-campaign-v2", "m9-independent-first-v1")
-            or type(template["expires"]) is not int or template["expires"] <= time.time()
+            or not _valid_time(draft)
             or service.visible_truth(draft["paths"])):
         raise core.LaunchError("00§4、03§4：审批无效、过期或签发端可访问评测数据")
     if service.training_only(draft) and draft["template"].get("truth_sha256") != {}:

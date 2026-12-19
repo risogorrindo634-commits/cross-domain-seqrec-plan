@@ -12,7 +12,7 @@ from pathlib import Path
 import sys
 import time
 
-from launcher import core
+from launcher import core, device_pool
 
 
 def start_isolated(seconds):
@@ -27,7 +27,7 @@ def training_only(record):
     template = record.get("template", {})
     if "training_only" not in template:
         return False
-    if (record.get("schema_version") not in ("m9-intake-v2", "m9-campaign-v2")
+    if (record.get("schema_version") not in (device_pool.INTAKE, "m9-intake-v2", "m9-campaign-v2")
             or template["training_only"] != "pwm-yambda-v1"):
         raise core.LaunchError("00§4：未知训练范围或资源池版本")
     return True

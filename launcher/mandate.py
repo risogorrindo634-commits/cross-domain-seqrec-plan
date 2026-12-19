@@ -4,13 +4,15 @@ import json
 import os
 import time
 
-from launcher import core
+from launcher import core, device_pool
 from launcher.core import record_digest as sha
 
 
 def binding(record):
-    """研究范围与累计上限固定，版本切换时仅允许重新核账后的起点和受审安装变化。"""
+    """固定已核实的研究范围。限额原样保留，设备模式另行绑定身份与任务类别。"""
     b = record["budget"]
+    if device_pool.active(b):
+        return device_pool.binding(record)
     t = record["template"]
     return dict(budget_id=b["budget_id"], expires=t["expires"],
                 limits={k: b[k] for k in ("cards", "trials", "card_hours", "rounds")},
@@ -40,7 +42,8 @@ def read_state(path, expected, record=None):
         item = json.loads(raw)
         valid(raw == core.canonical(item)+b"\n" and item["authorization"] == expected
               and path.name == "active" and path.parent.name == item["scope"]["budget_id"]
-              and item["scope"]["expires"] > time.time(), "授权范围、编号或有效期不符")
+              and (device_pool.active(item["scope"]) or item["scope"]["expires"] > time.time()),
+              "授权范围、编号或有效期不符")
         if record is not None:
             valid(item["scope"] == binding(record) and item["prior"] == initial(record), "审批与结转不符")
         # 下一条事件先落盘，再原子切换快照。中断或回退时不能依据旧的 active 启动。
