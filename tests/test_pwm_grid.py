@@ -117,3 +117,42 @@ def test_fixed_requires_numeric_and_skips_data_derived_edges():
         _net(_plan(n_numeric=0), pwm_grid="fixed", n_bins=8)
     m = _net(_plan(n_numeric=3), pwm_grid="fixed", n_bins=8)
     assert torch.equal(m.mix._edges(None), m.mix._edges(torch.full((3, 9), torch.nan)))
+
+
+def test_matched_grid_proposal_and_linear_capacity_control():
+    from pathlib import Path
+    from doc.pwm import pilot
+    from doc.pwm.bridge_probe import probe
+    from doc.pwm.bridge_review import review
+    from launcher import device_pool, pwm_training
+    from rsi import pwm_pilot, schema
+
+    root = Path(__file__).resolve().parents[1]
+    v = pwm_training.proposal(root)
+    q = pilot.proposal(root / "recipes")
+    old = pwm_pilot.window_proposal(root / "recipes")
+    assert q["pilot"]["trials"] == 18 and q["pilot"]["test_queries"] == 0
+    assert q["protocol"]["classes"] == v["classes"] and q["protocol"]["goal"] == v["goal"]
+    assert not q["training_authorized"] and not q["registrable"]
+    assert device_pool.plan_family(v) == device_pool.plan_family(old)
+    assert device_pool.workload(v) != device_pool.workload(old)
+    assert device_pool.job_hours(v, 7199) == 36
+    pair, base = v["pair"], pwm_pilot.GRID_PARENT
+    assert list(pair) == v["classes"]["order"] == [
+        "joint_E", "joint_J", "pwm_grid_sparse", base, "pwm_grid_linear", "pwm_grid_fixed"]
+    for k in ("joint_E", "joint_J", base):
+        assert pair[k] == old["pair"][k]
+    assert all(m["train"] == pair[base]["train"] for m in pair.values())
+    assert len({schema.digest(m["model"]) for m in pair.values()}) == 6
+    for k in ("fixed", "sparse"):
+        name = "pwm_grid_"+k
+        assert pair[name]["model"] == dict(pair[base]["model"], pwm_grid=k)
+        assert q["shapes"][name]["parameters"] == q["shapes"][base]["parameters"]
+    assert pair["pwm_grid_linear"]["model"] == dict(pair[base]["model"], n_bins=0)
+    assert q["shapes"][base]["parameters"] - q["shapes"]["pwm_grid_linear"]["parameters"] == 346*7*8
+    with pytest.raises(schema.Blocked):
+        probe(root / "recipes", "pwm_grid_fixed", windows=True)
+    with pytest.raises(schema.Blocked):
+        pilot.proposal(root / "recipes", windows=True, grouping=True)
+    with pytest.raises(schema.Blocked):
+        review(root, [], windows=True, grid=True)
