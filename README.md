@@ -6,6 +6,7 @@
 
 ## 从这里开始
 
+- [研究手记](https://risogorrindo634-commits.github.io/panel-lab/) 展示公开数据上的并行问题、逐种子证据和决策回放。范围及更新方式见[研究页说明](doc/research/README.md)。
 - 开发改动看 [AGENTS.md](AGENTS.md)，合并和发布看 [GOVERNANCE.md](GOVERNANCE.md)。
 - 本地验证从 [M9 空跑](M9-START.md#无训练空跑)开始。真实开发研究用[离线安装](DEPLOY.md)和 [M9 启动说明](M9-START.md)，需要独立执行环境和有效授权。
 - 模型接口、读取规则与里程碑验收见[技术实现方案](技术实现方案.md)。[历史代码和说明](https://github.com/risogorrindo634-commits/panel-lab/tree/m8-original)仅供复现。
