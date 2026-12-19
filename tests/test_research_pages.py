@@ -307,14 +307,18 @@ def test_route_cards_keep_independent_counts_and_review_sources():
     assert "if(!s.verified||s.stop)" in js and "按原计划先比较" in js
 
 
-def test_bridge_page_is_a_proposal_not_new_train_feedback():
-    """04 §4：静态提案可回溯，不扩展五窗实绩或过早展示新分数。"""
+def test_bridge_design_requires_its_own_evidence():
+    """04 §4：旧快照只展示提案。第二轮与首轮的记录、指标和批准范围严格区分。"""
     source = Path(__file__).resolve().parents[1] / "doc/research"
     js = pages.read(source / "viewer.js").decode()
     assert "pilotInfo?.verified?way('pwm/bridge'" in js
     assert "route==='pwm'&&k==='bridge'" in js
-    proposal = js.split("const bridgeCommit=", 1)[1].split("function pilotPage(", 1)[0]
-    assert "提案 · 暂无真实训练回传" in proposal and "拟训练 27 次" in proposal
+    proposal = js.split("const bridgeCommit=", 1)[1].split("const bridgeRelease=", 1)[0]
+    assert "if(!bridgeInfo)return '提案 · 暂无真实训练回传'" in js and "拟训练 27 次" in proposal
+    assert "if(!bridgeInfo?.verified)return ''" in js and "checkBridge(bridge,pilot,bridgeInfo)" in js
+    assert "if(pwm&&bridgeInfo)return bridgeProgress()" in js and "bridgeCount('settled')" in js
+    assert "timeline/bridge" in js and "decisions/bridge" in js and pages.BRIDGE_STUDY in js
+    assert "if(series==='bridge'&&bridgeInfo)" in js and "bridgeResults(key)" in proposal
     assert "bridge-answer" in proposal and 'aria-pressed' in proposal
     assert all(key not in proposal for key in ("val_auc", "val_ap", "card_hours", "pilotInfo.rows", "fetch("))
     for pair in ("'M','S'", "'Lm','Ls'", "'M','Lm'", "'R','S'", "'N','B'"):
@@ -325,3 +329,87 @@ def test_bridge_page_is_a_proposal_not_new_train_feedback():
     old["rows"][6]["arm"] = "pwm_bridge_mean"
     with pytest.raises(ValueError):
         pages.validate_pilot(old)
+
+
+def _bridge(verified=False):
+    """07§5：独立的新批次，回执摘要只来自测试对象。"""
+    rows = []
+    for arm in pages.BRIDGE_ARMS:
+        for seed in pages.SEEDS:
+            r = dict(arm=arm, seed=seed, state="queued")
+            if verified:
+                r.update(state="settled", exit_code=0, card_hours=0.8, expected_steps=3,
+                         peak_bytes=12, parameters=42, val_auc=0.6, val_ap=0.4,
+                         receipt=pages.digest(pages.encode(["bridge", arm, seed])))
+            rows.append(r)
+    return dict(date="2026-12-19T14:00:00Z", study=pages.BRIDGE_STUDY, predictions=0, queries=0,
+                verified=verified, stop=False, rows=rows)
+
+
+def test_bridge_progress_and_closed_snapshots(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "doc" / "research"
+    study, state, pilot, bridge = (tmp_path / name for name in ("study", "state", "initial", "followup"))
+    study.write_bytes(pages.encode({"edition": pages.EDITION}))
+    monkeypatch.setattr(pages, "REVIEWED", pages.digest(study.read_bytes()))
+    state.write_bytes(pages.encode(_final()))
+    pilot.write_bytes(pages.encode(_pilot()))
+    pending, final = _bridge(), _bridge(True)
+    for i in range(12):
+        pending["rows"][i]["state"] = "started"
+    assert len(pending["rows"]) == 27
+    assert [r["arm"] for r in pending["rows"][::3]] == [
+        "joint_E", "joint_J", "pwm_bridge_mean", "pwm_base", "pwm_both_mean",
+        "pwm_readout_mean", "pwm_local_mean", "pwm_local_state", "pwm_mean"]
+    builds = set()
+    for i, item in enumerate([pending, final]):
+        bridge.write_bytes(pages.encode(item))
+        out = tmp_path / f"out-{i}"
+        builds.add(pages.build(root, study, state, out, pilot=pilot, bridge=bridge))
+        latest = json.loads((out / "latest.json").read_bytes())
+        assert latest["bridge"] == item and latest["pilot"] == _pilot() and latest["formal"] == _final()
+        pages.build(root, study, state, out, check=True, pilot=pilot, bridge=bridge)
+        assert len(list(out.iterdir())) == 7
+    assert len(builds) == 1
+    with pytest.raises(ValueError, match="过期"):
+        pages.build(root, study, state, tmp_path/"out-0", check=True, pilot=pilot, bridge=bridge)
+    with pytest.raises(ValueError, match="首轮"):
+        pages.build(root, study, state, tmp_path/"no-parent", bridge=bridge)
+    with pytest.raises(ValueError, match="首轮"):
+        pages.validate_bridge(pending, _pilot(False))
+    pending["stop"] = True
+    pending["rows"][0].update(state="failed", exit_code=2, card_hours=0.1)
+    pages.validate_bridge(pending, _pilot())
+
+
+@pytest.mark.parametrize("damage", [
+    lambda x: x.update(study=pages.PILOT_STUDY),
+    lambda x: x.update(date="2026-12-18T00:00:00Z"),
+    lambda x: x.update(queries=1),
+    lambda x: x.update(predictions=1),
+    lambda x: x.update(source="原始日志"),
+    lambda x: x["rows"].pop(),
+    lambda x: x["rows"][6].update(arm="pwm_mean"),
+    lambda x: x["rows"][7].update(seed=43),
+    lambda x: x["rows"][8].update(peak_bytes=None),
+    lambda x: x["rows"][0].update(receipt=_pilot()["rows"][0]["receipt"]),
+    lambda x: x["rows"][18].update(receipt=x["rows"][7]["receipt"]),
+    lambda x: x["rows"][8].update(val_auc=float("nan")),
+    lambda x: x["rows"][9].update(expected_steps=1),
+    lambda x: [r.update(parameters=77) for r in x["rows"][6:9]],
+    lambda x: x.update(verified=False),
+])
+def test_bridge_rejects_relabelled_or_incomplete_evidence(damage):
+    item = _bridge(True)
+    damage(item)
+    with pytest.raises(ValueError, match="07§"):
+        pages.validate_bridge(item, _pilot())
+
+
+def test_bridge_never_uses_intermediate_scores_or_foreign_results():
+    for change in (dict(val_auc=0.88), dict(receipt="a" * 64), dict(host="节点")):
+        item = _bridge()
+        item["rows"][0].update(state="started", **change)
+        with pytest.raises(ValueError, match="字段"):
+            pages.validate_bridge(item, _pilot())
+    with pytest.raises(ValueError):
+        pages.validate_pilot(_bridge(True))
