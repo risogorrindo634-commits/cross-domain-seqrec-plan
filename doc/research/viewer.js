@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id)
 const localCopy = !!$('embedded')
 const pinnedStudy = document.currentScript.dataset.study
 const shellId = document.currentScript.dataset.release
-const pages = {home:'研究总览',timeline:'实验时间线',decisions:'决策回放',round:'正式首轮'}
+const pages = {home:'研究总览',timeline:'实验时间线',decisions:'决策回放',round:'正式首轮',pwm:'面板世界模型'}
 const seeds = [17,29,43]
 const repo = 'https://github.com/risogorrindo634-commits/panel-lab'
 const safe = v => String(v).replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]))
@@ -383,6 +383,99 @@ function round(){
  ${sub('最终目标需要在每个判定期和独立锁定期，相对两项强树的种子平均 ΔAUC 均严格大于 0.200，且满足约定的严格判定。')}`
 }
 
+// PWM 来自独立 CPU 合成演练。图只映射 evaluator 给出的点和区间，和真实首轮分开。
+const pwmData=JSON.parse($('pwm-evidence').textContent)
+const signed=n=>(n>0?'+':'')+num(n)
+function pwmIntervals(card,metric){
+ const points=card.periods.flatMap((v,i)=>v.pairs.map((p,j)=>({
+   name:v.period,seed:pwmData.seeds[j],y:46+29*(3*i+j)+i*25,
+   low:p['ci_'+metric][0],high:p['ci_'+metric][1],value:p['d_'+metric]
+ })))
+ // 每个问题单独缩放，保留零线，两侧留白。跨图判断大小应看数字。
+ const low=Math.min(0,...points.map(r=>r.low)),high=Math.max(0,...points.map(r=>r.high))
+ const gap=Math.max((high-low)/15,0.0001)
+ const compact=matchMedia('(max-width:565px)').matches
+ const width=compact?332:590,seedPos=compact?36:65,ticks=compact?3:5
+ const x=t=>(compact?65:115)+(compact?167:354)*(t-low+gap)/(high-low+2*gap)
+ const axis=Array.from({length:ticks},(_,i)=>low+(high-low)*i/(ticks-1))
+ const point=r=>{
+  const dx=x(r.low),end=x(r.high),color=r.high<0?'#ab4424':r.low>0?'#386253':'#77766d'
+  return `<g transform="translate(0,${r.y})"><title>${r.name} · ${r.seed} · ${signed(r.value)} [${signed(r.low)}, ${signed(r.high)}]</title>
+    <text x="0" y="5">${r.name}</text><text x="${seedPos}" y="5">${r.seed}</text>
+    <path stroke="${color}" stroke-width="1.7" d="M${dx},0 H${end} M${dx},-4 v8 M${end},-4 v8"/>
+    <circle fill="${color}" cx="${x(r.value)}" r="4.5" stroke="#fffefb" stroke-width="1.2"/>
+    <text x="${width-5}" y="5" text-anchor="end" fill="${color}">${signed(r.value)}</text></g>`
+ }
+ return `<div class="forest"><svg viewBox="0 0 ${width} 260" role="img" aria-label="各判定期和种子下的配对差值和百分之九十五置信区间，下方可展开数值表">
+   <text x="0" y="15">时期</text><text x="${seedPos-3}" y="15">种子</text>
+   <text x="${width-5}" y="15" text-anchor="end">Δ${metric.toUpperCase()}</text>
+   <path stroke="#e7e4db" d="M0,131H${width} M0,25H${width} M0,237H${width}"/>
+   ${axis.map(t=>`<path stroke="#efece5" d="M${x(t)},26 V236"/><text text-anchor="middle" x="${x(t)}" y="255">${num(t,3)}</text>`).join('')}
+   <path stroke="#8f8c82" stroke-dasharray="3 3" d="M${x(0)},25V237"/>${points.map(point).join('')}
+ </svg></div>`
+}
+matchMedia('(max-width:565px)').addEventListener('change',()=>{
+ const chart=document.querySelector('.forest')
+ if(!chart)return
+ const [,key,metric]=location.hash.split('/')
+ chart.outerHTML=pwmIntervals(pwmData.cards[Number(key==='groups')],metric==='ap'?'ap':'auc')
+})
+const interval=(p,k)=>'['+p['ci_'+k].map(signed).join(', ')+']'
+function pwmPage(key,measure){
+ const d=pwmData,groups=key==='groups',card=d.cards[Number(groups)],metric=measure==='ap'?'ap':'auc'
+ const label=groups?'单组 PWM':'smoke',route='pwm/'+(groups?'groups':'bundle')
+ const choices=[['bundle','01','整体架构','PWM 对 smoke'],['groups','02','分组消融','多组对单组']]
+ // 这里的区间数只解释当前图。判定与方向直接取自评测器，不能用图中的配色代替。
+ const intervals=card.periods.flatMap(p=>p.pairs.map(row=>row['ci_'+metric]))
+ const overlap=intervals.filter(([lo,hi])=>lo<=0&&hi>=0).length
+ const note=groups?'两期点估计略高。两臂各有 6,006 个参数，六对的头部 5% lift 均相同。':
+   (metric==='ap'?'两个时期的平均 AP 都明显低于对照。':'两个时期的平均 AUC 都接近 0.5。')+'整体替换改变了多项机制，无法仅归因于 STATE。'
+ const ranges=overlap?'有 '+overlap+' 个区间覆盖零。':'所有区间上界均低于零。'
+ const values=card.periods.map(v=>[
+   safe(v.period),v.population.n,num(v.population.positive_rate,4),
+   ...['auc','ap'].flatMap(k=>[num(v.candidate.mean[k]),num(v.reference.mean[k]),signed(v.judgement['mean_d_'+k])]),
+   num(v.candidate.mean.lift5,3),num(v.reference.mean.lift5,3),badge(v.judgement.verdict,'bad')
+ ])
+ const lines=card.periods.flatMap(v=>v.pairs.map((p,i)=>[
+   v.period,d.seeds[i],...['auc','ap'].flatMap(k=>[
+      num(v.candidate.seeds[i][k]),num(v.reference.seeds[i][k]),signed(p['d_'+k]),interval(p,k)]),
+   num(v.candidate.seeds[i].lift5,3),num(v.reference.seeds[i].lift5,3),signed(p.d_lift5)
+ ]))
+ const costs=['candidate','reference'].flatMap(arm=>card.costs[arm].map(x=>[
+    arm==='candidate'?'多组 PWM':label,x.seed,x.parameters,num(x.validation),num(x.wall,3),
+    ...x.inference.flatMap(t=>[num(t.wall,3),num(t.throughput,2)]),code(x.weights_sha256.slice(0,14))
+ ]))
+ const commit=repo+'/tree/'+d.commit
+ return intro('研究路线 / PWM / 契约 '+d.contract_target,'面板世界模型',
+  '将每期字段分组，再由一个可学习的状态在各期之间传递信息。先在合成流失预测中检验这条路径能否学到信号。',
+  badge('合成验证 · 不参与真实排名','warn'))+
+  `<section class="pwm-grid"><div class="pwm-rail">
+   <h2>研究路径</h2><p>固定主标签、末轮读出、三组种子和两个判定期。先测整体，再追查一个原因。</p>
+   <div class="trail">${choices.map(([k,n,t,desc],i)=>`<a href="#pwm/${k}" ${i===Number(groups)?'aria-current="step"':''}>
+    <span class="id">${n}</span><span><b>${t}</b><small>${desc}</small></span>${badge([...new Set(d.cards[i].periods.map(p=>p.judgement.direction))].join(' / '),i?'':'bad')}</a>`).join('')}
+   <div class="off"><span class="id">—</span><span><b>STATE 消融</b><small>首卡须两期均通过</small></span>${badge('未触发')}</div></div>
+   ${sub('首卡两期均未通过，按预先约定进入分组消融。两卡结清，本轮停止。')}
+   </div><div class="paper">
+   <div class="linehead"><div class="eyebrow">0${groups?2:1} / 配对差值</div>
+    <div class="choose">${['auc','ap'].map(k=>`<a href="#${route}/${k}" ${k===metric?'aria-current="true"':''}>${k.toUpperCase()}</a>`).join('')}</div>
+   </div><h2>${groups?'单组压缩能解释退化吗？':'完整 PWM 学到了合成信号吗？'}</h2>
+   <p>${note}六个 Δ${metric.toUpperCase()} 配对中，${ranges}</p>
+   ${pwmIntervals(card,metric)}
+   ${sub('圆点为多组 PWM 减去 '+label+'。横线为用户配对重采样 1,000 次的 95% 区间，虚线为零。各卡横轴独立缩放。')}
+   </div></section>
+   <section class="pwm-evidence">
+   <div class="linehead"><h2>逐期证据</h2>${badge('对照 · '+label)}</div>
+   ${sub('三个种子各自打分后平均指标。Δ 取自评测器，未合并预测。头部列为 Top 5% lift。')}
+   ${table(['时期','人数','正例率','PWM AUC','对照 AUC','ΔAUC','PWM AP','对照 AP','ΔAP','PWM 头部','对照头部','判定'],values)}
+   ${details('查看六对种子和置信区间',table(['时期','种子','PWM AUC','对照 AUC','ΔAUC','95% 区间','PWM AP','对照 AP','ΔAP','95% 区间','PWM 头部','对照头部','Δlift'],lines))}
+   ${details('查看训练与推理成本',table(['方案','种子','参数','训练内 AUC','训练秒','A01 秒','人数/秒','A02 秒','人数/秒','权重摘要'],costs)+sub('用时取启动器墙钟，人数/秒取 predict 报告。CPU 未测设备显存。每一张卡都重训两臂，重复候选三份权重与第一卡逐字节一致。'))}
+   ${details('核对问题、证据和来源',table(['记录','摘要'],[['实验卡',card.card],['父卡',card.parent[0]||'根节点'],['计划',card.plan],['候选配方',card.candidate],['对照配方',card.reference],...card.periods.map(v=>[v.period,v.sha256]),['回传记录',card.receipt]].map(([k,v])=>[k,code(v)]),'pwm-proof')+sub('独立演练 · 数据生成版本 '+d.panel_versions[0]+' · 12 次训练 · 24 次无标签推理 · 4 次比较 · 0 NPU 卡时。摘要供定位，开发回传不能登记或晋级。')+`<div class="links">${ext(commit+'/doc/pwm','研究设计')}${ext(commit+'/rsi/pwm.py','分支规则')}${ext(commit+'/model/pwm.py','代码 '+d.commit.slice(0,7))}</div>`)}
+   </section>
+   <section class="twos"><div><h2>下一步先查信号传递</h2>
+   <p>训练内留出已经落后。下一轮优先检查从列编码到状态的路径是否过早丢掉变化，再比较有无保留组均值的直接通道。若信号恢复但两期排序仍不改善，就放弃这条解释。</p></div>
+   <div>${tip('已停止追加训练','合成批次很小，只有两个语义组。这些证据不能外推到 Yambda 的 346 列输入，也没有检验世界模型式预训练。')}</div></section>`
+}
+
 function method(){
  return intro('Panel Lab   /   研究方法','证据能支持哪些结论？','这是一份公开数据集上的研究草稿，保留未采用的尝试和未解决的问题。')+
  `<article class="prose">
@@ -412,6 +505,7 @@ function render(initial=false){
  else if(route==='lineage'){nav='timeline';title='并行假设';content=lineage()}
  else if(route==='decisions'){nav='decisions';content=decisions(b?Number(k):20)}
  else if(route==='round'){nav='round';content=round()}
+ else if(route==='pwm'){nav='pwm';content=pwmPage(k,p)}
  else if(route==='question'&&q){title=Q[k].short;selected=k;content=detail(Q[k],p)}
  else if(route==='model'&&Object.hasOwn(A,k)){title='配置 '+k;content=record(k)}
  else if(route==='run'&&Object.hasOwn(R,k)){title=k;content=record(R[k].arm,k)}
@@ -502,7 +596,7 @@ async function checksum(raw){
 }
 function dataStamp(){
  const old=Date.now()-Date.parse(statusInfo.date)>7200000&&!statusInfo.finish&&!statusInfo.stop
- $('stamp').textContent=(localCopy?'离线快照 · ':'数据截至 ')+stamp(statusInfo.date)+' 北京时间'
+ $('stamp').textContent=(localCopy?'离线快照 · ':currentPath?.startsWith('pwm')?'正式轮核对时间 ':'数据截至 ')+stamp(statusInfo.date)+' 北京时间'
  if($('brief-time'))$('brief-time').textContent='截至 '+stamp(statusInfo.date).slice(5,16)+' 北京时间'
  document.querySelectorAll('.pulse').forEach(el=>{
    el.classList.toggle('delayed',old||statusInfo.stop)

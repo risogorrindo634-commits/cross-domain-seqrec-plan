@@ -19,6 +19,8 @@ from pathlib import Path
 # 只认已按允许字段逐列检查过的内容。修改讲解或换一份训练集摘要需独立核对后更新。
 EDITION = "yambda-5b-20261219"
 REVIEWED = "e2275b200368decea51ba40d76c6aeeb46e2690465c85d9b6519bcefa6700dcf"
+# 纯合成验证另有一份可公开的聚合摘录，固定两期、三种子和两张卡。禁止把日志嵌入网页。
+PWM_REVIEWED = "fab063661d237f20c0e4b1b5c4526ce39831a884e5dc18e582f699759267a34c"
 SEEDS = (17, 29, 43)
 TREES = {f"{name}_{size}" for name in ("history", "statistics", "qualified", "qualified_statistics")
          for size in (31, 63)}
@@ -157,6 +159,11 @@ def build(source: Path, study: Path, progress: Path, out: Path, check: bool = Fa
     state = json.loads(read(progress), object_pairs_hook=_unique)
     validate(state)
     files = {name: read(source / name) for name in ASSETS}
+    pwm = encode(json.loads(read(source / "pwm-summary.json"), object_pairs_hook=_unique))
+    require(digest(pwm) == PWM_REVIEWED and b"<" not in pwm and b"&" not in pwm,
+            "PWM 聚合摘录不在已审范围内")
+    require(files["index.html"].count(b"__PWM__") == 1, "缺少独立的 PWM 摘录占位")
+    files["index.html"] = files["index.html"].replace(b"__PWM__", pwm)
     # 代码与记录各自版本化。页面更新时若脚本版本不再兼容，提示完整刷新。
     build_id = digest(encode({k: digest(v) for k, v in files.items()}))[:16]
     require(files["index.html"].count(b"__REV__") == 3, "资源版本占位符无效")

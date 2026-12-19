@@ -345,3 +345,29 @@ footer a:hover{color:var(--rust)}
 @media(max-width:680px){.line-block{padding:15px}.line-block .pair-row .chips{max-width:100%}.line-block .pair-row{gap:8px}}
 
 @media(min-width:1081px){.stats a:nth-child(5){flex:1.25}.stats a:last-child{flex:.82}}
+
+/* 合成演练和真实批次的证据视图分开，置信区间也保留对应的六行数值表。 */
+.pwm-grid {display:grid;grid-template-columns:minmax(265px,0.83fr) minmax(0,1.55fr);gap:6%;margin:10px 0 54px}
+.pwm-rail {padding-block:22px}
+.pwm-grid h2 {margin:12px 0}
+.trail {position:relative;padding:14px 0 4px}
+.trail>a,.trail>.off {position:relative;display:grid;grid-template-columns:36px 1fr auto;align-items:center;gap:12px;color:var(--ink);padding:15px;border-radius:13px;margin:6px 0;line-height:1.45}
+.trail>a:hover {background:var(--shade);text-decoration:none}
+.trail>a[aria-current] {background:#f5e8de;color:#8d3f24}
+.trail small {display:block;color:var(--soft);margin-top:4px}
+.trail .id {border:1px solid var(--fine);background:var(--base);display:grid;place-items:center;border-radius:50%;width:32px;height:32px;color:var(--soft)}
+.trail [aria-current] .id {background:var(--rust);color:white;border-color:var(--rust)}
+.trail>a::after {position:absolute;content:"";left:31px;height:35px;width:1px;background:#ccb2a2;top:calc(50% + 22px)}
+.trail>.off {color:var(--quiet);border:1px dashed var(--fine)}
+.choose {display:flex;gap:2px;background:var(--shade);padding:3px;border-radius:10px}
+.choose a {padding:5px 14px;border:1px solid transparent;border-radius:7px;font-size:13px;color:var(--soft)}
+.choose a[aria-current] {background:var(--paper);color:var(--ink);border-color:var(--fine)}
+.forest{margin:23px 0 8px;overflow:auto}
+.forest svg{display:block;width:100%;font:13px var(--mono);fill:var(--soft)}
+.pwm-evidence>.scroll {margin:20px 0}
+.pwm-proof td:last-child {white-space:normal}
+.pwm-evidence .links {margin-top:15px;flex-wrap:wrap}
+@media(max-width:960px){.pwm-grid {grid-template-columns:minmax(0,1fr);gap:12px;margin-bottom:36px}.pwm-rail{padding-top:0}.trail>a,.trail>.off{max-width:540px}}
+@media(min-width:681px) and (max-width:830px){nav{gap:13px;font-size:13px}.mast{gap:9px}.external{padding:7px 9px}.external>span{display:none}}
+@media(max-width:430px){nav{gap:6px;font-size:13px}}
+@media(max-width:352px){nav{font-size:12px;gap:3px}}

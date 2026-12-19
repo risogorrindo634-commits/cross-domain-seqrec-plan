@@ -2,6 +2,8 @@
 
 [查看研究页](https://risogorrindo634-commits.github.io/panel-lab/) · [并行问题](https://risogorrindo634-commits.github.io/panel-lab/#lineage) · [决策回放](https://risogorrindo634-commits.github.io/panel-lab/#decisions/20) · [正式首轮](https://risogorrindo634-commits.github.io/panel-lab/#round)
 
+[面板世界模型](https://risogorrindo634-commits.github.io/panel-lab/#pwm) 使用独立的 1.3 合成演练证据。`pwm-summary.json` 只保留经复核的指标、成本和摘要引用。构建时核对固定摘要后将其嵌入入口页，不计入真实数据统计。
+
 用公开数据上的 Yambda 5B 首批消融演示如何复核研究过程。主干保存静态页源文件和校验器。独立的 [Pages 分支](https://github.com/risogorrindo634-commits/panel-lab/tree/public-pages) 只放七个可公开的文件。它不参与研究安装、外网档签发、预算审批或版本切换。
 
 ## 怎么读

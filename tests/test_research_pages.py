@@ -110,6 +110,15 @@ def test_digest_and_staging(tmp_path, monkeypatch):
     assert manifest["study"] == pages.REVIEWED
     html = (a / "index.html").read_text(encoding="utf-8")
     assert "__REV__" not in html and manifest["shell"] in html
+    assert "__PWM__" not in html and "pwm-synthetic-v1" in html
+    bad = tmp_path / "unexpected"
+    bad.mkdir()
+    for key in pages.ASSETS:
+        (bad / key).write_bytes((source / key).read_bytes())
+    (bad / "pwm-summary.json").write_bytes(pages.encode({"content": "</script>"}))
+    with pytest.raises(ValueError, match="PWM"):
+        pages.build(bad, study, state, tmp_path / "bad-out")
+    assert not (tmp_path / "bad-out").exists()
     assert "connect-src 'self'" in html and "script-src 'self'" in html
     pages.build(source, study, state, a, check=True)
     (a / "latest.json").write_bytes(b"{}")
@@ -135,3 +144,19 @@ def test_json_rejects_duplicate_keys_and_links(tmp_path):
     link.symlink_to(x)
     with pytest.raises(ValueError, match="普通小文件"):
         pages.read(link)
+
+
+def test_pwm_embedding_is_independent_and_pinned():
+    source = Path(__file__).resolve().parents[1] / "doc" / "research"
+    pwm = json.loads(pages.read(source / "pwm-summary.json"))
+    assert pages.digest(pages.encode(pwm)) == pages.PWM_REVIEWED
+    assert not pwm["training_authorized"] and not pwm["registrable"] and not pwm["promoted"]
+    first, second = pwm["cards"]
+    assert second["parent"] == [first["card"]]
+    assert first["factor"] == "pwm_bundle" and second["factor"] == "pwm_groups"
+    for step in (first, second):
+        assert [p["period"] for p in step["periods"]] == ["A01", "A02"]
+        for arm in ("candidate", "reference"):
+            assert [r["seed"] for r in step["costs"][arm]] == list(pages.SEEDS)
+    assert [r["weights_sha256"] for r in first["costs"]["candidate"]] == [
+        r["weights_sha256"] for r in second["costs"]["candidate"]]
