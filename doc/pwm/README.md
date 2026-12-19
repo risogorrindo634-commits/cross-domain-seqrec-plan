@@ -6,7 +6,7 @@
 
 [首轮完整记录与反例](round-01.md) · [Yambda 五窗训练](pilot.md) · [交互式证据](https://risogorrindo634-commits.github.io/panel-lab/#pwm)
 
-2026 年 12 月 19 日，契约 1.4 外网档的 [Yambda 五窗监督训练](https://risogorrindo634-commits.github.io/panel-lab/#pwm/yambda)已启动。它与旧版的跨期验证分开记账，独立比较 E、J 和五种状态模型。只用训练内留出选优。
+2026 年 12 月 19 日，契约 1.4 外网档的 [Yambda 五窗监督训练](https://risogorrindo634-commits.github.io/panel-lab/#pwm/yambda)完成全部 21 项。完整 PWM 在三个种子上均落后于容量对照 J，改用组均值后三次均有改善，仍未追平 J。按预登记规则停止追加完整配置。详见[五窗训练回顾与下一步](yambda-01.md)。本次只用于训练内选优，与旧版的跨期验证分开记账。
 
 合成第一轮已结清。合成面板上整体替换落后 smoke，分组对照未获双期支持。停止为这个配置追加试验。人造轨迹显示，末期任一无关数值列的影响下界都超过前 11 期信号列的影响上界。优先单独验证关闭末期捷径（H8），其次单独验证无参数的组均值残差（H7）。两项都没有启动，真实 E、J 已关闭捷径。
 
