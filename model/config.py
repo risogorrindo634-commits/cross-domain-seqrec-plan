@@ -128,6 +128,8 @@ class ModelConfig:
     #: 04 §4：比较逐列相邻窗口的水平、差或有界差，默认关闭以沿用已有结构。
     pwm_window: str = "off"
     pwm_span: int = 0
+    #: 04 §4：默认沿用原数值编码。固定八段和稀疏列回退只用于因果分解网络。
+    pwm_grid: str = "default"
 
     def __post_init__(self) -> None:
         if (self.pwm not in ("off", "block", "factored", "local")
@@ -135,6 +137,10 @@ class ModelConfig:
                 or type(self.pwm_state) is not bool or type(self.pwm_causal) is not bool
                 or type(self.pwm_bridge_mean) is not bool or type(self.pwm_readout_mean) is not bool):
             raise ConfigError("03 §1：PWM 的跨期通道、分组或布尔开关无效")
+        if self.pwm_grid not in ("default", "fixed", "sparse") or (
+                self.pwm_grid != "default" and (
+                    self.pwm != "factored" or not self.pwm_causal or self.n_bins != 8)):
+            raise ConfigError("04 §4：固定分段和按列回退需要八段嵌入及因果分解骨干")
         if (self.pwm_window not in ("off", "level", "delta", "relative")
                 or type(self.pwm_span) is not int or self.pwm_span < 0
                 or (self.pwm_window == "off") != (self.pwm_span == 0)
@@ -173,6 +179,8 @@ class ModelConfig:
         if self.first_week == "off":
             # 旧配方、省略此字段的权重继续沿用原先摘要。
             out.pop("first_week")
+        if self.pwm_grid == "default":
+            out.pop("pwm_grid")
         if self.pwm_window == "off":
             out.pop("pwm_window")
             out.pop("pwm_span")
