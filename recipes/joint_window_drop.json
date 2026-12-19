@@ -1,0 +1,28 @@
+{
+  "model": {
+    "activity": "qualified",
+    "d_model": 64,
+    "dropout": 0.3,
+    "hinge": true,
+    "input_layer": "projection",
+    "n_bins": 0,
+    "n_heads": 4,
+    "n_layers": 1,
+    "residual": "gated",
+    "use_shortcut": false,
+    "window_encoder": true
+  },
+  "name": "joint_window_drop",
+  "train": {
+    "batch_size": 1024,
+    "cosine_decay": true,
+    "ema_samples": 466000,
+    "epochs": 10,
+    "joint": true,
+    "lr": 0.002,
+    "val_fraction": 0.25,
+    "weight_decay": 0.0001,
+    "forecast_weight": 0.3,
+    "forecast_target": "eligible_drop_50"
+  }
+}

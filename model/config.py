@@ -188,17 +188,23 @@ class TrainConfig:
     ablation: str | None = None
     #: 按有效样本计的参数指数移动平均时间常数。零关闭。
     ema_samples: int = 0
+    #: 04 §2：在同一组已观测的历史窗口上比较连续变化量与衰减指示量。
+    forecast_target: str = "log_change"
 
     def __post_init__(self) -> None:
         # 拒绝布尔值和转成浮点数会溢出的整数，避免训练到第一次更新才出错。
         if type(self.ema_samples) is not int or not 0 <= self.ema_samples <= sys.float_info.max:
             raise ConfigError("03 §3：ema_samples 必须是浮点范围内的非负整数，0 表示关闭参数平均")
+        if self.forecast_target not in ("log_change", "eligible_change", "eligible_drop_50"):
+            raise ConfigError("04 §2：未登记的历史窗口预测目标")
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
         out["init_groups"] = list(self.init_groups)
         if not self.ema_samples:
             out.pop("ema_samples")  # 旧配方的报告结构保持不变。
+        if self.forecast_target == "log_change":
+            out.pop("forecast_target")
         return out
 
 
@@ -392,6 +398,10 @@ def parse_recipe(payload: dict[str, Any], *, path: Path | None, tasks: Sequence[
         raise ConfigError("03 §1：余弦退火开关必须为布尔值")
     if train.forecast_weight and not model.window_encoder:
         raise ConfigError("03 §1：历史预测需要四周编码器")
+    if train.forecast_target != "log_change" and (
+        not train.forecast_weight or (model.tasks and model.tasks != ("drop_50",))
+    ):
+        raise ConfigError("04 §2、§3：历史衰减对照仅适用于单任务 drop_50 和非零历史预测权重")
     if model.n_bins < 0:
         raise ConfigError("n_bins 不能是负数（0 是「每列一个标量投影」的对照）")
     if model.column_chunks < 1:
