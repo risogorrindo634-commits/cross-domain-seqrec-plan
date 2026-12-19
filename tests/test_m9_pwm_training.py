@@ -198,7 +198,7 @@ def test_two_hosts_sixteen_slots_and_feedback(bridge_round, nodes):
 def test_scope(error):
     t = dict(training_only=pwm_pilot.ROUTE, truth_sha256={}, site=dict(seconds=7200))
     plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
-    b = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]), prior_trials=10, trials=25,
+    b = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]), prior_trials=10, trials=34,
              prior_rounds=0, rounds=1)
     record = dict(template=t, budget=b, schema_version="m9-campaign-v2")
     pilot.check_scope(record)
@@ -322,10 +322,10 @@ def test_only_reviewed_plan_can_change_seeds(nodes, monkeypatch):
     with pytest.raises(schema.Blocked, match="授权"):
         campaign._new(cpu)
     plan = pwm_pilot.proposal(cpu.paths["code"])
-    changed = dict(cpu.budget, goal_sha256=schema.digest(plan["goal"]), trials=25)
+    changed = dict(cpu.budget, goal_sha256=schema.digest(plan["goal"]), trials=37)
     assert pilot.proposal(cpu.paths["code"], changed) == plan
     graph = pilot.build(**cpu.settings)
-    assert len(graph["jobs"]) == 20 and graph["study_sha256"] != cpu.tune["study_sha256"]
+    assert len(graph["jobs"]) == 32 and graph["study_sha256"] != cpu.tune["study_sha256"]
     monkeypatch.setattr(pwm_pilot, "SEEDS", [19, 19, 47])
     with pytest.raises(schema.Blocked, match="配对"):
         pilot.build(**cpu.settings)

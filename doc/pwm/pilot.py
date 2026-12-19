@@ -54,11 +54,11 @@ def _shape(config, metas, plan):
     return info
 
 
-def proposal(directory: Path, *, initial=False, bridge=False):
+def proposal(directory: Path, *, initial=False, bridge=False, grouping=False):
     """给出各阶段备选数量，不能用作可执行图或跨阶段额度。"""
-    require(not (bridge and initial), "04 §4：只能复算一份已命名的提案")
+    require(sum((bridge, initial, grouping)) <= 1, "04 §4：只能复算一份已命名的提案")
     if not (bridge or initial):
-        item = pwm_pilot.grouping_proposal(directory)
+        item = pwm_pilot.grouping_proposal(directory) if grouping else pwm_pilot.window_proposal(directory)
         models, goal, classes = item["pair"], item["goal"], item["classes"]
         plan_summary = dict(goal=goal, classes=classes, goal_sha256=digest(goal), classes_sha256=digest(classes),
                             trials=len(models) * len(goal["seeds"]), queries=goal["test_queries"])
@@ -88,7 +88,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipes", type=Path, required=True, help="已检出的配方目录")
     which = parser.add_mutually_exclusive_group()
+    which.add_argument("--grouping", action="store_true", help="只复算第三轮分组提案")
     which.add_argument("--bridge", action="store_true", help="只复算第二轮九组历史提案")
     which.add_argument("--initial", action="store_true", help="只复算首轮七组历史提案，不切换执行计划")
     args = parser.parse_args()
-    print(canonical(proposal(args.recipes, initial=args.initial, bridge=args.bridge)).decode())
+    print(canonical(proposal(args.recipes, initial=args.initial, bridge=args.bridge, grouping=args.grouping)).decode())

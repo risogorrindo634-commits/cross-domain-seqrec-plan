@@ -105,3 +105,60 @@ def test_windows_require_prior_history_and_numeric_input():
     for plan in (_plan(n_periods=4), _plan(n_numeric=0)):
         with pytest.raises(ModelError, match="分窗对照"):
             _net(plan, pwm_span=4, pwm_window="delta")
+
+
+def test_window_matrix_keeps_recipes_and_compares_one_change():
+    from pathlib import Path
+    from doc.pwm import pilot
+    from launcher import device_pool, pwm_training
+    from rsi import pwm_pilot, schema
+
+    root = Path(__file__).resolve().parents[1]
+    plan = pwm_training.proposal(root)
+    note = pilot.proposal(root/"recipes")
+    old = pwm_pilot.grouping_proposal(root/"recipes")
+    assert all(note["protocol"][k] == plan[k] for k in ("goal", "classes"))
+    assert note["pilot"]["trials"] == 24 and not note["pilot"]["test_queries"]
+    assert not note["training_authorized"] and not note["registrable"]
+    assert device_pool.plan_family(plan) == device_pool.plan_family(old)
+    assert device_pool.workload(plan) != device_pool.workload(old)
+    assert device_pool.job_hours(plan, 7199) == 48
+    pair = plan["pair"]
+    assert list(pair) == plan["classes"]["order"] == [
+        "joint_E", "joint_J", "pwm_delta4", pwm_pilot.WINDOW_PARENT,
+        "pwm_level4", "pwm_relative4", "pwm_delta1", "pwm_level1"]
+    for k in ("joint_E", "joint_J", pwm_pilot.WINDOW_PARENT):
+        assert pair[k] == old["pair"][k]
+    assert len({schema.digest({k: v[k] for k in ("train", "model")}) for v in pair.values()}) == 8
+    assert all(raw["train"] == old["pair"]["joint_E"]["train"] for raw in pair.values())
+    contrasts = plan["classes"]["contrasts"]
+    for k, key in (("change_four", "pwm_window"), ("change_one", "pwm_window"),
+                   ("span_delta", "pwm_span"), ("span_level", "pwm_span"), ("relative", "pwm_window")):
+        a, b = contrasts[k]
+        base, case = pair[a]["model"], pair[b]["model"]
+        assert set(base) == set(case) and {n for n in base if base[n] != case[n]} == {key}
+        assert note["shapes"][a]["parameters"] == note["shapes"][b]["parameters"] == 115769
+        assert not base["use_shortcut"] and base["pwm_causal"]
+
+
+def test_window_interaction_uses_the_same_seed():
+    from pathlib import Path
+    from doc.pwm.bridge_review import _paired, review
+    from doc.pwm.bridge_probe import probe
+    from rsi import pwm_pilot, schema
+
+    root = Path(__file__).resolve().parents[1]
+    plan = pwm_pilot.window_proposal(root/"recipes")
+    values = {(a, s): dict(val_auc=.5, val_ap=.5) for a in plan["pair"] for s in (17, 29, 43)}
+    values["pwm_delta4", 17]["val_auc"] = .6
+    values["pwm_delta1", 29]["val_auc"] = .7
+    values["pwm_level4", 43]["val_ap"] = .4
+    values["pwm_level1", 17]["val_ap"] = .6
+    pairs = _paired(values, plan["classes"]["contrasts"], (17, 29, 43))
+    assert "history_interaction" not in pairs
+    assert pairs["span_interaction"]["val_auc"]["per_seed"] == pytest.approx([.1, -.2, 0])
+    assert pairs["span_interaction"]["val_ap"]["per_seed"] == pytest.approx([.1, 0, .1])
+    with pytest.raises(schema.Blocked, match="一次"):
+        review(root, [], grouping=True, windows=True)
+    with pytest.raises(schema.Blocked, match="一次"):
+        probe(root/"recipes", "pwm_level4", grouping=True, windows=True)
