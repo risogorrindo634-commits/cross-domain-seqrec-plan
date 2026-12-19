@@ -66,13 +66,28 @@ class WindowEncoder(nn.Module):
         mask = present[:, -4:]
         return self.encode(numeric[:, -4:, :3] * mask, mask)
 
-    def historical(self, numeric, present):
+    def _pairs(self, numeric, present):
         """五对历史窗口，输入起点为第 0 至 4 周，目标最晚到第 11 周。"""
         logs = numeric[:, :, :3] * present
         x = torch.stack([logs[:, i : i + 4] for i in range(5)], dim=1)
         mask = torch.stack([present[:, i : i + 4] for i in range(5)], dim=1)
         pred = self.forecast(self.encode(x, mask)).squeeze(-1)
         future = torch.stack([logs[:, i + 4 : i + 8, 2] for i in range(5)], dim=1)
-        base = torch.expm1(x[..., 2]).sum(-1)
+        return pred, x[..., 2].detach(), future.detach()
+
+    def historical(self, numeric, present):
+        """保留原来的连续量回归和全部五个窗口，不改变旧配方的权重与尺度。"""
+        pred, past, future = self._pairs(numeric, present)
+        base = torch.expm1(past).sum(-1)
         target = torch.log1p(torch.expm1(future).sum(-1)) - torch.log1p(base)
-        return pred, target.detach()
+        return pred, target
+
+    def eligible_history(self, numeric, present):
+        """01 §6、04 §2：只从历史特征构造辅助目标，不推断缺席周的行为。"""
+        pred, past, future = self._pairs(numeric, present)
+        # 桥数据的第三列是逐周合格次数的 log1p。先逐周还原整数，防止 2F = H
+        # 附近的浮点误差把负例翻成正例。资格只影响辅助损失，不改主任务人群。
+        h = torch.expm1(past).round().sum(-1)
+        f = torch.expm1(future).round().sum(-1)
+        observed = torch.stack([present[:, i : i + 8, 0].sum(-1) for i in range(5)], dim=1)
+        return pred, h, f, (observed == 8) & (h >= 20)

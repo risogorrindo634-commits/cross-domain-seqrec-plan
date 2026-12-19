@@ -114,6 +114,7 @@ class EpochMetrics:
     n_val: int = 0
     seconds: float = 0.0
     ema_updates: int = 0
+    history_pairs: int | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -127,6 +128,7 @@ class EpochMetrics:
             "n_val": self.n_val,
             "seconds": round(self.seconds, 3),
             **({"ema_updates": self.ema_updates} if self.ema_updates else {}),
+            **({"history_pairs": self.history_pairs} if self.history_pairs is not None else {}),
         }
 
 
@@ -255,6 +257,26 @@ def historical_loss(model: PanelNet, batch: TensorBatch) -> torch.Tensor:
     return (per_user * mask).sum() / mask.sum().clamp_min(1)
 
 
+def eligible_history_loss(model: PanelNet, batch: TensorBatch, target: str) -> tuple[torch.Tensor, torch.Tensor]:
+    """04 §2、§3：两种辅助目标使用相同的历史片段、主任务训练行和权重。"""
+    if model.window is None:
+        raise TrainError("03 §1：历史预测缺少四周编码器")
+    pred, h, f, valid = model.window.eligible_history(batch.numeric, batch.present)
+    if target == "eligible_change":
+        change = torch.log1p(f) - torch.log1p(h)
+        loss = nn.functional.smooth_l1_loss(pred, change, reduction="none")
+    elif target == "eligible_drop_50":
+        loss = nn.functional.binary_cross_entropy_with_logits(pred, (2 * f < h).float(), reduction="none")
+    else:
+        raise TrainError("04 §2：未登记的历史衰减对照")
+    # 同一行有多对相邻窗口时先在行内平均，避免对活跃期更长的人重复加权。
+    # 没有有效历史对的行只参与原主损失，全空批保留可微的零辅助损失。
+    mask = valid.float() * usable_mask(batch)[:, None]
+    count = mask.sum(dim=1)
+    per_row = (loss * mask).sum(dim=1) / count.clamp_min(1)
+    return per_row.sum() / (count > 0).float().sum().clamp_min(1), count.sum()
+
+
 def fit_normalizer(
     model: PanelNet, readers: Iterable[PanelReader], device: torch.device
 ) -> dict[str, int]:
@@ -381,6 +403,7 @@ def train_epochs(
         model.train()
         prior_updates = ema.updates if ema is not None else 0
         total, main_total, n_total = 0.0, 0.0, 0.0
+        history_pairs = None
         for batch in iter_tensor_batches(train_reader, device):
             optimizer.zero_grad(set_to_none=True)
             if cfg.aux_weight:
@@ -406,7 +429,14 @@ def train_epochs(
                 main = loss.detach()
             if n > 0:
                 if cfg.forecast_weight:
-                    loss = loss + cfg.forecast_weight * historical_loss(model, batch)
+                    if cfg.forecast_target == "log_change":
+                        extra = historical_loss(model, batch)
+                    else:
+                        extra, pairs = eligible_history_loss(model, batch, cfg.forecast_target)
+                        # 只在轮末同步，避免为统计有效对数而在每个批次阻塞设备。
+                        pairs = pairs.long()
+                        history_pairs = pairs if history_pairs is None else history_pairs + pairs
+                    loss = loss + cfg.forecast_weight * extra
                 loss.backward()
                 optimizer.step()
                 if ema is not None:
@@ -425,6 +455,7 @@ def train_epochs(
         row = EpochMetrics(
             epoch=epoch, train_loss=total / n_total,
             ema_updates=ema.updates - prior_updates if ema is not None else 0,
+            history_pairs=int(history_pairs.item()) if history_pairs is not None else None,
             train_main_bce=main_total / n_total, n_train=int(n_total),
         )
         if val_reader is not None:
