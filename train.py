@@ -289,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     check_session(primary, args.task, recipe.model.behavior)
     check_listens(primary, args.task, recipe.model.listen_mode)
     check_activity(primary, args.task, recipe.model.activity, recipe.model.daily_encoder)
-    plan = ColumnPlan.from_meta(primary)
+    plan = ColumnPlan.from_meta(primary, with_lags=recipe.model.pwm != "off")
     n_numeric = plan.n_numeric
     model = PanelNet(recipe.model, meta_fingerprint(primary), plan=plan)
 
@@ -359,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
         # （`predict` 仍然从面板的 meta 重算一份，再靠 meta_fingerprint 对账）。
         "columns": plan.to_json(),
     }
+    if recipe.model.pwm != "off":
+        config_payload["pwm_layout"] = model.mix.audit()
     (out / CONFIG_FILE).write_text(
         json.dumps(config_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -412,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
             **peak_memory(device),
             # M4 第三条验收（700 列下按列轴分块后显存在卡内）要的那个估算
             "column_tokens": model.memory_estimate(recipe.train.batch_size),
+            **({"pwm": model.body.cost(recipe.train.batch_size)} if recipe.model.pwm != "off" else {}),
         },
         "environment": {
             "python": platform.python_version(),

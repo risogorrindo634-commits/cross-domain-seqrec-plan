@@ -76,7 +76,19 @@ class Focus:
 
 
 # 04§4：这些是已知提案的来源和消融动机。增加条目不会扩大配方白名单或授权执行。
+PWM_FOCUS = {
+    "pwm_bundle": Focus(("internal", "capacity", "wide", "unknown"), False,
+                        "整体更换跨列和跨期表示，收益无法归因于某个部件。",
+                        "逐列堆叠的旧负例仍有效。本次延迟组压缩，限制历史消息通道，同时登记容量差和单因素复核。"),
+    "pwm_groups": Focus(("internal", "pooling", "wide"), False,
+                        "保留相同语义嵌入和参数量，仅改变同期交互之前保留的组数。",
+                        "既有池化负例针对读出。这里让多组进入同期交互并固定读出，单组胜出即不支持延迟压缩。"),
+    "pwm_state": Focus(("internal", "same_class", "pooling"), True,
+                       "读出不变，跨期消息由组均值或可学习的状态令牌生成。",
+                       "已有读出变体没有稳定收益。这次只检验状态在组间交互和跨期传播中的作用，保留均值反例。"),
+}
 FOCUS = {
+    **PWM_FOCUS,
     "use_shortcut": Focus(("internal", "same_class"), True, "关闭捷径，保持输入和任务不变。"),
     "n_bins": Focus(("internal", "position", "transform"), False, "改变数值分段表示，核对小幅变化的分辨率。"),
     "norm_shrink": Focus(("internal", "shift", "position"), False, "改变各历史位置对微调人群统计的收缩。"),
@@ -108,7 +120,7 @@ def review(factor: str) -> dict:
     focus, entries = _sources(factor)
     refs = [f"{p.source}@{VERSION}" for p in entries]
     conflicts = [f"{p.source}@{VERSION}" for p in entries if p.discouraged]
-    if factor in HISTORY["isolate"] or factor in HISTORY["preserve"]:
+    if factor in HISTORY["isolate"] or factor in HISTORY["preserve"] or factor in PWM_FOCUS:
         refs.append(REVIEW)
     if conflicts:
         require(type(focus.justification) is str and focus.justification.strip() and REVIEW in refs,

@@ -3,7 +3,7 @@
 from collections import Counter
 from pathlib import Path
 
-from rsi import progress
+from rsi import progress, pwm
 from rsi.dag_ledger import halt_reason, outstanding, remaining, spent, totals
 from rsi.schema import canonical, digest, file_hash, plain, read, require, save
 
@@ -55,8 +55,20 @@ def note(root: Path, rows, receipt: dict) -> bytes:
     header = {"id": card, "lines": [line], "questions": [f"{line}/{question}"], "records": [receipt["sha256"]],
               "status": "draft", "written": receipt["written_at"][:10], "revised": None,
               "checked": digest([receipt["sha256"], [e["sha256"] for e in evidence]])}
+    hypothesis = f"只改变 `model.{receipt['factor']}` 时，两期的配对比较是否支持开发假设？"
+    next_step = "保留本次反馈，后续方案需独立冻结。技术失败先由宿主对账。"
+    if line == pwm.LINEAGE:
+        # 整体替换不能归因于一个字段。仅使用本条谱系预登记的固定问题，避免泄露外部输入。
+        factor = receipt["factor"]
+        hypothesis = pwm.QUESTIONS[factor][1]
+        if receipt["code"] == "DONE":
+            if factor == "pwm_bundle":
+                child = pwm.followup(receipt["feedback"])
+                next_step = pwm.RULE + " 对应的后续问题为 " + pwm.QUESTIONS[child][1]
+            else:
+                next_step = "合成分支在第二卡停止。真实数据、硬件执行和新研究因素仍需独立登记。"
     lines = ["```json", canonical(header).decode(), "```", "", "## 问题", "",
-             f"只改变 `model.{receipt['factor']}` 时，两期的配对比较是否支持开发假设？",
+             hypothesis,
              "", "## 结论", "", "合成数据工程演练已完成，逐期结论仅用于核对流程。" if receipt["code"] == "DONE"
              else f"本次演练中止，失败类别为 `{receipt['code']}`。", "", "## 现象", ""]
     for item in evidence:
@@ -69,7 +81,7 @@ def note(root: Path, rows, receipt: dict) -> bytes:
         lines.append("没有完成可供引用的比较。")
     lines.extend(["", "## 假设与验证", "", "固定对照、应评人群、输入和种子，按登记因子逐期检查，不合并方向。",
                   "", "## 还不能说的", "", "样本是合成数据，不能推断真实能力、挑战结论或晋级资格。",
-                  "", "## 下一步", "", "保留本次反馈，后续方案需独立冻结。技术失败先由宿主对账。", ""])
+                  "", "## 下一步", "", next_step, ""])
     return "\n".join(lines).encode()
 
 

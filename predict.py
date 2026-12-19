@@ -80,7 +80,7 @@ def _model_data_usage(model_dir: Path) -> list[dict[str, Any]]:
     return usage
 
 
-def _score_neural(args, cfg, ledger, meta, data_usage):
+def _score_neural(args, cfg, ledger, meta, data_usage, *, pwm_layout=None):
     """04 §2：只加载单网参数，树对照的状态不进入单网计算。"""
     from model.activity import check_activity
     from model.columns import ColumnPlan
@@ -119,7 +119,10 @@ def _score_neural(args, cfg, ledger, meta, data_usage):
     if args.require_npu and device.type != "npu":
         raise PredictError("03 §3：本次要求昇腾推理，禁止自动回退到其他设备")
     seed_everything(0)
-    model = PanelNet(cfg, meta_fingerprint(meta), plan=ColumnPlan.from_meta(meta)).to(device)
+    plan = ColumnPlan.from_meta(meta, with_lags=cfg.pwm != "off")
+    model = PanelNet(cfg, meta_fingerprint(meta), plan=plan).to(device)
+    if cfg.pwm != "off" and pwm_layout != model.mix.audit():
+        raise PredictError("03 §1、01 §10：PWM 分组或揭晓时延与模型登记不符")
     load_weights(model, model_dir)
 
     reader = ledger.open_features(
@@ -187,7 +190,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg = ModelConfig.from_json(config_payload.get("model", config_payload))
         if cfg.tasks and cfg.tasks[0] != args.task:
             raise PredictError("03 §1：预测仅使用训练主任务")
-        by_user, device = _score_neural(args, cfg, ledger, meta, data_usage)
+        by_user, device = _score_neural(args, cfg, ledger, meta, data_usage,
+                                        pwm_layout=config_payload.get("pwm_layout"))
 
     # 3. 覆盖检查，**在写任何文件之前**（03 §1）。
     missing = [u for u in eval_users if u not in by_user]

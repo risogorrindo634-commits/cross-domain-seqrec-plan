@@ -43,6 +43,8 @@ class ColumnPlan:
     n_static_numeric: int = 0
     static_enum_n_values: tuple[int, ...] = ()
     n_periods: int = 0
+    #: 01 §10：逐期状态需要揭晓时延。原先只做窗口末读出的模型不改变序列化格式。
+    hist_reveal_lags: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if len(self.enum) != len(self.enum_n_values):
@@ -93,7 +95,7 @@ class ColumnPlan:
     # ------------------------------------------------------------- meta / json
 
     @classmethod
-    def from_meta(cls, meta: Any) -> "ColumnPlan":
+    def from_meta(cls, meta: Any, *, with_lags: bool = False) -> "ColumnPlan":
         """从 `PanelMeta` 摘出来。`model/` 只在建模型时碰 meta，forward 里不碰。"""
         numeric = meta.columns_of("numeric")
         enums = meta.columns_of("enum")
@@ -114,10 +116,13 @@ class ColumnPlan:
             n_static_numeric=len(static_num),
             static_enum_n_values=tuple(int(s.n_values or 0) for s in static_enum),
             n_periods=int(meta.n_periods),
+            hist_reveal_lags=tuple(c.reveal_lag for c in hist) if with_lags else (),
         )
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
+        if not self.hist_reveal_lags:
+            out.pop("hist_reveal_lags")
         return {k: (list(v) if isinstance(v, tuple) else v) for k, v in out.items()}
 
     @classmethod

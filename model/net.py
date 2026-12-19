@@ -24,7 +24,7 @@ M4 把方案 要改的（一）那一节实装成四块，对外的三样东西�
 必报项变得有信息：加了捷径之后融合增益明显收窄，说明模型把 GBDT 的那部分吃进去了；没有
 收窄，说明差异来自别处——两种结果都是结论。
 
-**主干和卷积都不做因果掩码。** 窗口内全部周期都在 `feature_end` 之前（01 §9），往后看不
+**默认主干和卷积都不做因果掩码，PWM 可逐期因果。** 窗口内全部周期都在 `feature_end` 之前（01 §9），往后看不
 越截止期。截止期由读取那一层的 `UsageLedger` 守，不靠模型里的掩码。
 
 **注意力不按 `present` 掩。** 缺席期的列令牌是学出来的「缺席」向量，而 `present` 本身是
@@ -56,6 +56,7 @@ from model.joint import SegmentExperts
 from model.listens import ListenEncoder
 from model.mixer import ColumnMixer, SingleProjection, mix_columns
 from model.norm import PerPositionNormalizer
+from model.pwm import PwmBody, PwmMixer
 from model.ordinal import ordered
 from model.first_week import FirstWeek, threshold_logits
 from model.repertoire import Repertoire
@@ -249,6 +250,9 @@ class PanelNet(nn.Module):
         shared = shared_columns(cfg, plan)
         self.base_width = shared.n_numeric
         self.listen_values = None
+        if cfg.pwm != "off":
+            self.mix = PwmMixer(shared, cfg)
+            shared = self.mix.plan
         if cfg.input_layer == "columns":
             self.enc: nn.Module = ColumnTokenEncoder(
                 shared,
@@ -256,8 +260,10 @@ class PanelNet(nn.Module):
                 kernel=cfg.kernel,
                 n_layers=cfg.enc_layers,
                 n_bins=cfg.n_bins,
+                causal=cfg.pwm != "off" and cfg.pwm_causal,
             )
-            self.mix: nn.Module = ColumnMixer(shared, d_col=cfg.d_col, d_model=cfg.d_model)
+            if cfg.pwm == "off":
+                self.mix = ColumnMixer(shared, d_col=cfg.d_col, d_model=cfg.d_model)
             if cfg.listen_mode != "off":
                 # 四个收听对照都保留相同的平铺数值信息。曲目只能在专门的查表分支中出现。
                 self.listen_values = nn.Linear(NUMERIC - BASE, cfg.d_model, bias=False)
@@ -266,7 +272,7 @@ class PanelNet(nn.Module):
             self.mix = SingleProjection(shared, d_model=cfg.d_model)
 
         # body.* / readout.*：共享
-        self.body = PanelBody(
+        self.body = PwmBody(cfg, plan.n_periods, self.mix.groups) if cfg.pwm != "off" else PanelBody(
             cfg.d_model,
             plan.n_periods,
             n_layers=cfg.n_layers,
@@ -358,15 +364,21 @@ class PanelNet(nn.Module):
         缺席期归零是因为归一化会把 0 推成 `−mean/std`，那是一个有意义的值；而缺席期的 0
         不是观测。`present` 本身仍然作为输入进模型（审视（三）），缺席的信息不丢。
         """
-        x = self.norm(batch.numeric)
+        x = self.norm(self.numeric_columns(batch.numeric))
         return x * batch.present
 
+    def numeric_columns(self, x: torch.Tensor) -> torch.Tensor:
+        """训练统计拟合和使用统计的各路径共用排列。"""
+        return self.mix.numeric(x) if isinstance(self.mix, PwmMixer) else x
+
     def input_stage(self, batch: TensorBatch) -> torch.Tensor:
-        """原始列 → `(B, P, d)`。两条路：两条轴，或者段 1 的一次投影对照。"""
+        """PWM 保留 (B, P, G, d)，其他路径输出 (B, P, d)。"""
         normalized = self.normalized(batch)
         numeric_norm = normalized[:, :, :self.base_width]
         if isinstance(self.enc, ColumnTokenEncoder):
             edges = self.norm.bins.edges[:self.base_width] if self.cfg.n_bins > 0 else None
+            if isinstance(self.mix, PwmMixer):
+                return self.mix(self.enc, batch, numeric_norm, edges, self.column_chunks)
             projected = mix_columns(
                 self.enc,
                 self.mix,  # type: ignore[arg-type]
@@ -523,6 +535,13 @@ def load_weights(model: PanelNet, model_dir: Path) -> None:
     if not path.is_file():
         raise ModelError(f"03 §1：{path} 不存在")
     state = load_file(str(path))
+    if isinstance(model.mix, PwmMixer):
+        layout = model.state_dict()
+        for key in ("mix.signature", "enc.token_group_ids", "enc.enums.limits", "enc.enums.offsets"):
+            # 03 §1：不能靠形状发现同宽列的归属错位或同形状的因果开关变化。
+            expected = layout[key]
+            if key not in state or not torch.equal(state[key], expected.cpu()):
+                raise ModelError(f"03 §1、01 §10：PWM 字段或结构与训练时不一致（{key}）")
     missing, unexpected = model.load_state_dict(state, strict=False)
     if missing or unexpected:
         raise ModelError(
@@ -560,6 +579,8 @@ def load_init(
         raise ModelError(f"{never} 永远重拟合，不继承（见 model/config.py 的 NEVER_INHERITED）")
 
     incoming: Mapping[str, torch.Tensor] = load_file(str(path))
+    if isinstance(model.mix, PwmMixer) or "mix.signature" in incoming:
+        raise ModelError("04 §2：PWM 首阶段从头训练，禁止跨模型继承")
     own = model.state_dict()
     loaded: list[str] = []
     skipped: list[str] = []

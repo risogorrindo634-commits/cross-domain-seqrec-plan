@@ -5,7 +5,7 @@
 700 列各一套编码器要 700 倍参数，而「同一列在 P 个周期上怎么演化」这件事在列之间是同一类
 规律。列与列的区别交给列 id 嵌入和语义组嵌入。
 
-**卷积沿 P 双向，不做因果掩码。** 窗口内的每一个周期都在 `feature_end` 之前（01 §9），
+**默认沿 P 双向，PWM 可切换为因果卷积。** 窗口内的每一个周期都在 `feature_end` 之前（01 §9），
 所以沿 P 往后看不越任何截止期。真正的截止期在读取那一层，由 `UsageLedger` 守。
 
 **列轴分块在这里。** 方案（第 101、216 行）要求 `PanelReader` 和 `ColumnTemporalEncoder`
@@ -54,7 +54,7 @@ class ColumnTemporalEncoder(nn.Module):
     残差。前置 LayerNorm 而不是后置，是因为两层很浅、前置更好训，也省一个标度的自由度。
     """
 
-    def __init__(self, d_col: int = 8, kernel: int = 3, n_layers: int = 2) -> None:
+    def __init__(self, d_col: int = 8, kernel: int = 3, n_layers: int = 2, *, causal: bool = False) -> None:
         super().__init__()
         if kernel < 1 or kernel % 2 == 0:
             raise ModelError(f"kernel 要是正奇数（卷积两边对称补零），得到 {kernel}")
@@ -62,6 +62,7 @@ class ColumnTemporalEncoder(nn.Module):
             raise ModelError(f"n_layers 不能是负数，得到 {n_layers}")
         self.d_col = d_col
         self.kernel = kernel
+        self.causal = causal
         self.n_layers = n_layers
         self.norms = nn.ModuleList(nn.LayerNorm(d_col) for _ in range(n_layers))
         self.depthwise = nn.ModuleList(
@@ -77,7 +78,7 @@ class ColumnTemporalEncoder(nn.Module):
             return tokens
         h = tokens
         for norm, dw, pw in zip(self.norms, self.depthwise, self.pointwise):
-            h = h + self.act(temporal_conv(norm(h), dw, pw))
+            h = h + self.act(temporal_conv(norm(h), dw, pw, causal=self.causal))
         return h
 
 
@@ -92,7 +93,8 @@ class ColumnTokenEncoder(nn.Module):
     跨域共享的是**组**而不是列。
     """
 
-    def __init__(self, plan: ColumnPlan, *, d_col: int, kernel: int, n_layers: int, n_bins: int) -> None:
+    def __init__(self, plan: ColumnPlan, *, d_col: int, kernel: int, n_layers: int, n_bins: int,
+                 causal: bool = False) -> None:
         super().__init__()
         self.plan = plan
         self.d_col = d_col
@@ -104,7 +106,7 @@ class ColumnTokenEncoder(nn.Module):
         self.register_buffer(
             "token_group_ids", torch.tensor(plan.token_group_ids or [0], dtype=torch.long)
         )
-        self.temporal = ColumnTemporalEncoder(d_col=d_col, kernel=kernel, n_layers=n_layers)
+        self.temporal = ColumnTemporalEncoder(d_col=d_col, kernel=kernel, n_layers=n_layers, causal=causal)
 
     # --------------------------------------------------------------- 列轴分块
 
