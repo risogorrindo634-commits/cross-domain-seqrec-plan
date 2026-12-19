@@ -19,7 +19,7 @@ RECIPES = ROOT / "recipes"
 
 
 def test_grouping_shapes_and_fixed_comparisons():
-    note = pilot.proposal(RECIPES)
+    note = pilot.proposal(RECIPES, grouping=True)
     assert note["scope"] == "proposal_only" and note["allocation"] is None
     assert not any(note[key] for key in ("registrable", "training_authorized", "promoted"))
     assert note["pilot"] == dict(arms=["joint_E", "joint_J", "pwm_balanced_mean", "pwm_mean", "pwm_single_mean"],

@@ -23,13 +23,24 @@ def _paired(rows, contrasts, seeds):
         pairs["history_interaction"] = {
             k: [a - b for a, b in zip(pairs["message"][k], pairs["local_message"][k], strict=True)]
             for k in ("val_auc", "val_ap")}
+    if "change_four" in contrasts:
+        # 04 §4：先在同一用户窗口、同一个种子内扣除一期变化，不能分别挑最优种子。
+        pairs["span_interaction"] = {
+            k: [a - b for a, b in zip(pairs["change_four"][k], pairs["change_one"][k], strict=True)]
+            for k in ("val_auc", "val_ap")}
     return {name: {k: dict(per_seed=v, mean=fmean(v)) for k, v in measures.items()}
             for name, measures in pairs.items()}
 
 
-def review(code, deliveries, *, grouping=False):
+def review(code, deliveries, *, grouping=False, windows=False):
     """接收同一计划的一轮或多轮已核验回传。只输出汇总、来源摘要和费用，不回显原始记录。"""
-    plan = pwm_pilot.grouping_proposal(code / "recipes") if grouping else pwm_pilot.bridge_proposal(code)
+    require(not (windows and grouping), "04 §4：一次只能回看一份计划")
+    if windows:
+        plan = pwm_pilot.window_proposal(code / "recipes")
+    elif grouping:
+        plan = pwm_pilot.grouping_proposal(code / "recipes")
+    else:
+        plan = pwm_pilot.bridge_proposal(code)
     classes, seeds = plan["classes"], plan["goal"]["seeds"]
     expected = [(name, seed) for name in classes["order"] for seed in seeds]
     rows, orders, sizes = {}, {}, {}
@@ -97,7 +108,9 @@ def review(code, deliveries, *, grouping=False):
             "03 §4.2、04 §4：未完成、重复结算或跨计划、人群、步数发生变化")
     # 第二轮 N 减少了 64 个参数。分组对照全部沿用 N，单组也须匹配。
     excluded = set(pwm_pilot.BASELINES)
-    if not grouping:
+    if windows:
+        excluded.add(pwm_pilot.WINDOW_PARENT)
+    elif not grouping:
         excluded.add("pwm_mean")
     require(len({sizes[arm] for arm in classes["order"] if arm not in excluded}) == 1,
             "04 §4：匹配组的参数量不同，停止单因素归因")
@@ -110,6 +123,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--code", type=Path, required=True, help="对应计划的只读代码目录")
     parser.add_argument("--feedback", type=Path, nargs="+", required=True, help="按轮次排序的服务回传")
-    parser.add_argument("--grouping", action="store_true", help="仅核对字段分组对照的回传")
+    version = parser.add_mutually_exclusive_group()
+    version.add_argument("--windows", action="store_true", help="核对相邻分窗的对照")
+    version.add_argument("--grouping", action="store_true", help="仅核对字段分组对照的回传")
     args = parser.parse_args()
-    print(canonical(review(args.code, [read(p) for p in args.feedback], grouping=args.grouping)).decode())
+    print(canonical(review(args.code, [read(p) for p in args.feedback], grouping=args.grouping, windows=args.windows)).decode())

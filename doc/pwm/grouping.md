@@ -36,7 +36,7 @@ G、N 每批的单层注意力分数张量理论大小均为 11,010,048 字节�
 下面的命令分别复算提案、验证合成反例和回看已经由执行服务验签的训练内回传。它们不能启动现场任务。回看工具只对已记载的标量求差及均值。
 
 ```bash
-python3 -B -m doc.pwm.pilot --recipes "$PWD/recipes"
+python3 -B -m doc.pwm.pilot --grouping --recipes "$PWD/recipes"
 python3 -B -m pytest tests/test_pwm_grouping.py tests/test_m9_device_pool.py tests/test_m9_intake.py
 python3 -B -m doc.pwm.bridge_review --grouping --code "$PWD" --feedback "$INBOX/round-1.json"
 ```

@@ -145,6 +145,44 @@ def grouping_proposal(directory):
     return dict(pair=pair, goal=goal, classes=classes)
 
 
+# 04 §4：只由当前版本选定上批的一个聚合方案。载入、执行及回放不得再择优。
+WINDOW_PARENT = GROUP_PARENT
+WINDOW_MAIN = "pwm_delta4"
+WINDOW_CONTROLS = {
+    "pwm_level4": dict(pwm_window="level"),
+    "pwm_relative4": dict(pwm_window="relative"),
+    "pwm_delta1": dict(pwm_span=1),
+    "pwm_level1": dict(pwm_window="level", pwm_span=1),
+}
+
+
+def window_proposal(directory):
+    """04 §2、§4：在固定分组与训练人群上比较近期水平、相邻差和有界差。"""
+    old = grouping_proposal(directory)
+    original = old["pair"][WINDOW_PARENT]
+    require(WINDOW_PARENT in (GROUP_PRIMARY, GROUP_PARENT, GROUP_SINGLE)
+            and original["model"]["pwm"] == "factored" and not original["model"]["pwm_state"],
+            "04 §4：分窗参照必须来自上批的组均值路径")
+    pair = {k: old["pair"][k] for k in BASELINES}
+    main = dict(original["model"], pwm_window="delta", pwm_span=4)
+    for k in (WINDOW_MAIN, WINDOW_PARENT, *WINDOW_CONTROLS):
+        if k == WINDOW_PARENT:
+            pair[k] = original
+        else:
+            pair[k] = dict(name=k, model={**main, **WINDOW_CONTROLS.get(k, {})}, train=dict(original["train"]))
+        recipe(pair[k])
+    contrasts = dict(change_four=[WINDOW_MAIN, "pwm_level4"], change_one=["pwm_delta1", "pwm_level1"],
+                     span_delta=[WINDOW_MAIN, "pwm_delta1"], span_level=["pwm_level4", "pwm_level1"],
+                     relative=["pwm_relative4", WINDOW_MAIN], delta_base=[WINDOW_MAIN, WINDOW_PARENT],
+                     level_base=["pwm_level4", WINDOW_PARENT], capacity=[WINDOW_MAIN, "joint_J"],
+                     incumbent=[WINDOW_MAIN, "joint_E"])
+    # 03 §4.2：原样复训的旧模型不带新增参数，单独记账，不纳入等容量结构中。
+    classes = dict(main=[*BASELINES, WINDOW_MAIN, WINDOW_PARENT], parent=WINDOW_MAIN,
+                   controls={k: dict(changes=dict(diff)) for k, diff in WINDOW_CONTROLS.items()},
+                   recipes={k: digest(v) for k, v in pair.items()}, order=list(pair), contrasts=contrasts)
+    return dict(pair=pair, goal=dict(old["goal"], primary=WINDOW_MAIN), classes=classes)
+
+
 def proposal(code):
-    """04 §4：部署版本只提供一个固定的执行计划，不能从环境、旧回传或命令行切换。"""
-    return grouping_proposal(code / "recipes")
+    """04 §4：一版只激活一个研究计划。历史入口仅用于比较及复核。"""
+    return window_proposal(code / "recipes")

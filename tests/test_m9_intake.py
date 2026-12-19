@@ -123,9 +123,13 @@ def test_legacy_and_devices_cannot_be_mixed():
             intake._mode(SimpleNamespace(**args), devices)
 
 
-@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto", "devices", "devices_bridge"])
+@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto", "devices", "devices_bridge", "devices_grouping"])
 def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
-    trials = 15
+    trials = 24
+    if pool == "devices_grouping":
+        from rsi import pwm_pilot
+        monkeypatch.setattr(pwm_pilot, "proposal", lambda code: pwm_pilot.grouping_proposal(code/"recipes"))
+        pool, trials = "devices", 15
     if pool == "devices_bridge":
         from rsi import pwm_pilot
         monkeypatch.setattr(pwm_pilot, "proposal", pwm_pilot.bridge_proposal)
