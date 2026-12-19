@@ -106,7 +106,7 @@ def test_exclusive_delivery(tmp_path):
     assert schema.read(path) == dict(a=1) and path.stat().st_nlink == 1
 
 
-@pytest.mark.parametrize("pool", [False, True, "pwm"])
+@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto"])
 def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     base = data.out.parent
     paths = {k: str(base / k) for k in ("state", "work", "trust", "inbox")}
@@ -146,9 +146,9 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         spec.update(schema_version="m9-intake-v2", workers=[
             dict(worker, slot="cpu", lease=None, acceptance=str(base/"cpu")),
             worker, dict(worker, host="other", acceptance=str(base/"other"), lease=str(base/"other-lease"))])
-    pilot = pool == "pwm"
+    pilot = pool in ("pwm", "pwm_auto")
     if pilot:
-        from launcher import pwm_training as pt
+        from rsi import pwm_pilot
         # 沿用测试夹具里已生成的标准七窗投影，新准备只收到五个训练窗名。
         delivery = base / "old"
         delivery.mkdir()
@@ -160,7 +160,13 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         shutil.copyfile(initial / "evidence.json", export / "coverage.json")
         spec.update(anchors=data.names[:5], source=dict(export=str(export), truth=str(initial / "truth"),
                                                        vault=str(initial / "vault")))
-        budget.update(rounds=1, goal_sha256=pt.GOAL, classes_sha256=pt.CLASSES)
+        plan = pwm_pilot.proposal(Path(paths["code"]))
+        expected = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]))
+        if pool == "pwm_auto":
+            for field in expected:
+                del budget[field]
+        else:
+            budget.update(expected)
         spec["template"].update(training_only="pwm-yambda-v1", max_card_hours=42)
     schema.save(args.spec, spec)
     monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
@@ -189,6 +195,11 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         return info
 
     monkeypatch.setattr(Path, "stat", stat)
+    if pool == "pwm_auto":
+        # 草案阶段也不能替人修补半份或不匹配的指定摘要。
+        for bad in (dict(goal_sha256=expected["goal_sha256"]), dict(expected, classes_sha256="a"*64)):
+            with pytest.raises(schema.Blocked):
+                intake._draft(dict(spec, budget=dict(budget, **bad)), data.out)
     with pytest.raises(core.LaunchError, match="等待"):
         intake.prepare(args)
     frozen = schema.read(data.out/"freeze.json")
@@ -204,6 +215,10 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         intake.prepare(args)
     assert not approval.exists()
     draft = schema.read(data.out/"draft.json")
+    if pilot:
+        assert draft["budget"] == dict(budget, **expected)
+        assert schema.read(args.spec)["budget"] == budget
+        assert not args.review.read_text().startswith(schema.digest(draft))
     args.review.write_text(schema.digest(draft)+"\n")
     assert intake.prepare(args)["state"] == "reviewed"
     assert not approval.exists()

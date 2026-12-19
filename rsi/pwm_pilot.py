@@ -36,8 +36,8 @@ ARMS = (*MAIN, *CHANGES)
 
 def recipes(directory):
     """从已登记原版复核后统一切换分片暂存，保留种子和读取次序。七臂各自独立。"""
-    require(first_round._network_pair(directory) == BASELINES and SEEDS == [17, 29, 43],
-            "03 §3、04 §4：对照配方或配对种子变化，重新审查提案")
+    require(first_round._network_pair(directory) == BASELINES,
+            "03 §3、04 §4：对照配方变化，重新审查提案")
     models = {arm: first_round._document(directory / (arm + ".json")) for arm in BASELINES}
     require({arm: digest(value) for arm, value in models.items()} == BASELINES,
             "03 §5.1：对照读取前后不一致")
@@ -61,3 +61,10 @@ def outline(models):
                    recipes={arm: digest(models[arm]) for arm in ARMS})
     return dict(goal=goal, classes=classes, goal_sha256=digest(goal), classes_sha256=digest(classes),
                 trials=len(ARMS) * len(SEEDS), queries=0)
+
+
+def proposal(code):
+    """04§4：假设、配方和配对安排只在已核验的计划副本声明，执行端另以签批范围核对。"""
+    pair = recipes(code / "recipes")
+    plan = outline(pair)
+    return dict(pair=pair, goal=plan["goal"], classes=plan["classes"])

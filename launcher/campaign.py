@@ -1,7 +1,7 @@
 """03§4.2：独立账号在共享的受保护登记目录领单。仅持锁时做决策，训练在锁外进行。"""
 
 from contextlib import contextmanager
-from copy import copy, deepcopy
+from copy import copy
 import fcntl
 import hashlib
 import math
@@ -142,12 +142,13 @@ def _new(ctx):
     pilot = getattr(ctx, "training_only", False)
     if pilot:
         from launcher import pwm_training
-        proposal = pwm_training.proposal(ctx.paths["code"])
+        proposal = pwm_training.proposal(ctx.paths["code"], b)
+        graph = pwm_training.batch(ctx, 0)
     else:
-        proposal = continuous.propose(ctx.paths["code"], [])
+        proposal, graph = continuous.propose(ctx.paths["code"], []), ctx.tune
     return dict(budget=b, phase="pwm_train" if pilot else "tune", history=[], pending={}, done={}, stop=None,
                 hours=b["prior_card_hours"], trials=b["prior_trials"], queries=b["prior_queries"],
-                round_hours=0, graph=deepcopy(ctx.tune) if pilot else ctx.tune, proposal=proposal)
+                round_hours=0, graph=graph, proposal=proposal)
 
 
 @contextmanager

@@ -74,10 +74,16 @@ def _draft(spec, out, *, deadline=0):
     root = out / "snapshot"
     settings = dict(code=paths["code"], round_id=identifier(template["round_id"]),
                     max_card_hours=template["max_card_hours"])
+    budget = spec["budget"]
     if pilot:
         # 01§8：两条路径只作跨身份的拒读探针，不能替换成空目录冒充隔离。
         require(isinstance(source, dict) and not service.visible_truth(source),
                 "00§4、01§8：训练内准备端只读已投影的训练交付，拒绝可见真值")
+        # 00§4：只在草案里计算配套摘要，不覆盖指定值，不生成 REVIEW 或改动资源额度。
+        if not {"goal_sha256", "classes_sha256"}.intersection(budget):
+            from launcher import pwm_training
+            plan = pwm_training.proposal(paths["code"])
+            budget = dict(budget, goal_sha256=digest(plan["goal"]), classes_sha256=digest(plan["classes"]))
     frozen = freeze.freeze(source, root, spec["anchors"], settings, training_only=pilot)
     paths.update(views=root / "views", catalog=root / "catalog.json", evidence=root / "evidence.json",
                  **{k: Path(source[k]) if pilot else root / k for k in ("truth", "vault")})
@@ -104,7 +110,7 @@ def _draft(spec, out, *, deadline=0):
         workers.append(dict(worker, acceptance_sha256=file_hash(acceptance)))
     draft = dict(schema_version="m9-campaign-v2" if pool else "m9-campaign-v1", key_sha256=spec["key_sha256"],
                  planner_sha256=spec["planner_sha256"], paths={k: str(v) for k, v in paths.items()},
-                 template=dict(template, **release, **frozen), workers=workers, budget=spec["budget"])
+                 template=dict(template, **release, **frozen), workers=workers, budget=budget)
     if pool:
         draft["template"]["catalog_sha256"] = file_hash(paths["catalog"])
     campaign.limits(draft)

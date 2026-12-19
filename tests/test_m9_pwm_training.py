@@ -106,9 +106,10 @@ def nodes(export, tmp_path, pool, monkeypatch):
     cpu.training_only, cpu.judge = True, None
     cpu.settings, cpu.tune = settings, graph
     cpu.paths["views"] = settings["views"]
+    plan = pwm_pilot.proposal(cpu.paths["code"])
     cpu.budget.update(cards=16, prior_trials=5, prior_card_hours=2.5, prior_queries=9,
                       prior_rounds=1, rounds=2, trials=26, card_hours=44.5,
-                      goal_sha256=pilot.GOAL, classes_sha256=pilot.CLASSES)
+                      goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]))
     cpu.workers = [cpu.worker] + [dict(host=h, slot=i) for h in ("a", "b") for i in range(8)]
     cpu.permit["study_sha256"] = graph["study_sha256"]
     cards = []
@@ -169,17 +170,20 @@ def test_two_hosts_sixteen_slots_and_feedback(nodes):
         assert line["lineage_trials"] == (6 if arm in pwm_pilot.CHANGES else 3)
 
 
-@pytest.mark.parametrize("error", ["多轮", "时限", "试验不足", "未绑定", "类别", "真值", "未知"])
+@pytest.mark.parametrize("error", ["耗尽", "时限", "试验不足", "未绑定", "类别", "真值", "未知", "目标"])
 def test_scope(error):
     t = dict(training_only=pwm_pilot.ROUTE, truth_sha256={}, site=dict(seconds=7200))
-    b = dict(goal_sha256=pilot.GOAL, classes_sha256=pilot.CLASSES, prior_trials=10, trials=31,
+    plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
+    b = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]), prior_trials=10, trials=31,
              prior_rounds=0, rounds=1)
     record = dict(template=t, budget=b, schema_version="m9-campaign-v2")
     pilot.check_scope(record)
     with pytest.raises(core.LaunchError):
         judge.handle(record, {}, [], None)
-    if error == "多轮":
-        b["rounds"] = 2
+    if error == "耗尽":
+        b["prior_rounds"] = 1
+    elif error == "目标":
+        b["goal_sha256"] = "a"*64
     elif error == "时限":
         t["site"]["seconds"] = 7201
     elif error == "试验不足":
@@ -235,6 +239,72 @@ def test_no_partial_registration_when_short_of_trials(nodes):
     assert not list(ctx.paths["state"].glob("register-*"))
 
 
+def test_same_approval_restarts_at_next_paired_batch(nodes):
+    """03§4.2：一次签批即可跨多轮，历史任务、计费与注册不能从头再来。"""
+    cpu = nodes[0]
+    cpu.budget["rounds"] = cpu.budget["prior_rounds"] + 6
+    # 每次最多预留 121 秒，单轮 0.31 卡时正好容纳三组配对种子。
+    settings = dict(cpu.settings, max_card_hours=0.31)
+    graph = pilot.build(**settings)
+    for node in nodes:
+        node.settings, node.tune = settings, graph
+        node.permit.update(study_sha256=graph["study_sha256"], max_card_hours=0.31)
+    all_keys, hours = [], 0
+    for index, count in enumerate((9, 9, 3), 1):
+        with campaign.ledger(cpu, single=True) as (book, commit):
+            commit()
+            assert len(_wave(nodes, book, commit)) == count
+            dispatch._tick(cpu, book, commit)
+            assert not book["pending"] and len(book["history"]) == index
+            assert book["stop"] == ("space_exhausted" if index == 3 else None)
+            if index == 1:
+                for field, bad in (("graph", "a"*64), ("own_trials", count-1)):
+                    changed = deepcopy(book)
+                    changed["history"][0][field] = bad
+                    with pytest.raises(schema.Blocked, match="历史分轮"):
+                        campaign.claim(cpu, changed)
+            delivered = schema.read(cpu.paths["inbox"] / f"round-{index}.json")
+            packet = delivered["packet"]
+            assert packet["trials"] == len(packet["rows"]) == count and not packet["queries"]
+            assert packet["study_sha256"] == graph["study_sha256"]
+            hours += packet["card_hours"]
+            all_keys.extend(r["fingerprint"] for r in packet["rows"])
+            for arm in delivered["summary"]["arms"].values():
+                if arm["parent"]:
+                    assert arm["lineage_hours"] == pytest.approx(0.06)
+                    assert arm["lineage_trials"] == 6
+    assert all_keys == [j["fingerprint"] for j in graph["jobs"]]
+    assert len(set(all_keys)) == len(cpu.logs) == 21 and hours == pytest.approx(0.21)
+    assert book["hours"] == pytest.approx(2.71) and book["queries"] == 9 and book["trials"] == 26
+    assert len(list(cpu.paths["state"].glob("register-*.json"))) == 3
+
+
+def test_only_reviewed_plan_can_change_seeds(nodes, monkeypatch):
+    """02§6、00§4：变更不能沿用旧预算摘要；重新核准的计划不需改执行器常量。"""
+    cpu = nodes[0]
+    monkeypatch.setattr(pwm_pilot, "SEEDS", [19, 31, 47, 53])
+    with pytest.raises(schema.Blocked, match="授权"):
+        campaign._new(cpu)
+    plan = pwm_pilot.proposal(cpu.paths["code"])
+    changed = dict(cpu.budget, goal_sha256=schema.digest(plan["goal"]), trials=33)
+    assert pilot.proposal(cpu.paths["code"], changed) == plan
+    graph = pilot.build(**cpu.settings)
+    assert len(graph["jobs"]) == 28 and graph["study_sha256"] != cpu.tune["study_sha256"]
+    monkeypatch.setattr(pwm_pilot, "SEEDS", [19, 19, 47])
+    with pytest.raises(schema.Blocked, match="配对"):
+        pilot.build(**cpu.settings)
+
+
+def test_steps_and_epochs_are_bound_to_the_approved_recipe():
+    job = dict(arm="pwm_base", seed=17, fingerprint="b"*64, recipe_sha256="c"*64)
+    report = _report(job)
+    report["epochs"] = report["epochs"][:4]
+    with pytest.raises(schema.Blocked, match="配对步数"):
+        pilot.diagnostic(report, job, dict(epochs=10, batch_size=512))
+    result = pilot.diagnostic(report, job, dict(epochs=4, batch_size=256))
+    assert result["expected_steps"] == 4 * 5 * 3
+
+
 @pytest.mark.parametrize("field", ["val_auc", "val_ap", "末轮", "读序", "辅助", "人数", "轮数", "初始化"])
 def test_no_unpaired_or_selected_metric(field):
     job = dict(arm="pwm_base", seed=17, fingerprint="b"*64, recipe_sha256="c"*64)
@@ -254,7 +324,7 @@ def test_no_unpaired_or_selected_metric(field):
     else:
         report["pretrain_panels"].append("other")
     with pytest.raises(schema.Blocked):
-        pilot.diagnostic(report, job)
+        pilot.diagnostic(report, job, pwm_pilot.recipes(Path(__file__).resolve().parents[1] / "recipes")["pwm_base"]["train"])
 
 
 def test_no_unpaired_feedback_on_different_order(nodes, monkeypatch):
