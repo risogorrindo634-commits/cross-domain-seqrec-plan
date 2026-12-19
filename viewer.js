@@ -393,6 +393,7 @@ function routesPage(){
    <p>每周更新一次用户状态，能否看出兴趣逐渐减弱，分清短暂沉默和持续流失？</p>
    <div class="ways">
     ${pilotInfo?way('pwm/yambda','Yambda 五窗训练','三组主比较，四组结构消融。固定 3 个种子，只比较训练内留出。',badge(pilotStatus(),pilotInfo.stop?'bad':pilotInfo.verified?'good':'warn')):''}
+    ${pilotInfo?.verified?way('pwm/bridge','第二轮 · 组均值与跨周传递','拆开同期令牌、消息来源和每周读出，查看五个问题的配对设计。',badge('提案 · 工程已验证')):''}
     ${way('pwm/bundle','合成对照 · 整体替换','保持训练方法一致，把原有逐列网络换成多组状态模型。在两个合成时期都落后。',badge(pwmDirection(0),'bad'))}
     ${way('pwm/groups','合成对照 · 分组消融','保持参数量一致，比较单组与多组。两期都没有足够证据支持多组更好。',badge(pwmDirection(1)))}
     ${pilotInfo?'':way('decisions/pwm','下一步怎样选','为什么先查末期捷径，再查状态写入？哪项观察能否定这些解释？',badge('待检验'))}
@@ -450,7 +451,7 @@ function reasonHistory(series){
    safe(v.period),signed(v.judgement.mean_d_auc),signed(v.judgement.mean_d_ap),safe(v.judgement.direction),safe(v.judgement.verdict)]))
  return prefix+intro('PWM   /   合成验证','为什么第二步先查分组？','先读实验前确定的分支规则，展开查看哪些证据改变了研究顺序。')+
  `<article class="paper"><h2>起点 · 完整结构能保留预测信号吗？</h2>
- <div class="twos"><section><h3>整体替换两期都通过</h3><p>保持组数，改用组均值传递历史，单独检验可学习 STATE 的贡献。</p></section>
+ <div class="twos"><section><h3>整体替换两期都通过</h3><p>保持组数，改用组均值传递和读出。同期令牌也会变化，需进一步拆分。</p></section>
  <section><h3>两期未同时通过</h3><p>保留 STATE 和相同的参数量，只改变分组，查清过早压缩是否损害了效果。</p></section></div>
  ${details('第一步的反馈和分支选择',show(0)+sub('两个时期都更低，进入分组消融。STATE 对照没有触发。'+a('pwm/bundle','核对整体替换 →')))}
  ${details('第二步的反馈和停止依据',show(1)+sub('点估计略高，两期均未通过。按两步上限停止。'+a('pwm/groups','核对分组消融 →')))}
@@ -547,6 +548,61 @@ function pilotStatus(){
  const active=pilotInfo.rows.filter(r=>r.state==='started').length
  return n===21?'已结算 · 待核验':`${active} 项执行中 · 已结算 ${n} / 21`
 }
+// 04 `4。提案只引用冻结版本，不从提案生成任务状态或新成绩。
+const bridgeCommit='f95fbb65559ea8869b545e4b4c1c3d203399a8bd'
+const bridgeArms={
+ M:['pwm_bridge_mean','保留','组均值','当周及过去','STATE'],
+ S:['pwm_base','保留','STATE','当周及过去','STATE'],
+ B:['pwm_both_mean','保留','组均值','当周及过去','组均值'],
+ R:['pwm_readout_mean','保留','STATE','当周及过去','组均值'],
+ Lm:['pwm_local_mean','保留','组均值','只看当周','STATE'],
+ Ls:['pwm_local_state','保留','STATE','只看当周','STATE'],
+ N:['pwm_mean','移除','组均值','当周及过去','组均值']
+}
+const bridgeQuestions=[
+ ['message','跨周传递','M','S','跨周传组均值，能保留更多信息吗？','只改变时间注意力的输入。两组都保留 STATE，并用它读出每周状态。','如果三个种子的 AUC 和 AP 没有一致提高，先暂停这一解释，转看每周读出。'],
+ ['local_message','当周对照','Lm','Ls','只看当周，均值的优势还在吗？','把两组时间注意力都限制在当周。逐列卷积依然能看见过去。','若这里的增益足以解释 M 与 S 的差距，就不能把它归因于跨周访问。'],
+ ['mean_history','历史访问','M','Lm','让组均值跨周交流，结果会更好吗？','同样用组均值传递信息。只有 M 的时间注意力能访问过去。','若 M 没有一致改善，就没有充分依据为组均值保留跨周注意力。用 S 和 Ls 做平行检验。'],
+ ['readout','每周读出','R','S','改在最后一步取均值会怎样？','两组都用 STATE 生成跨周消息，区别只在每周输出前取哪一个向量。','再对比 B 与 M。若改善只出现在一种消息来源下，就保留两种机制互相影响的解释。'],
+ ['remove_state','同期令牌','N','B','组均值已接管两步，还需要 STATE 吗？','都用组均值传递和读出，只让 B 在同期字段交互时保留一个额外的 STATE。','如果 N 与 B 接近，优先保留更简单的设计。移除 STATE 也少了 64 个参数，不能排除容量影响。']
+]
+const bridgeQ=key=>bridgeQuestions.find(q=>q[0]===key)||bridgeQuestions[0]
+function bridgePair(key){
+ const [, ,left,right,question,design,stop]=bridgeQ(key)
+ const row=(name,other)=>{
+   const [arm,...values]=bridgeArms[name]
+   const route=values.map((v,i)=>{
+     const changed=v!==bridgeArms[other][i+1]
+     return `<div class="bridge-step${changed?' changed':''}"><span>${['同期 STATE','时间注意力输入','时间访问范围','每周读出'][i]}</span><b>${v}</b>${changed?`<small>${name===left?'本次改动':'配对对照'}</small>`:''}</div>`
+   }).join('')
+   return `<div class="bridge-row"><div class="bridge-arm"><strong>${name}</strong>${code(arm)}</div>${route}</div>`
+ }
+ return `<h2>${question}</h2><p>${design}</p>
+ <div class="bridge-map">${row(left,right)}${row(right,left)}</div>
+ <div class="bridge-logic"><b>${left} − ${right}</b><div><strong>什么结果会改变判断</strong><p>${stop}</p></div></div>`
+}
+function bridgePage(key){
+ const active=bridgeQ(key)[0]
+ const buttons=bridgeQuestions.map(([name,label],i)=>`<button type="button" aria-pressed="${active===name}" data-bridge="${name}" aria-controls="bridge-answer"><span>0${i+1}</span>${label}</button>`).join('')
+ const matrix=table(['编号','模型配方','同期 STATE','传递','可读时间','读出'],Object.entries(bridgeArms).map(([id,[arm,...values]])=>[id,code(arm),...values]))
+ const first=pilotInfo?.verified?a('pwm/yambda','回看第一轮 21 项'):''
+ return backToRoutes('用户状态演化模型','第二轮设计')+
+ intro('Yambda 5B   /   五窗监督研究   /   02','组均值在哪一步起作用？',
+ (pilotInfo?.verified?'第一轮改用组均值后，训练内留出有改善，但同时改变了三个环节。':'原来的组均值对照同时改变了三个环节。')+'这一轮拆开比较，保留相同的输入、训练步数和任务头。',badge('提案 · 暂无真实训练回传','warn'))+
+ `<article class="paper bridge-study">
+ <div class="bridge-picks" role="group" aria-label="选择一项假设">${buttons}</div>
+ <section id="bridge-answer" aria-live="polite">${bridgePair(active)}</section>
+ ${sub('STATE 用来汇总当周信息，各周共享同一个初始向量。组均值只平均 10 个字段组，不含 STATE。每个差值都按同一种子用第一组减第二组。')}
+ </article>
+ <article class="paper bridge-plan"><div class="linehead"><h2>如何判断跨周传递的贡献</h2>${badge('9 组 × 3 种子')}</div>
+ <div class="bridge-notes"><section><h3>01　先减去当周效应</h3><p>按种子计算 (M − S) − (Lm − Ls)。两对的差别在于是否允许时间注意力读过去。只看 M 与 S 不足以定位收益。</p></section>
+ <section><h3>02　再看两个基线</h3><p>七组状态模型与主网 E、容量对照 J 配对。种子为 17、29、43，拟训练 27 次。只取第 10 轮训练内留出，不查测试集。</p></section>
+ <section><h3>03　分清证据</h3><p>两台机器都用人工输入检查了七组模型。状态模块在五组中能读取过去，在两组同期对照中不能。这个检查不提供真实 AUC 或跨期结论。</p></section></div>
+ ${details('展开七组状态模型的完整配置',matrix)}
+ <div class="links">${first}${ext(repo+'/blob/'+bridgeCommit+'/doc/pwm/bridge.md','实验方案与双机证据')}${ext(repo+'/blob/'+bridgeCommit+'/rsi/pwm_pilot.py','冻结配方与比较方向')}</div>
+ </article>`
+}
+
 function pilotPage(view='pilot'){
  const info=pilotInfo
  if(!info)return backToRoutes('用户状态演化模型','真实数据')+tip('还没有五窗训练的公开快照','无法从合成验证或其他研究的进度推断本轮是否已经启动。')
@@ -576,7 +632,7 @@ function pilotPage(view='pilot'){
  <div class="pilot-rules"><div><h3>01　先看整体</h3><p>分别按同一种子比较状态模型与 J。若三次的 AUC 和 AP 都落后，停止追加这套配置。方向不一致就保留疑问。</p></div>
  <div><h3>02　再查机制</h3><p>把四项改动分别与完整状态模型比较。单组或组均值表现相近时，优先保留简单方案。整块注意力更好时，检查跨周状态丢掉了哪些信号。</p></div>
  <div><h3>03　保持边界</h3><p>五窗未接入测试或独立锁定数据。训练内改进还需要跨期对照，无法据此确认相对强树的挑战目标。</p></div></div></article>`
- const links=`<div class="links pilot-links">${a('pwm/yambda','配对矩阵')}${a('timeline/pilot','逐次记录')}${a('decisions/pilot','决策规则')}${a('pwm/bundle','回看合成验证')}</div>`
+ const links=`<div class="links pilot-links">${a('pwm/yambda','配对矩阵')}${known?a('pwm/bridge','第二轮 · 查看配对设计 →'):''}${a('timeline/pilot','逐次记录')}${a('decisions/pilot','决策规则')}${a('pwm/bundle','回看合成验证')}</div>`
  const history=table(['配置','种子','状态','退出码','卡时',...(known?['AUC','AP','预计步数','参数量','峰值 / GiB','回执摘要']:[])],rows.map(r=>[
    code(r.arm),safe(r.seed),pilotState[r.state],safe(r.exit_code??'—'),num(r.card_hours),
    ...(known?[num(r.val_auc,8),num(r.val_ap,8),safe(r.expected_steps),safe(r.parameters),num(r.peak_bytes/2**30,3),code(r.receipt)]:[])
@@ -696,6 +752,7 @@ function render(initial=false){
    content=scoped?reasonHistory(k):selectSeries('decisions')+decisions(b?Number(k):20)
  }
  else if(route==='round'){nav='routes';title='Yambda 跨期验证';content=round()}
+ else if(route==='pwm'&&k==='bridge'){nav='routes';title='组均值与跨周传递';content=bridgePage(p)}
  else if(route==='pwm'&&(k==='yambda'||(!k&&pilotInfo))){nav='routes';title='用户状态演化模型 · Yambda';content=pilotPage()}
  else if(route==='pwm'){nav='routes';title='用户状态演化模型 · 合成验证';content=pwmPage(k,p)}
  else if(route==='question'&&q){nav='routes';title=Q[k].short;selected=k;content=detail(Q[k],p)}
@@ -729,6 +786,14 @@ function interactions(){
    const btn=event.target.closest('button')
    if(!btn)return
    const oldFocus=btn.matches(':focus-visible')
+   if(btn.dataset.bridge){
+     const key=bridgeQ(btn.dataset.bridge)[0]
+     currentPath='pwm/bridge/'+key
+     history.replaceState(null,'','#'+currentPath)
+     main.querySelectorAll('[data-bridge]').forEach(b=>b.setAttribute('aria-pressed',String(b===btn)))
+     $('bridge-answer').innerHTML=bridgePair(key)
+     return
+   }
    if(btn.dataset.topic){
      selected=btn.dataset.topic
      history.replaceState(null,'','#home/'+selected)
@@ -789,6 +854,10 @@ async function checksum(raw){
 }
 function dataStamp(){
  const old=Date.now()-Date.parse(statusInfo.date)>7200000&&!statusInfo.finish&&!statusInfo.stop
+ if(currentPath==='pwm/bridge'||currentPath.startsWith('pwm/bridge/')){
+   $('stamp').textContent='第二轮设计 · 2026 年 12 月 19 日 · 无实时派发数据'
+   return
+ }
  const onPilot=pilotInfo&&['pwm','pwm/yambda','timeline/pilot','decisions/pilot'].includes(currentPath)
  $('stamp').textContent=(localCopy?'离线快照 · ':onPilot?'用户状态演化训练更新于 ':'Yambda 跨期验证更新于 ')+stamp(onPilot?pilotInfo.date:statusInfo.date)+' 北京时间'
  if($('brief-time'))$('brief-time').textContent='截至 '+stamp(statusInfo.date).slice(5,16)+' 北京时间'

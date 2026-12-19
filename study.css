@@ -485,3 +485,48 @@ footer a:hover{color:var(--rust)}
  .pilot-header>div:first-child{display:none}
  .pilot-cell{padding:7px 0;font-size:13px}
 }
+
+/* 五窗研究中的第二轮提案。对照只高亮一个环节，窄屏并排看两组。 */
+.bridge-picks{display:flex;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--fine);padding-bottom:20px;margin-bottom:24px}
+.bridge-picks button{min-height:44px;display:inline-flex;gap:9px;align-items:center;padding:8px 15px;border-radius:24px;background:var(--shade);font-size:14px}
+.bridge-picks button span{color:var(--soft);font:12px var(--mono)}
+.bridge-picks button:hover{background:var(--warm)}
+.bridge-picks button[aria-pressed=true]{background:var(--ink);color:var(--paper)}
+.bridge-picks button[aria-pressed=true] span{color:#f2c4a8}
+#bridge-answer>p,.bridge-logic p,.bridge-notes p{max-width:74ch;color:var(--soft);margin-top:7px}
+.bridge-map{display:grid;gap:10px;margin-block:24px}
+.bridge-row{display:grid;grid-template-columns:minmax(168px,1.24fr) repeat(4,minmax(0,1fr));gap:22px;align-items:stretch}
+.bridge-arm,.bridge-step{border:1px solid var(--fine);border-radius:12px;padding:17px;display:flex;flex-direction:column;justify-content:center;min-height:100px}
+.bridge-arm{background:var(--shade);border-color:transparent}
+.bridge-arm strong{font:italic 30px var(--serif);line-height:1}
+.bridge-arm code{margin-top:8px;font-size:12px;overflow-wrap:anywhere}
+.bridge-step{position:relative}
+.bridge-step:not(:last-child)::after{content:"→";color:var(--quiet);position:absolute;left:calc(100% + 4px);top:50%;transform:translateY(-50%);font:16px var(--mono)}
+.bridge-step span{color:var(--soft);font-size:13px}
+.bridge-step b{font-size:17px}
+.bridge-step.changed{background:var(--warm);border-color:#ddb49f}
+.bridge-step.changed b,.bridge-step.changed small{color:var(--rust)}
+.bridge-step.changed small{font-size:12px}
+.bridge-logic{display:flex;align-items:center;gap:24px;padding:20px 24px;margin-bottom:16px;background:var(--sage);border-radius:12px}
+.bridge-logic>b{white-space:nowrap;font:italic 27px var(--serif);color:var(--fern);min-width:90px}
+.bridge-logic p{color:#384c42;margin-top:2px;font-size:14px}
+.bridge-notes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin-block:22px}
+.bridge-notes p{font-size:14px}
+.bridge-plan .links{margin-top:22px}
+@media(max-width:990px){
+ .bridge-row{grid-template-columns:minmax(130px,1.3fr) repeat(4,minmax(0,1fr));gap:12px}
+ .bridge-step,.bridge-arm{padding:12px 9px}
+ .bridge-step:not(:last-child)::after{display:none}
+ .bridge-step b{font-size:15px}
+ .bridge-step span{font-size:12px}
+}
+@media(max-width:760px){
+ .bridge-map{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .bridge-row{grid-template-columns:1fr;grid-template-rows:repeat(5,1fr);gap:6px}
+ .bridge-logic{align-items:start;flex-direction:column;gap:10px;padding:15px}
+ .bridge-notes{grid-template-columns:1fr;gap:14px}
+ .bridge-picks{gap:6px}
+ .bridge-picks button{padding:8px 11px;gap:6px;font-size:13px}
+ .bridge-step,.bridge-arm{min-height:72px;padding:9px 10px}
+ .bridge-arm code{font-size:11px;white-space:normal}
+}
