@@ -2,7 +2,7 @@
 
 [查看研究页](https://risogorrindo634-commits.github.io/panel-lab/) · [并行问题](https://risogorrindo634-commits.github.io/panel-lab/#lineage) · [决策回放](https://risogorrindo634-commits.github.io/panel-lab/#decisions/20) · [正式首轮](https://risogorrindo634-commits.github.io/panel-lab/#round)
 
-用公开数据上的 Yambda 5B 首批消融演示如何复核研究过程。主干保存静态页源文件和校验器。独立的 [Pages 分支](https://github.com/risogorrindo634-commits/panel-lab/tree/codex/m9-public-pages) 只放七个可公开的文件。它不参与研究安装、外网档签发、预算审批或版本切换。
+用公开数据上的 Yambda 5B 首批消融演示如何复核研究过程。主干保存静态页源文件和校验器。独立的 [Pages 分支](https://github.com/risogorrindo634-commits/panel-lab/tree/public-pages) 只放七个可公开的文件。它不参与研究安装、外网档签发、预算审批或版本切换。
 
 ## 怎么读
 
@@ -29,6 +29,8 @@ python3 -m tools.research_pages --source doc/research --study "$PUBLIC"/study-*.
 `SCRATCH` 是另外准备的空目录。用本地 HTTP 服务预览 `OUTPUT` 时只绑定本机回环地址。远程部署须使用 HTTPS，浏览器通过 Web Crypto 核对摘录后再展示。页面无第三方脚本、远程字体或分析服务。
 
 ## 更新方式与边界
+
+GitHub Pages 由仓库管理员选用 `Deploy from a branch`，来源为 `public-pages` 的 `/ (root)`。一次完整的静态快照作为一个提交。独立分支不合并回主干，也不发布整个代码目录。
 
 研究侧先核对允许公开的聚合报告和运行结果。新研究摘录只纳入复核过的问题、方案差异、配方、种子、训练计时、训练内指标与摘要引用。逐列复核后更新构建器中的内容摘要。**不得把本地研究工作目录、整份回执或任意日志作为网页目录**。摘要防止误用其他文件，不替代来源审计或评测签名。
 
