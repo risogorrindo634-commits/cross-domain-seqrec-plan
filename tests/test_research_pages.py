@@ -291,3 +291,23 @@ def test_navigation_is_by_activity_and_retains_the_original_evidence_links():
     for section in ("timeline", "decisions"):
         for route in ("round", "pwm"):
             assert f"'{section}/{route}'" in js
+
+
+def test_bridge_page_is_a_proposal_not_new_train_feedback():
+    """04 §4：静态提案可回溯，不扩展五窗实绩或过早展示新分数。"""
+    source = Path(__file__).resolve().parents[1] / "doc/research"
+    js = pages.read(source / "viewer.js").decode()
+    assert "pilotInfo?.verified?way('pwm/bridge'" in js
+    assert "route==='pwm'&&k==='bridge'" in js
+    proposal = js.split("const bridgeCommit=", 1)[1].split("function pilotPage(", 1)[0]
+    assert "提案 · 暂无真实训练回传" in proposal and "拟训练 27 次" in proposal
+    assert "bridge-answer" in proposal and 'aria-pressed' in proposal
+    assert all(key not in proposal for key in ("val_auc", "val_ap", "card_hours", "pilotInfo.rows", "fetch("))
+    for pair in ("'M','S'", "'Lm','Ls'", "'M','Lm'", "'R','S'", "'N','B'"):
+        assert pair in proposal
+    assert len(pages.PILOT_ARMS) == 7 and "pwm_bridge_mean" not in pages.PILOT_ARMS
+    # 原校验器只接收首轮的 21 行，不能套用新方案名字来冒充已执行。
+    old = _pilot()
+    old["rows"][6]["arm"] = "pwm_bridge_mean"
+    with pytest.raises(ValueError):
+        pages.validate_pilot(old)

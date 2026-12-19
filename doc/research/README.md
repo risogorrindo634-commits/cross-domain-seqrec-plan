@@ -41,6 +41,12 @@ python3 -m tools.research_pages --source doc/research --study "$PUBLIC"/study-*.
 
 `SCRATCH` 是另外准备的空目录。用本地 HTTP 服务预览 `OUTPUT` 时只绑定本机回环地址。远程部署须使用 HTTPS，浏览器通过 Web Crypto 核对摘录后再展示。页面无第三方脚本、远程字体或分析服务。
 
+## 第二轮研究设计
+
+沿“研究路线 → 用户状态演化模型 → 第二轮”进入 [配对图](https://risogorrindo634-commits.github.io/panel-lab/#pwm/bridge)。五个问题分别展示一对状态模型和会削弱假设的观察。深链接保留选中的问题。配方、比较方向及双机人工张量检查对应[提案版本](https://github.com/risogorrindo634-commits/panel-lab/blob/f95fbb65559ea8869b545e4b4c1c3d203399a8bd/doc/pwm/bridge.md)。
+
+这是冻结提案的快照。第二轮的 27 次拟议训练不进入任务进度、费用、排队数或 AUC。首轮未核验时不在路线页展示从结果推导的入口。后续展示实际派发和回传时，按新的任务图单独核对，保留第一轮原件。
+
 ## 更新方式与边界
 
 GitHub Pages 由仓库管理员选用 `Deploy from a branch`，来源为 `public-pages` 的 `/ (root)`。一次完整的静态快照作为一个提交。独立分支不合并回主干，也不发布整个代码目录。
