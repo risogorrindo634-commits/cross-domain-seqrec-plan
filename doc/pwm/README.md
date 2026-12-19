@@ -22,7 +22,9 @@
 
 [第二轮 27 项回顾](yambda-02.md) · [预登记与双机算子证据](bridge.md)。换成组均值后，传递和读出都能改善，跨周注意力无法单独解释这份收益。状态模型中 N 的 AUC 最高，仍落后同批 E 和 J。
 
-[第三轮分组对照](grouping.md)固定组均值架构，检查均衡组、语义组与单组的差异。
+[第三轮分组对照](grouping.md)与[执行快照](https://risogorrindo634-commits.github.io/panel-lab/#timeline/grouping)固定组均值架构，检查均衡组、语义组与单组的差异。
+
+[待验证的问题与人工反例](agenda.md) · [研究方向与停止条件](https://risogorrindo634-commits.github.io/panel-lab/#pwm/agenda)
 
 ## 机制差异
 

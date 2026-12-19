@@ -413,3 +413,86 @@ def test_bridge_never_uses_intermediate_scores_or_foreign_results():
             pages.validate_bridge(item, _pilot())
     with pytest.raises(ValueError):
         pages.validate_pilot(_bridge(True))
+
+
+def _grouping(monkeypatch, verified=True):
+    """只用测试对象自身的摘要，不能让生产入口接受测试任务图。"""
+    study = pages.digest(pages.encode(["分组反例", list(pages.GROUPING_ARMS)]))
+    monkeypatch.setattr(pages, "GROUPING_STUDY", study)
+    rows = []
+    for arm in pages.GROUPING_ARMS:
+        for seed in pages.SEEDS:
+            r = dict(arm=arm, seed=seed, state="started")
+            if verified:
+                r.update(state="settled", exit_code=0, card_hours=.75, expected_steps=3, peak_bytes=12,
+                         parameters=42, val_auc=.5, val_ap=.4,
+                         receipt=pages.digest(pages.encode(["grouping", arm, seed])))
+            rows.append(r)
+    return dict(date="2026-12-19T15:00:00Z", study=study, predictions=0, queries=0,
+                verified=verified, stop=False, rows=rows)
+
+
+def test_grouping_keeps_previous_receipts_and_progress(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "doc" / "research"
+    files = {k: tmp_path / k for k in ("study", "progress", "pilot", "bridge", "grouping")}
+    for name, value in [("study", {"edition": pages.EDITION}), ("progress", _final()),
+                        ("pilot", _pilot()), ("bridge", _bridge(True))]:
+        files[name].write_bytes(pages.encode(value))
+    monkeypatch.setattr(pages, "REVIEWED", pages.digest(files["study"].read_bytes()))
+    for verified in (False, True):
+        run = _grouping(monkeypatch, verified)
+        files["grouping"].write_bytes(pages.encode(run))
+        dest = tmp_path / str(verified)
+        pages.build(root, out=dest, **files)
+        pages.build(root, out=dest, check=True, **files)
+        copy = json.loads((dest / "latest.json").read_bytes())
+        assert copy["grouping"] == run and len(run["rows"]) == 15
+        assert copy["bridge"] == _bridge(True) and copy["pilot"] == _pilot() and copy["formal"] == _final()
+        js = (dest / "viewer.js").read_text()
+        assert all(name in js for name in ("pwm/grouping", "timeline/grouping", "decisions/grouping"))
+        assert "if(!groupingInfo?.verified)return ''" in js
+        assert "k==='agenda'&&groupingInfo" in js and "pwm/agenda" in js
+        assert all(s in js for s in ("研究方向与停止条件", "停止条件", "人工反例", "待工程扩展"))
+        assert "AIResearch/blob/" in js and "/recsys/" in js
+        assert "AIResearch/blob/main" not in js
+        assert "agenda-meter" in js and "agenda-key" in js and "groupingBadge()" in js
+
+
+@pytest.mark.parametrize("case", [
+    "no_parent", "incomplete_parent", "time", "foreign", "source", "same_study", "different_seed", "missing",
+    "test", "private", "capacity", "steps", "pending_score", "unverified", "renamed",
+])
+def test_grouping_rejects_wrong_scope_or_results(monkeypatch, case):
+    pilot, bridge = _pilot(), _bridge(True)
+    item = _grouping(monkeypatch, case != "pending_score")
+    rows = item["rows"]
+    if case == "no_parent":
+        bridge = None
+    elif case == "incomplete_parent":
+        bridge = _bridge()
+    elif case == "time":
+        item["date"] = "2026-12-19T13:59:00Z"
+    elif case in ("foreign", "source"):
+        first = pilot if case == "foreign" else bridge
+        rows[0]["receipt"] = first["rows"][0]["receipt"]
+    elif case == "same_study":
+        item["study"] = bridge["study"]
+    elif case == "different_seed":
+        rows[10]["seed"] = 43
+    elif case == "missing":
+        rows.pop()
+    elif case == "test":
+        item["queries"] = 1
+    elif case == "private":
+        rows[1]["path"] = "不可披露"
+    elif case in ("capacity", "steps"):
+        for row in rows[6:9] if case == "capacity" else rows:
+            row["parameters" if case == "capacity" else "expected_steps"] += 1
+    elif case == "pending_score":
+        rows[8]["val_auc"] = .9
+    elif case == "unverified":
+        item["verified"] = False
+    else:
+        rows[11]["arm"] = "pwm_both_mean"
+    with pytest.raises(ValueError):
+        pages.validate_grouping(item, bridge, pilot)

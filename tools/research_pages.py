@@ -29,6 +29,9 @@ PILOT_ARMS = ("joint_E", "joint_J", "pwm_base", "pwm_single", "pwm_mean", "pwm_b
 BRIDGE_STUDY = "d670c7195b7f6d65cfb826049a8703c0cef787815de1a89c6b832680f4d87044"
 BRIDGE_ARMS = ("joint_E", "joint_J", "pwm_bridge_mean", "pwm_base", "pwm_both_mean",
                "pwm_readout_mean", "pwm_local_mean", "pwm_local_state", "pwm_mean")
+# 00§5.3：分组计划是独立的整批训练。只有本次登记的任务图能出现在公开页。
+GROUPING_STUDY = "4a3985c2ef0d0547403bc6ca3662b793ec7f0efc2a09e9152ca3e6396de5f52e"
+GROUPING_ARMS = ("joint_E", "joint_J", "pwm_balanced_mean", "pwm_mean", "pwm_single_mean")
 TREES = {f"{name}_{size}" for name in ("history", "statistics", "qualified", "qualified_statistics")
          for size in (31, 63)}
 NETWORKS = {"joint_E", "joint_J"}
@@ -178,6 +181,23 @@ def validate_bridge(bridge, pilot):
                 "同容量的六组状态模型参数量不符")
 
 
+def validate_grouping(grouping, bridge, pilot):
+    """04 §4：前两轮结清后才显示分组实验。第三轮同名对照也只能使用第三轮回传。"""
+    require(bridge is not None, "缺少第二轮执行快照")
+    validate_bridge(bridge, pilot)
+    require(re.fullmatch(r"[a-f0-9]{64}", GROUPING_STUDY), "第三轮缺少已登记的任务图")
+    _validate_training(grouping, GROUPING_STUDY, GROUPING_ARMS)
+    require(bridge["verified"] and grouping["date"] >= bridge["date"], "第二轮未核验或执行时间倒置")
+    if grouping["verified"]:
+        old = {row["receipt"] for item in (pilot, bridge) for row in item["rows"]}
+        previous = {row["arm"]: row["parameters"] for row in bridge["rows"]}
+        for row in grouping["rows"]:
+            require(row["receipt"] not in old, "第三轮借用了之前的回执")
+            require(row["parameters"] == previous.get(row["arm"], previous["pwm_mean"]),
+                    "分组实验改变了对照或状态模型的参数量")
+            require(row["expected_steps"] == bridge["rows"][0]["expected_steps"], "分组实验改变了训练步数")
+
+
 def _validate_training(pilot, study, arms):
     exact(pilot, "date study queries predictions stop verified rows")
     require(pilot["study"] == study, "用户状态演化的任务图不符")
@@ -225,7 +245,7 @@ def _validate_training(pilot, study, arms):
 
 
 def build(source: Path, study: Path, progress: Path, out: Path, check: bool = False, *,
-          pilot: Path | None = None, bridge: Path | None = None):
+          pilot: Path | None = None, bridge: Path | None = None, grouping: Path | None = None):
     """只写新目录，不递归复制任何输入。脚本和数据中都不能夹带额外文件。"""
     raw = read(study)
     checked_study(raw)
@@ -253,6 +273,10 @@ def build(source: Path, study: Path, progress: Path, out: Path, check: bool = Fa
         followup = json.loads(read(bridge), object_pairs_hook=_unique)
         validate_bridge(followup, latest.get("pilot"))
         latest["bridge"] = followup
+    if grouping is not None:
+        batch = json.loads(read(grouping), object_pairs_hook=_unique)
+        validate_grouping(batch, latest.get("bridge"), latest.get("pilot"))
+        latest["grouping"] = batch
     files["latest.json"] = encode(latest)
     files[".nojekyll"] = b""
     if check:
@@ -273,6 +297,7 @@ def main():
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--pilot", type=Path, help="公开核对端的 Yambda 五窗训练进度，不接收原始回执")
     parser.add_argument("--bridge", type=Path, help="第二轮组均值与跨周传递，单独核验 27 项执行摘要")
+    parser.add_argument("--grouping", type=Path, help="第三轮字段分组，单独核验 15 项执行摘要")
     parser.add_argument("--check", action="store_true", help="只读核对现有快照")
     print("静态页面版本", build(**vars(parser.parse_args())))
 
