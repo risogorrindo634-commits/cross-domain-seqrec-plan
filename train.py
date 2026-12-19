@@ -196,6 +196,32 @@ def _supervised(args, panels, ledger, validated, settings, *, auxiliary=(), colu
     return readers, norm_readers, summaries, val_reader, unique_users, population
 
 
+def _stage_training(stack, out, readers, norm_readers, validation, *, npu):
+    """03 §1、§3：只并行不同窗的特征解码与暂存，全部成功后按原序拟合和训练。"""
+    stages = []
+    for reader, stats in zip(readers, norm_readers, strict=True):
+        if reader.stream_order == "default":
+            continue
+        # 01 §8：仅末窗附带独立的验证用户。打开标签与登记都已经在主线程完成。
+        held = validation if reader is readers[-1] and validation.n_users else None
+        stages.append(reader.stage_training(out, stats=stats, validation=held))
+    if not npu or len(stages) < 2:
+        for ctx in stages:
+            stack.enter_context(ctx)
+        return
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    # 03 §4.1：每窗独立的临时文件仍只在 --out。并行暂存最多同时解码五个分片，
+    # 不缓存整窗。每个线程独占一份退出栈，防止另一窗出错时提前关闭在途文件。
+    holders = [stack.enter_context(ExitStack()) for _ in stages]
+    with ThreadPoolExecutor(max_workers=min(5, len(stages))) as pool:
+        futures = [pool.submit(holder.enter_context, ctx)
+                   for holder, ctx in zip(holders, stages, strict=True)]
+        for future in futures:
+            future.result()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.device_cache_mib < 0:
@@ -293,13 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     # 03 §1、§4.1：临时数据仅在本次训练期间、仅在 --out 所在文件系统内存在。
     cache_report = None
     with ExitStack() as stack:
-        for reader, stats in zip(readers, norm_readers, strict=True):
-            if reader.stream_order != "default":
-                # 01 §8：只在最后一窗分出验证用户。同一分片在统计和监督时共用特征解码，
-                # 两条读序与标签各由账本登记的读取器提供，不通过模型交换批次。
-                held = val_reader if reader is readers[-1] and val_reader.n_users else None
-                stack.enter_context(reader.stage_training(out, stats=stats, validation=held))
-
+        _stage_training(stack, out, readers, norm_readers, val_reader, npu=device.type == "npu")
         norm_batches = fit_normalizer(model, norm_readers, device)
         model.to(device)
 
