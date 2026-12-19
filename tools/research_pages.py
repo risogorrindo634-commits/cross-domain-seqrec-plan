@@ -1,4 +1,4 @@
-"""M9 · 07§3.5、§5。将已复核的开发摘录和首轮公开进度装成静态网页。
+"""M9 · 07§3.5、§5。将已复核的开发摘录、跨期验证和各轮五窗训练进度装成静态网页。
 
 此工具不访问账本、私有目录、运行服务或网络。敏感信息在生成摘录时剔除，
 构建时只接收已经逐字段复核的那一版摘录。跨期验证和五窗训练各有独立的公开字段。
@@ -25,6 +25,10 @@ SEEDS = (17, 29, 43)
 # 00§5.3：只展示本次实机重建的任务图，不能把合成卡或另一批训练的状态套上来。
 PILOT_STUDY = "b98f05b3980ae27a0fe297c3cc8c1bc831c657e234b838ee649f120dc44fa2df"
 PILOT_ARMS = ("joint_E", "joint_J", "pwm_base", "pwm_single", "pwm_mean", "pwm_block", "pwm_no_conv")
+# 00§5.3 只认第二轮正式环境重建的任务图。复用配方名也不代表两轮可以共享一份回执。
+BRIDGE_STUDY = "d670c7195b7f6d65cfb826049a8703c0cef787815de1a89c6b832680f4d87044"
+BRIDGE_ARMS = ("joint_E", "joint_J", "pwm_bridge_mean", "pwm_base", "pwm_both_mean",
+               "pwm_readout_mean", "pwm_local_mean", "pwm_local_state", "pwm_mean")
 TREES = {f"{name}_{size}" for name in ("history", "statistics", "qualified", "qualified_statistics")
          for size in (31, 63)}
 NETWORKS = {"joint_E", "joint_J"}
@@ -157,8 +161,26 @@ def validate(progress):
 
 def validate_pilot(pilot):
     """00§5.3、04§2：只显示五窗单网的结算进度与整轮回传，不接收测试比较或自定义文字。"""
+    _validate_training(pilot, PILOT_STUDY, PILOT_ARMS)
+
+
+def validate_bridge(bridge, pilot):
+    """04§4：新假设从已核验的首轮分支出发。同名对照也必须来自本轮独立训练。"""
+    require(pilot is not None, "缺少首轮五窗快照")
+    validate_pilot(pilot)
+    _validate_training(bridge, BRIDGE_STUDY, BRIDGE_ARMS)
+    require(pilot["verified"] and bridge["date"] >= pilot["date"], "首轮未核验或两轮时间倒置")
+    if bridge["verified"]:
+        old = {r["receipt"] for r in pilot["rows"]}
+        require(all(r["receipt"] not in old for r in bridge["rows"]), "第二轮借用了首轮回执")
+        matched = set(BRIDGE_ARMS) - {"joint_E", "joint_J", "pwm_mean"}
+        require(len({r["parameters"] for r in bridge["rows"] if r["arm"] in matched}) == 1,
+                "同容量的六组状态模型参数量不符")
+
+
+def _validate_training(pilot, study, arms):
     exact(pilot, "date study queries predictions stop verified rows")
-    require(pilot["study"] == PILOT_STUDY, "用户状态演化的任务图不符")
+    require(pilot["study"] == study, "用户状态演化的任务图不符")
     require(type(pilot["date"]) is str and
             re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", pilot["date"]), "训练时间格式无效")
     try:
@@ -170,7 +192,7 @@ def validate_pilot(pilot):
     require(all(type(pilot[k]) is bool for k in ("stop", "verified"))
             and not (pilot["stop"] and pilot["verified"]), "停止的训练不得展示结论")
     rows = pilot["rows"]
-    pairs = [(a, s) for a in PILOT_ARMS for s in SEEDS]
+    pairs = [(a, s) for a in arms for s in SEEDS]
     require(type(rows) is list and len(rows) == len(pairs), "训练矩阵不完整")
     active, receipts, sizes = 0, set(), {}
     for row, (arm, seed) in zip(rows, pairs, strict=True):
@@ -202,7 +224,8 @@ def validate_pilot(pilot):
     require(active <= 16, "同时在途的训练超过卡位数")
 
 
-def build(source: Path, study: Path, progress: Path, out: Path, check: bool = False, *, pilot: Path | None = None):
+def build(source: Path, study: Path, progress: Path, out: Path, check: bool = False, *,
+          pilot: Path | None = None, bridge: Path | None = None):
     """只写新目录，不递归复制任何输入。脚本和数据中都不能夹带额外文件。"""
     raw = read(study)
     checked_study(raw)
@@ -226,6 +249,10 @@ def build(source: Path, study: Path, progress: Path, out: Path, check: bool = Fa
         item = json.loads(read(pilot), object_pairs_hook=_unique)
         validate_pilot(item)
         latest["pilot"] = item
+    if bridge is not None:
+        followup = json.loads(read(bridge), object_pairs_hook=_unique)
+        validate_bridge(followup, latest.get("pilot"))
+        latest["bridge"] = followup
     files["latest.json"] = encode(latest)
     files[".nojekyll"] = b""
     if check:
@@ -245,6 +272,7 @@ def main():
     for key in ("source", "study", "progress", "out"):
         parser.add_argument("--" + key, type=Path, required=True)
     parser.add_argument("--pilot", type=Path, help="公开核对端的 Yambda 五窗训练进度，不接收原始回执")
+    parser.add_argument("--bridge", type=Path, help="第二轮组均值与跨周传递，单独核验 27 项执行摘要")
     parser.add_argument("--check", action="store_true", help="只读核对现有快照")
     print("静态页面版本", build(**vars(parser.parse_args())))
 
