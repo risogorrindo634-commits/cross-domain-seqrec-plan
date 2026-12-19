@@ -496,3 +496,114 @@ def test_grouping_rejects_wrong_scope_or_results(monkeypatch, case):
         rows[11]["arm"] = "pwm_both_mean"
     with pytest.raises(ValueError):
         pages.validate_grouping(item, bridge, pilot)
+
+
+def _follow(plan, verified=True):
+    rows = []
+    for arm, _, _, size in plan["design"]:
+        for seed in pages.SEEDS:
+            row = dict(arm=arm, seed=seed, state="queued")
+            if verified:
+                row.update(state="settled", exit_code=0, card_hours=.7, peak_bytes=999,
+                           parameters=size, expected_steps=plan["steps"], val_auc=.55, val_ap=.35,
+                           receipt=pages.digest(pages.encode([plan["study"], arm, seed])))
+            rows.append(row)
+    return dict(date="2026-12-20T12:00:00Z", study=plan["study"], predictions=0, queries=0,
+                verified=verified, stop=False, rows=rows)
+
+
+def _follow_plan():
+    root = Path(__file__).resolve().parents[1] / "doc" / "research"
+    return root, pages._plans((root/"rounds.json").read_bytes())
+
+
+def test_ongoing_work_is_separate_from_completed_rounds(tmp_path, monkeypatch):
+    """04 §4：后续各轮必须复用原对照，但每轮重新训练，完整配对回传后才显示指标。"""
+    root, plans = _follow_plan()
+    assert plans and plans[0]["key"] == "windows" and len(plans[0]["design"]) == 8
+    files = {}
+    for name, value in [("study", {"edition": pages.EDITION}), ("progress", _final()),
+                        ("pilot", _pilot()), ("bridge", _bridge(True)), ("grouping", _grouping(monkeypatch))]:
+        files[name] = tmp_path / name
+        files[name].write_bytes(pages.encode(value))
+    monkeypatch.setattr(pages, "REVIEWED", pages.digest(files["study"].read_bytes()))
+    for final in (False, True):
+        packets = [_follow(plan, final or i < len(plans)-1) for i, plan in enumerate(plans)]
+        paths = [tmp_path / str(i) for i in range(len(plans))]
+        for path, item in zip(paths, packets, strict=True):
+            path.write_bytes(pages.encode(item))
+        dest = tmp_path / str(final)
+        pages.build(root, out=dest, followup=paths, **files)
+        pages.build(root, out=dest, check=True, followup=paths, **files)
+        copy = json.loads((dest/"latest.json").read_bytes())
+        assert copy["followups"] == packets and copy["grouping"]["verified"]
+        assert copy["pilot"] == _pilot() and copy["bridge"] == _bridge(True) and copy["formal"] == _final()
+        js = (dest/"viewer.js").read_text()
+        assert "/*__ROUNDS__*/" not in js and all(p["study"] in js and p["release"] in js for p in plans)
+        assert "evidenceTrail()" in js and "每轮主候选与主网 E 的距离" in js
+        assert "if(!run.verified)return '—'" in js
+        assert "if(!r.info.verified)return ''" in js and "comparisonRows(r)" in js
+        assert "previous.verified&&!info.verified" in js
+        with pytest.raises(ValueError):
+            pages.build(root, out=tmp_path/"missing", followup=paths, **{**files, "grouping": None})
+        with pytest.raises(ValueError):
+            pages.build(root, out=tmp_path/"extra", followup=paths+paths, **files)
+
+
+@pytest.mark.parametrize("damage", [
+    "gap", "closed", "date", "borrow", "steps", "params", "queries", "predictions", "graph",
+    "extra", "partial", "misplaced", "arm", "seed", "active", "short",
+])
+def test_followup_rejects_unbound_data(damage, monkeypatch):
+    root, plans = _follow_plan()
+    history = [_pilot(), _bridge(True), _grouping(monkeypatch)]
+    plan = plans[0]
+    run = _follow(plan, damage not in ("partial", "active"))
+    rows = run["rows"]
+    if damage == "gap":
+        history.clear()
+    elif damage == "closed":
+        history[-1]["verified"] = False
+    elif damage == "date":
+        run["date"] = "2026-12-19T14:59:59Z"
+    elif damage == "borrow":
+        rows[0]["receipt"] = history[0]["rows"][0]["receipt"]
+    elif damage == "steps":
+        for row in rows:
+            row["expected_steps"] += 1
+    elif damage == "params":
+        for row in rows[:3]:
+            row["parameters"] += 1
+    elif damage in ("queries", "predictions"):
+        run[damage] = 1
+    elif damage == "graph":
+        run["study"] = history[-1]["study"]
+    elif damage == "extra":
+        rows[0]["diagnostic"] = "非公开字段"
+    elif damage == "partial":
+        rows[0]["val_ap"] = .9
+    elif damage == "misplaced":
+        rows[2], rows[3] = rows[3], rows[2]
+    elif damage == "arm":
+        rows[-1]["arm"] = "other"
+    elif damage == "seed":
+        rows[-1]["seed"] = 99
+    elif damage == "active":
+        for row in rows[:17]:
+            row["state"] = "started"
+    else:
+        rows.pop()
+    with pytest.raises(ValueError):
+        pages.validate_followup(run, plan, history)
+
+
+def test_followup_design_is_pinned_and_distinct(monkeypatch):
+    root, plans = _follow_plan()
+    with pytest.raises(ValueError, match="摘要"):
+        pages._plans((root/"rounds.json").read_bytes()+b" ")
+    for bad in (plans+plans, [dict(plans[0], contrasts=[["X1", "unknown"]])],
+                [dict(plans[0], design=plans[0]["design"][:-1]+[plans[0]["design"][0]])]):
+        data = pages.encode(bad)
+        monkeypatch.setattr(pages, "PLAN_DIGEST", pages.digest(data))
+        with pytest.raises(ValueError):
+            pages._plans(data)
