@@ -424,7 +424,13 @@ const interval=(p,k)=>'['+p['ci_'+k].map(signed).join(', ')+']'
 function pwmPage(key,measure){
  const d=pwmData,groups=key==='groups',card=d.cards[Number(groups)],metric=measure==='ap'?'ap':'auc'
  const label=groups?'单组 PWM':'smoke',route='pwm/'+(groups?'groups':'bundle')
- const choices=[['bundle','01','整体架构','PWM 对 smoke','更低'],['groups','02','分组消融','多组对单组','持平']]
+ const choices=[['bundle','01','整体架构','PWM 对 smoke'],['groups','02','分组消融','多组对单组']]
+ // 这里的区间数只解释当前图。判定与方向直接取自评测器，不能用图中的配色代替。
+ const intervals=card.periods.flatMap(p=>p.pairs.map(row=>row['ci_'+metric]))
+ const overlap=intervals.filter(([lo,hi])=>lo<=0&&hi>=0).length
+ const note=groups?'两期点估计略高。两臂各有 6,006 个参数，六对的头部 5% lift 均相同。':
+   (metric==='ap'?'两个时期的平均 AP 都明显低于对照。':'两个时期的平均 AUC 都接近 0.5。')+'整体替换改变了多项机制，无法仅归因于 STATE。'
+ const ranges=overlap?'有 '+overlap+' 个区间覆盖零。':'所有区间上界均低于零。'
  const values=card.periods.map(v=>[
    safe(v.period),v.population.n,num(v.population.positive_rate,4),
    ...['auc','ap'].flatMap(k=>[num(v.candidate.mean[k]),num(v.reference.mean[k]),signed(v.judgement['mean_d_'+k])]),
@@ -445,15 +451,15 @@ function pwmPage(key,measure){
   badge('合成验证 · 不参与真实排名','warn'))+
   `<section class="pwm-grid"><div class="pwm-rail">
    <h2>研究路径</h2><p>固定主标签、末轮读出、三组种子和两个判定期。先测整体，再追查一个原因。</p>
-   <div class="trail">${choices.map(([k,n,t,desc,result],i)=>`<a href="#pwm/${k}" ${i===Number(groups)?'aria-current="step"':''}>
-    <span class="id">${n}</span><span><b>${t}</b><small>${desc}</small></span>${badge(result,i?'':'bad')}</a>`).join('')}
+   <div class="trail">${choices.map(([k,n,t,desc],i)=>`<a href="#pwm/${k}" ${i===Number(groups)?'aria-current="step"':''}>
+    <span class="id">${n}</span><span><b>${t}</b><small>${desc}</small></span>${badge([...new Set(d.cards[i].periods.map(p=>p.judgement.direction))].join(' / '),i?'':'bad')}</a>`).join('')}
    <div class="off"><span class="id">—</span><span><b>STATE 消融</b><small>首卡须两期均通过</small></span>${badge('未触发')}</div></div>
    ${sub('首卡两期均未通过，按预先约定进入分组消融。两卡结清，本轮停止。')}
    </div><div class="paper">
    <div class="linehead"><div class="eyebrow">0${groups?2:1} / 配对差值</div>
     <div class="choose">${['auc','ap'].map(k=>`<a href="#${route}/${k}" ${k===metric?'aria-current="true"':''}>${k.toUpperCase()}</a>`).join('')}</div>
    </div><h2>${groups?'单组压缩能解释退化吗？':'完整 PWM 学到了合成信号吗？'}</h2>
-   <p>${groups?'两期点估计略高，六组配对中有区间覆盖零。两臂各有 6,006 个参数，头部 5% 的 lift 在六对里都相同。':'两期排序都接近随机。六个同号种子配对的区间上界均低于零。整体替换同时改变多项机制，无法仅归因于 STATE。'}</p>
+   <p>${note}六个 Δ${metric.toUpperCase()} 配对中，${ranges}</p>
    ${pwmIntervals(card,metric)}
    ${sub('圆点为多组 PWM 减去 '+label+'。横线为用户配对重采样 1,000 次的 95% 区间，虚线为零。各卡横轴独立缩放。')}
    </div></section>
