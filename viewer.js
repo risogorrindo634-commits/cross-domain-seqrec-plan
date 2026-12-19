@@ -359,11 +359,11 @@ function directionsHome(){
  return `<div class="overview-lines" aria-label="并行研究路线">
    <a class="path-index" href="#routes">研究路线 <span>看全部分支 →</span></a>
    <a href="#round"><span class="path-id">01</span><span><b>Yambda 单网与强树</b><small>真实收听记录 · 跨期验证</small></span>${arrow}</a>
-   <a href="#pwm"><span class="path-id">02</span><span><b>面板世界模型 <em>PWM</em></b><small>合成验证 · 已完成两项对照</small></span>${arrow}</a>
+   <a href="#pwm"><span class="path-id">02</span><span><b>用户状态演化模型 <em>PWM</em></b><small>合成验证 · 已完成两项对照</small></span>${arrow}</a>
  </div>`
 }
 const backToRoutes=(area,tag)=>`<div class="crumb">${a('routes','← 研究路线')}<span>/</span>${safe(area)}<span>/</span>${safe(tag)}</div>`
-const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'PWM · 合成验证'}
+const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'用户状态演化 · 合成验证'}
 function selectSeries(tab,current='explore'){
  const options=Object.entries(sequenceName).map(([k,v])=>[k==='explore'?tab:tab+'/'+k,v])
  return `<div class="area-switch">${a('routes','← 研究路线')}${pick('series-picker','研究记录',options,current==='explore'?tab:tab+'/'+current)}</div>`
@@ -389,8 +389,8 @@ function routesPage(){
   </article>
   <article class="paper path-card">
    <header><span class="path-id">02</span>${badge('合成数据 · 机制验证','warn')}</header>
-   <h2>面板世界模型 <em>PWM</em></h2>
-   <p>每期先把行为字段分组，再让用户状态在各期之间传递。这样能否保留预测所需的关键信号？</p>
+   <h2>用户状态演化模型 <em>PWM</em></h2>
+   <p>每周更新一次用户状态，能否看出兴趣逐渐减弱，分清短暂沉默和持续流失？</p>
    <div class="ways">
     ${way('pwm/bundle','整体替换','保持训练方法一致，把原有逐列网络换成多组状态模型。在两个合成时期都落后。',badge(pwmDirection(0),'bad'))}
     ${way('pwm/groups','分组消融','保持参数量一致，比较单组与多组。两期都没有足够证据支持多组更好。',badge(pwmDirection(1)))}
@@ -550,8 +550,8 @@ function pwmPage(key,measure){
     ...x.inference.flatMap(t=>[num(t.wall,3),num(t.throughput,2)]),code(x.weights_sha256.slice(0,14))
  ]))
  const commit=repo+'/tree/'+d.commit
- return backToRoutes('面板世界模型','合成验证')+intro('PWM  /  合成数据  /  契约 '+d.contract_target,'面板世界模型',
-  '将每期字段分组，再由一个可学习的状态在各期之间传递信息。先在合成流失预测中检验这条路径能否学到信号。',
+ return backToRoutes('用户状态演化模型','合成验证')+intro('PWM  /  合成数据  /  契约 '+d.contract_target,'用户状态演化模型',
+  '先把每期的行为分组，结合前几期的记录更新用户状态，再用它预测流失。PWM 是研究代号。当前只训练了监督预测，尚未训练模型预测下一期的行为或状态。',
   badge('合成验证 · 不参与真实排名','warn'))+
   `<section class="pwm-grid"><div class="pwm-rail">
    <h2>研究路径</h2><p>固定主标签、末轮读出、三组种子和两个判定期。先测整体，再追查一个原因。</p>
@@ -583,7 +583,10 @@ function pwmPage(key,measure){
    <div><h3>下一轮要排除的两个解释</h3>
    <p><b>H8 · 末期捷径</b>　先单独关闭捷径，若两期不能同时改善，暂缓这条解释。Yambda 跨期验证中的 E 和 J 已关闭捷径。</p>
    <p><b>H7 · 状态写入</b>　另从原版出发，单独给 STATE 加组均值残差。若中间层响应提高但两期排序不改善，放弃这一解释。</p></div></section>
-   ${tip('本轮已停止 · H8 与 H7 均未执行','合成面板只有两个语义组。人工扰动无法说明真实用户中该问题的频率，也无法量化它对 AUC 的贡献。本轮没有检验自监督预训练。')}`
+   ${tip('本轮已停止 · H8 与 H7 均未执行','合成面板只有两个语义组。人工扰动无法说明真实用户中该问题的频率，也无法量化它对 AUC 的贡献。本轮没有检验自监督预训练。')}
+   <article class="paper"><div class="linehead"><h2>什么时候用真实收听记录验证？</h2>${badge('研究提案 · 未排期')}</div>
+   <p>下一步计划在 Yambda 训练窗口内，固定用户、种子和训练步数，对照现有网络与参数量接近的状态模型。两者都关闭末期捷径。先查能否学到历史信号，再单独判断跨期表现。</p>
+   ${sub('现有跨期验证已冻结。新实验需要独立的候选清单、可执行版本、目标机验收和覆盖该路线的预算授权。训练内结果不能替代两期强树比较。')}</article>`
 }
 
 function method(){
@@ -597,7 +600,7 @@ function method(){
  <h2>Yambda 跨期验证与目标</h2><p>实验限定为端到端纯单网。训练期指数移动平均（EMA）只输出一套参数。没有树网融合、树教师或独立网络预测集成。训练内筛选反复接触相同留出，无法证明时间外领先。另见${a('round','跨期验证预先登记的六项比较')}。</p>
  <h2>阅读和核对</h2><p>验证 AUC 衡量排序，AP 为平均精确率。↑、↓、= 表示对照与实验在报告原值上的数值变化，不表示统计显著。正式判定只显示核验后的评测反馈，页面不重新计算指标。时间均为北京时间。</p>
  <p>实验方案只显示科研内容。单次记录展示配方、指标和回执摘要，不含用户级数据、主机位置或授权材料。失联时保留最后可用的快照。网页在前台每 90 秒检查已发布的新版本，源端提交和 Pages 发布各有延迟。</p>
- <p>Yambda 训练探索和跨期验证使用契约 1.1 的版本 ${code(study.release)}。面板世界模型使用契约 1.3 的合成验证，单独记录成本、对照和结论。公开摘录 SHA-256</p><pre>${safe(revision)}</pre>
+ <p>Yambda 训练探索和跨期验证使用契约 1.1 的版本 ${code(study.release)}。用户状态演化模型使用契约 1.3 的合成验证，单独记录成本、对照和结论。公开摘录 SHA-256</p><pre>${safe(revision)}</pre>
  <div class="links">${ext(repo+'/tree/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7','实验版本')}${ext(repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/contracts/04_research_contract.md','研究目标')}${ext(repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/contracts/02_eval_contract.md','评测规则')}</div>
  </article>`
 }
@@ -625,7 +628,7 @@ function render(initial=false){
    content=scoped?reasonHistory(k):selectSeries('decisions')+decisions(b?Number(k):20)
  }
  else if(route==='round'){nav='routes';title='Yambda 跨期验证';content=round()}
- else if(route==='pwm'){nav='routes';title='面板世界模型 · 合成验证';content=pwmPage(k,p)}
+ else if(route==='pwm'){nav='routes';title='用户状态演化模型 · 合成验证';content=pwmPage(k,p)}
  else if(route==='question'&&q){nav='routes';title=Q[k].short;selected=k;content=detail(Q[k],p)}
  else if(route==='model'&&Object.hasOwn(A,k)){title='配置 '+k;content=record(k)}
  else if(route==='run'&&Object.hasOwn(R,k)){title=k;content=record(R[k].arm,k)}
