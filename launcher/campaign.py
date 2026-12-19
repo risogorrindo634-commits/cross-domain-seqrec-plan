@@ -3,7 +3,6 @@
 from contextlib import contextmanager
 from copy import copy
 import fcntl
-import hashlib
 import math
 import os
 from pathlib import Path
@@ -15,15 +14,8 @@ from rsi import continuous, first_round, notes, study
 from rsi.schema import file_hash, canonical, decode, digest, fields, identifier, number, plain, read, require, save
 
 
-def station(template, worker):
-    """03§3：设备验收随安装版本复用，数据和预算另由本次签名绑定。"""
-    return dict(host=worker["host"], exclusive_slot=worker["slot"], env_id=template["env_id"],
-                protected_sha256=template["protected_sha256"], isolation=True, canaries=True,
-                reproducibility=True, site_sha256=digest(template["site"]), memory_bytes=template["memory_bytes"])
-
-
-def station_hash(template, worker):
-    return hashlib.sha256(canonical(station(template, worker)) + b"\n").hexdigest()
+station = device_pool.station
+station_hash = device_pool.station_hash
 
 
 def limits(record):
@@ -86,6 +78,8 @@ def prepare(record, args):
     require(record["schema_version"] in ("m9-campaign-v1", "m9-campaign-v2"), "00§5：连续任务版本错误")
     limits(record)
     workers, budget, template = record["workers"], record["budget"], record["template"]
+    if device_pool.active(budget):
+        device_pool.installed(budget["commit"], template)
     selected = [w for w in workers if (w["host"], w["slot"]) == (os.uname().nodename, args.slot)]
     require(len(selected) == 1, "03§4：本机卡位不在审批范围")
     worker = selected[0]

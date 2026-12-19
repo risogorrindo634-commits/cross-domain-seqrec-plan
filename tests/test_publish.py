@@ -260,8 +260,8 @@ def test_optional_code_bundle_pins_the_reviewed_commit(repo, tmp_path, monkeypat
     subprocess.run(commit + ["-qm", "entry"], cwd=repo, check=True)
     prepare = publish.external
 
-    def advance(*args):
-        result = prepare(*args)
+    def advance(*args, **kwargs):
+        result = prepare(*args, **kwargs)
         (repo / "train.py").write_text("# 尚未复核的新提交")
         subprocess.run(commit + ["-qam", "next"], cwd=repo, check=True)
         return result
@@ -292,3 +292,30 @@ def test_protected_version_comes_from_the_reviewed_commit(repo: Path) -> None:
     # 旧提交里没有这个文件，不能拿新提交的版本号去冒充。
     with pytest.raises(ValueError, match="没有 PROTECTED_VERSION"):
         publish.committed_version(repo, "HEAD~1")
+
+
+def test_devices_publish_only_from_clean_main_and_real_hardware(repo, tmp_path, monkeypatch):
+    """00§5.3：从部署方镜像固定版本，无手填发布号或人工确认，CPU 和待合分支不能冒充。"""
+    main = publish._git(repo, "rev-parse", "HEAD").decode().strip()
+    publish._git(repo, "update-ref", "refs/remotes/origin/main", main)
+    assert publish.device_commit(repo, "HEAD") == publish.device_commit(repo, main) == main
+    with pytest.raises(ValueError, match="主干"):
+        publish.device_commit(repo, "1"*40)
+    with pytest.raises(ValueError, match="昇腾"):
+        publish.external(repo, main, "7", tmp_path/"cpu", devices=True)
+    assert not (tmp_path/"cpu").exists()
+    env = _env("Ascend 910B", "8.5")
+    env.packages["torch-npu"] = "2.0"
+    monkeypatch.setattr(integrity, "actual_environment", lambda: env)
+    monkeypatch.setattr(publish, "closure", lambda roots: {n: env.packages[n] for n in roots})
+    with pytest.raises(ValueError, match="验收包"):
+        publish.external(repo, main, "acceptance-test", tmp_path/"test", devices=True)
+    result = publish.external(repo, main, "7", tmp_path/"ascend", devices=True)
+    assert result["profile"] == "external" and result["commit"] == main
+    (repo/"change").write_text("未合入")
+    with pytest.raises(ValueError, match="主干"):
+        publish.device_commit(repo, "HEAD")
+    publish._git(repo, "add", "change")
+    publish._git(repo, "-c", "user.name=test", "-c", "user.email=test@invalid", "commit", "-qm", "next")
+    with pytest.raises(ValueError, match="主干"):
+        publish.device_commit(repo, "HEAD")

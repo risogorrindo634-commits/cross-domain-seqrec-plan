@@ -195,7 +195,17 @@ def _outside(out: Path, repo: Path | None = None) -> None:
         raise ValueError("00§5.1、§7：输出须在仓库外且不能是链接")
 
 
-def external(repo: Path, rev: str, protected_version: str, out: Path) -> dict:
+def device_commit(repo: Path, rev: str) -> str:
+    """00§5.3：从发布服务只读的主干镜像固定提交。拒绝待合分支、本地改写及过时事件。"""
+    main = _git(repo, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}").decode().strip()
+    if (not re.fullmatch("[0-9a-f]{40}", main) or rev not in ("HEAD", main)
+            or _git(repo, "rev-parse", "--verify", "HEAD^{commit}").decode().strip() != main
+            or _git(repo, "status", "--porcelain", "--untracked-files=all")):
+        raise ValueError("00§5.3：发布端须使用与主干事件一致的干净检出")
+    return main
+
+
+def external(repo: Path, rev: str, protected_version: str, out: Path, *, devices=False) -> dict:
     _outside(out, repo)
     integrity = _load_integrity(repo_root())
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", protected_version):
@@ -217,6 +227,9 @@ def external(repo: Path, rev: str, protected_version: str, out: Path) -> dict:
     if protected.get("panel_io/integrity.py") != Path(integrity.__file__).read_bytes():
         raise ValueError("00§5.1：请用与已复核提交一致的核验器生成发布目录")
     lock = external_lock(integrity)
+    if devices and (b"# npu: none" in lock or b"# cann: none" in lock
+                    or protected_version.startswith("acceptance-")):
+        raise ValueError("00§5.3：设备训练发布要求现场昇腾和 CANN，禁止验收包")
     contract[f"{cdir}/{integrity.ENV_LOCK}"] = lock
     out.mkdir(mode=0o700, parents=True)
     try:
@@ -249,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     ext = sub.add_parser("external", help="外网发布人生成外网档可信目录（00§5.1@1.1）")
     ext.add_argument("--repo", type=Path, required=True)
     ext.add_argument("--rev", default="HEAD")
+    ext.add_argument("--devices", action="store_true", help="00§5.3：发布服务自动固定当前主干和现场昇腾环境")
     ext.add_argument("--protected-version", help="可选；默认取该提交里的 PROTECTED_VERSION（00§5.2#2@1.3）")
     ext.add_argument("--out", type=Path, required=True, help="新的可信目录，必须不存在")
     ext.add_argument("--code-out", type=Path, help="可选，用本次核验的同一提交和可信副本同时打代码包")
@@ -264,8 +278,9 @@ def main(argv: list[str] | None = None) -> int:
                 if (args.serial < 1 or target.exists() or target.is_relative_to(trust)
                         or trust.is_relative_to(target)):
                     raise ValueError("07§1.6：序号须为正，代码包须是独立于可信目录的新文件")
-            version = committed_version(args.repo, args.rev, args.protected_version)
-            result = external(args.repo, args.rev, version, args.out)
+            rev = device_commit(args.repo, args.rev) if args.devices else args.rev
+            version = committed_version(args.repo, rev, args.protected_version)
+            result = external(args.repo, rev, version, args.out, devices=args.devices)
             if args.code_out is not None:
                 from tools import bundle
                 # 不能再解析一次 HEAD。审核后到打包之间主干可能已经前进。

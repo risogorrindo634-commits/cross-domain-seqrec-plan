@@ -1,6 +1,6 @@
 # 用户状态演化模型的 Yambda 五窗训练
 
-**2026 年 12 月 19 日，真实数据训练已完成。** 按 [00§5.3](../../contracts/00_constitution.md#53-单人阶段的外网正式发布) 记录为“负责人采纳，独立审计暂停”。契约 1.4 外网档对应 [b560a05](https://github.com/risogorrindo634-commits/panel-lab/commit/b560a054563ca1086112de4ee67b24e79094d310)，受保护包版本 6。适用范围只有五窗监督训练和训练内留出，不含测试查询或挑战判定。
+**2026 年 12 月 19 日，真实数据训练已完成。** 按 [00§5.3](https://github.com/risogorrindo634-commits/panel-lab/blob/b560a054563ca1086112de4ee67b24e79094d310/contracts/00_constitution.md#53-单人阶段的外网正式发布) 记录为“负责人采纳，独立审计暂停”。契约 1.4 外网档对应 [b560a05](https://github.com/risogorrindo634-commits/panel-lab/commit/b560a054563ca1086112de4ee67b24e79094d310)，受保护包版本 6。适用范围只有五窗监督训练和训练内留出，不含测试查询或挑战判定。
 
 [五窗训练回顾](yambda-01.md)给出三个种子的汇总、各项消融及停止依据。下文保留原设计与预算情景。
 

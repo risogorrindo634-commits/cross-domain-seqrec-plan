@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from launcher import campaign, core, freeze, intake, judge, service
+from launcher import campaign, core, device_pool, freeze, intake, judge, service
 from rsi import guard, handoff, schema
 from test_m9_development_views import make_views
 
@@ -106,53 +106,24 @@ def test_exclusive_delivery(tmp_path):
     assert schema.read(path) == dict(a=1) and path.stat().st_nlink == 1
 
 
-def _owner_receipt(draft):
-    """00§5.3：隔离夹具里的负责人记录，现场投递仍须经只读系统目录。"""
-    t = draft["template"]
-    return dict(schema_version="m9-owner-yambda-v1", owner_id=21, accepted_at=1700000000,
-                base="1"*40, commit="2"*40, tree="3"*40, evidence_sha256="4"*64,
-                contract_set="1.5", env_id=t["env_id"], protected_sha256=t["protected_sha256"],
-                catalog_sha256=t["catalog_sha256"], draft_sha256=schema.digest(draft))
+def _installed(template):
+    return dict(kind="code", profile="release", release_profile="external", version=template["version"],
+                env_id=template["env_id"], commit="2"*40)
 
 
-def _installed(t):
-    return dict(kind="code", profile="release", release_profile="external", version=t["version"],
-                env_id=t["env_id"], commit="2"*40)
-
-
-def test_owner_receipt_cannot_change_release(tmp_path, monkeypatch):
-    """00§5.3：短提交前缀、不同授权、旧版或错误快照均不能接受。"""
-    from panel_io import integrity
-
-    monkeypatch.setattr(integrity, "repo_root", lambda: tmp_path)
-    t = dict(training_only="pwm-yambda-v1", truth_sha256={}, expires=4102444800,
-             env_id="a"*64, protected_sha256="b"*64, catalog_sha256="c"*64, version="2222222-1")
-    marker = tmp_path/".installed.json"
-    schema.save(marker, _installed(t))
-    draft = dict(schema_version="m9-campaign-v2", paths=dict(code=str(tmp_path)), template=t)
-    proof = _owner_receipt(draft)
-    raw = core.canonical(proof) + b"\n"
-    assert intake._confirmation(raw, draft) == "owner_adopted"
-    for change in [
-        {"owner_id": True}, {"owner_id": 0}, {"accepted_at": 0}, {"accepted_at": 4102444801},
-        {"base": "2"*40}, {"tree": "bad"}, {"commit": "2"*7+"5"*33}, {"contract_set": "1.3"},
-        {"env_id": "0"*64}, {"protected_sha256": "0"*64}, {"catalog_sha256": "0"*64},
-        {"evidence_sha256": ""}, {"draft_sha256": "0"*64}, {"more": True}, {"schema_version": "unknown"},
+def test_legacy_and_devices_cannot_be_mixed():
+    for args, devices in [
+        (dict(draft=None, spec="spec", review=None), False),
+        (dict(draft="draft", spec=None, review=None), True),
+        (dict(draft="draft", spec="spec", review="owner"), True),
+        (dict(draft="draft", spec=None, review="owner"), True),
+        (dict(draft="draft", spec="spec", review=None), False),
     ]:
-        assert not intake._confirmation(core.canonical(dict(proof, **change)) + b"\n", draft)
-    assert not intake._confirmation(raw, dict(draft, budget={"cards": 8}))
-    assert not intake._confirmation(raw.rstrip(), draft)
-    for edit in (dict(truth_sha256={"J1": "a"*64}), dict(expires=1)):
-        other = dict(draft, template=dict(t, **edit))
-        assert not intake._confirmation(core.canonical(_owner_receipt(other)) + b"\n", other)
-    del t["training_only"]
-    assert not intake._confirmation(core.canonical(_owner_receipt(draft)) + b"\n", draft)
-    t["training_only"] = "pwm-yambda-v1"
-    schema.save(marker, dict(_installed(t), release_profile="intranet"), replace=True)
-    assert not intake._confirmation(raw, draft)
+        with pytest.raises(core.LaunchError):
+            intake._mode(SimpleNamespace(**args), devices)
 
 
-@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto", "owner", "devices"])
+@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto", "devices"])
 def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     base = data.out.parent
     paths = {k: str(base / k) for k in ("state", "work", "trust", "inbox")}
@@ -192,7 +163,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         spec.update(schema_version="m9-intake-v2", workers=[
             dict(worker, slot="cpu", lease=None, acceptance=str(base/"cpu")),
             worker, dict(worker, host="other", acceptance=str(base/"other"), lease=str(base/"other-lease"))])
-    pilot = pool in ("pwm", "pwm_auto", "owner", "devices")
+    pilot = pool in ("pwm", "pwm_auto", "devices")
     if pilot:
         from rsi import pwm_pilot
         # 沿用测试夹具里已生成的标准七窗投影，新准备只收到五个训练窗名。
@@ -217,13 +188,21 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     if pool == "devices":
         spec.update(schema_version="m9-intake-devices-v1", series_id="state", closing=None)
         del spec["budget"], spec["template"]["max_card_hours"], spec["template"]["expires"]
+        original_read = Path.read_bytes
+        marker = core.canonical(_installed(release))
+        monkeypatch.setattr(Path, "read_bytes", lambda p: marker if p == Path(paths["code"])/".installed.json"
+                            else original_read(p))
+        spec["release"] = device_pool.release_pin("2"*40, dict(release, test_only=False),
+                                                 schema.read(export/"catalog.json"), plan, site["seconds"])
+        args.review = seal.review = None
+        seal.spec, seal.draft = args.spec, data.out/"prepared.json"
     schema.save(args.spec, spec)
     monkeypatch.setattr(service, "sys", SimpleNamespace(flags=SimpleNamespace(isolated=True), modules={}, path=[]))
     monkeypatch.setattr(intake, "_trusted", lambda p: p.read_bytes())
     monkeypatch.setattr(service, "planner", lambda *a: None)
     access = os.access
     def restricted(p, mode):
-        if p in (base, accepted, approval, seal.draft, issued, proof, data.out/"owner-adoption.json") or str(p).endswith(("/truth", "/vault")):
+        if p in (base, accepted, approval, seal.draft, issued, proof, data.out/"freeze.json") or str(p).endswith(("/truth", "/vault")):
             return False
         return access(p, mode)
 
@@ -237,20 +216,38 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         info = original(path, *a, **kw)
         if path in (Path(paths["state"]), Path(paths["inbox"])):
             return SimpleNamespace(st_uid=uid+2, st_nlink=info.st_nlink, st_mode=info.st_mode)
-        if path in (accepted, base/"cpu", approval, proof, data.out, issued, seal.draft, key, authority):
-            owner = 0 if path in (accepted, base/"cpu") else uid if path in (data.out, seal.draft) else uid+2 if path == key else uid+1
+        if path in (accepted, base/"cpu", approval, proof, data.out, issued, seal.draft, data.out/"freeze.json", key, authority):
+            owner = 0 if path in (accepted, base/"cpu") else uid if path in (data.out, seal.draft, data.out/"freeze.json") else uid+2 if path == key else uid+1
             return SimpleNamespace(st_uid=owner,
                                    st_nlink=info.st_nlink, st_mode=info.st_mode)
         return info
 
     monkeypatch.setattr(Path, "stat", stat)
+    if pool == "devices":
+        nodes = [dict(host=w["host"], slots=[w["slot"]]) for w in spec["workers"][1:]]
+        config = {k: spec[k] for k in ("source", "paths", "planner_sha256", "key_sha256",
+                                      "series_id", "closing", "template")}
+        config.update(evidence=str(base), commit="2"*40)
+        generated = device_pool.assemble(config, nodes)
+        assert generated == dict(spec, workers=device_pool.workers(nodes, base))
+        with pytest.raises(core.LaunchError):
+            device_pool.assemble(dict(config, budget={}), nodes)
+        with pytest.raises(core.LaunchError):
+            device_pool.assemble(dict(config, commit="2"*7+"1"*33), nodes)
+        with monkeypatch.context() as exposed:
+            exposed.setattr(service, "visible_truth", lambda _: True)
+            with pytest.raises(core.LaunchError):
+                device_pool.assemble(config, nodes)
     if pool == "pwm_auto":
         # 草案阶段也不能替人修补半份或不匹配的指定摘要。
         for bad in (dict(goal_sha256=expected["goal_sha256"]), dict(expected, classes_sha256="a"*64)):
             with pytest.raises(schema.Blocked):
                 intake._draft(dict(spec, budget=dict(budget, **bad)), data.out)
-    with pytest.raises(core.LaunchError, match="等待"):
-        intake.prepare(args)
+    if pool == "devices":
+        assert intake.prepare(args)["state"] == "prepared"
+    else:
+        with pytest.raises(core.LaunchError, match="等待"):
+            intake.prepare(args)
     frozen = schema.read(data.out/"freeze.json")
     assert not approval.exists()
     schema.save(accepted, dict(env_id=release["env_id"], protected_sha256=release["protected_sha256"],
@@ -259,9 +256,10 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     if pool:
         # 复核前允许全部节点离线。此时现场仍只有不含主机名的旧证明。
         assert schema.read(data.out/"draft.json")["schema_version"] == "m9-campaign-v2"
-    args.review.write_text("0"*64+"\n")
-    with pytest.raises(schema.Blocked, match="复核"):
-        intake.prepare(args)
+    if pool != "devices":
+        args.review.write_text("0"*64+"\n")
+        with pytest.raises(schema.Blocked, match="复核"):
+            intake.prepare(args)
     assert not approval.exists()
     draft = schema.read(data.out/"draft.json")
     if pool == "devices":
@@ -275,30 +273,40 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         assert draft["budget"] == dict(budget, **expected)
         assert schema.read(args.spec)["budget"] == budget
         assert not args.review.read_text().startswith(schema.digest(draft))
-    if pool in ("owner", "devices"):
-        original_read = Path.read_bytes
-        marker = core.canonical(_installed(release))
-        monkeypatch.setattr(Path, "read_bytes", lambda p: marker if p == Path(paths["code"])/".installed.json"
-                            else original_read(p))
-        raw = core.canonical(_owner_receipt(draft)) + b"\n"
+    if pool == "devices":
+        assert not args.review and not (data.out/"reviewed.json").exists()
+        assert not (data.out/"owner-adoption.json").exists()
+        assert not approval.exists()
+        role[0] = uid+1
+        # 00§5.3：准备好了也不能换机器、窗口、代码、配方或计量。签发端不加载计划。
+        for change in (dict(series_id="other"), dict(anchors=list(reversed(spec["anchors"]))),
+                       dict(workers=spec["workers"][:2]), dict(key_sha256="f"*64),
+                       dict(release=dict(spec["release"], commit="2"*7+"3"*33)),
+                       dict(release=dict(spec["release"], classes_sha256="0"*64)),
+                       dict(release=dict(spec["release"], catalog_sha256="0"*64)),
+                       dict(budget=budget), dict(owner_id=37)):
+            schema.save(seal.spec, dict(spec, **change), replace=True)
+            with pytest.raises(core.LaunchError):
+                intake.issue(seal)
+        schema.save(seal.spec, spec, replace=True)
+        for change in (dict(paths=dict(draft["paths"], state=str(base/"elsewhere"))),
+                       dict(budget=dict(draft["budget"], prior_trials=9)),
+                       dict(template=dict(draft["template"], study_sha256="e"*64)),
+                       dict(workers=[draft["workers"][0], draft["workers"][2]])):
+            schema.save(seal.draft, dict(draft, **change), replace=True)
+            with pytest.raises(core.LaunchError):
+                intake.issue(seal)
+        schema.save(seal.draft, draft, replace=True)
     else:
         raw = (schema.digest(draft)+"\n").encode()
-    args.review.write_bytes(raw)
-    assert intake.prepare(args)["state"] == ("owner_adopted" if pool in ("owner", "devices") else "reviewed")
-    assert not approval.exists()
-    role[0] = uid+1
-    args.review.write_text("0"*64+"\n")
-    with pytest.raises(core.LaunchError, match="复核"):
-        intake.issue(seal)
-    if pool in ("owner", "devices"):
-        assert (data.out/"owner-adoption.json").read_bytes() == raw
-        args.review.write_bytes(core.canonical(dict(_owner_receipt(draft), owner_id=37)) + b"\n")
-        with pytest.raises(core.LaunchError, match="采纳记录"):
-            intake.issue(seal)
-        args.review.write_text(schema.digest(draft)+"\n")
+        args.review.write_bytes(raw)
+        assert intake.prepare(args)["state"] == "reviewed"
+        assert not approval.exists()
+        role[0] = uid+1
+        args.review.write_text("0"*64+"\n")
         with pytest.raises(core.LaunchError, match="复核"):
             intake.issue(seal)
-    args.review.write_bytes(raw)
+        args.review.write_bytes(raw)
     with monkeypatch.context() as exposed:
         exposed.setattr(os, "access", lambda p, mode: str(p).endswith("/vault") and mode == os.X_OK)
         with pytest.raises(core.LaunchError, match="评测数据"):

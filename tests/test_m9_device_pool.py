@@ -19,7 +19,7 @@ def _record(closing=None, *, tag="v1"):
     raw.extend(dict(host=h, slot=i) for h in ("a", "b") for i in range(8))
     plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
     b = device_pool.accounting("joint", closing, raw)
-    b.update(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]),
+    b.update(commit="1"*40, spec_sha256="0"*64, goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]),
              family_sha256=device_pool.plan_family(plan))
     t = dict(expires=None, catalog_sha256="a"*64, training_only=pwm_pilot.ROUTE, truth_sha256={},
              env_id="b"*64, protected_sha256="c"*64, memory_bytes=2**36, site=dict(seconds=120),
@@ -207,3 +207,41 @@ def test_training_remains_lease_bound(nodes, monkeypatch):
     node.record["expires"] = time.time()-1
     with pytest.raises(schema.Blocked):
         round_service._alive(node)
+
+
+def test_discovery_and_mixed_host_assignment(tmp_path, monkeypatch):
+    """03§4.2：双机只需各自发现一次，不要求提交物理卡位表。"""
+    import subprocess
+    from types import SimpleNamespace
+
+    probe = "Total Count : 8\n" + "".join(f" NPU ID : {i}\n Chip Count : 1\n" for i in reversed(range(8)))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=probe))
+    node = device_pool.discover()
+    assert node["slots"] == list(range(8))
+    roster = device_pool.workers([dict(node, host="a"), dict(node, host="b")], tmp_path.resolve())
+    assert [w["slot"] for w in roster] == ["cpu", *(i for i in range(8) for _ in range(2))]
+    assert [w["host"] for w in roster[1:]] == ["a", "b"]*8
+    assert len({w["acceptance"] for w in roster}) == len({w["lease"] for w in roster}) == 17
+    for invalid in ("", probe+"NPU ID : 9\n", probe.replace("ID : 7", "ID : 6")):
+        probe = invalid
+        with pytest.raises(core.LaunchError):
+            device_pool.discover()
+    for nodes in ([], [node, node], [dict(node, slots=[0, 0])], [dict(node, host="../x")],
+                  [dict(node, slots=[True])], [dict(node, slots=[])], [dict(node, owner_id=8)]):
+        with pytest.raises(core.LaunchError):
+            device_pool.workers(nodes, tmp_path.resolve())
+
+
+def test_device_topology_can_follow_actual_healthy_nodes(tmp_path):
+    """03§4.2：前批结清后，下一批可按实际设备数量启动，原账保留。"""
+    directory = tmp_path.resolve()/"joint"
+    directory.mkdir()
+    first = _record()
+    prior = _prior(first, apply(directory, first))
+    new = _record(prior, tag="v2")
+    new["workers"] = new["workers"][:3]
+    new["budget"]["cards"] = 2
+    event = apply(directory, new, closing=prior)
+    assert event["prior"] == prior["totals"]
+    assert event["authorization"] == schema.digest(new)
+    assert event["authorization"] != schema.digest(first)

@@ -1,11 +1,10 @@
-"""00§4–5：准备端冻结草案，独立签发端核对复核摘要或五窗负责人采纳记录。"""
+"""00§4–5：五窗设备训练按部署配置自动冻结、签发。其他范围保留独立复核。"""
 
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import sys
 import tempfile
@@ -31,47 +30,6 @@ def _valid_time(draft):
         return True
     expires = draft.get("template", draft)["expires"]
     return type(expires) is int and time.time() < expires
-
-
-def _confirmation(raw, draft):
-    """00§5.3：只读投递人核对负责人身份和合入树。准备、签发分别核对同一份材料。"""
-    from panel_io import integrity
-
-    stamp = core.record_digest(draft)
-    if raw == (stamp + "\n").encode():
-        return "reviewed"
-    # 常规独立复核仍只接受原文。绝不从缺件、超时、命令行开关或草案自身推断负责人采纳。
-    if (not raw.startswith(b"{") or draft.get("schema_version") != "m9-campaign-v2"
-            or not service.training_only(draft)):
-        return None
-    try:
-        value = json.loads(raw)
-        t = draft["template"]
-        if (type(value) is not dict or set(value) != {
-                "schema_version", "owner_id", "accepted_at", "base", "commit", "tree", "evidence_sha256",
-                "contract_set", "env_id", "protected_sha256", "catalog_sha256", "draft_sha256"}
-                or raw != core.canonical(value) + b"\n"
-                or value["schema_version"] != "m9-owner-yambda-v1"
-                or type(value["owner_id"]) is not int or value["owner_id"] <= 0
-                or type(value["accepted_at"]) is not int or not 0 < value["accepted_at"] <= time.time()
-                or not _valid_time(draft)
-                or value["base"] == value["commit"]
-                or not all(re.fullmatch("[0-9a-f]{40}", value[k]) for k in ("base", "commit", "tree"))
-                or not re.fullmatch("[0-9a-f]{64}", value["evidence_sha256"])
-                or value["draft_sha256"] != stamp or value["contract_set"] != integrity.TARGET_CONTRACT_SET
-                or t["truth_sha256"] != {} or any(value[k] != t[k] for k in (
-                    "env_id", "protected_sha256", "catalog_sha256"))):
-            return None
-        # 版本目录只有短前缀。必须回到经过正式预检的安装记录核对完整提交。
-        root = integrity.repo_root()
-        marker = json.loads((root / ".installed.json").read_bytes())
-        if (str(root) == draft["paths"]["code"] and marker["kind"] == "code" and marker["profile"] == "release"
-                and marker["release_profile"] == "external" and marker["version"] == t["version"]
-                and marker["env_id"] == value["env_id"] and marker["commit"] == value["commit"]):
-            return "owner_adopted"
-    except (OSError, KeyError, ValueError, TypeError):
-        pass
-    return None
 
 
 def _publish(path, value):
@@ -105,7 +63,7 @@ def _draft(spec, out, *, deadline=0):
 
     devices = spec["schema_version"] == device_pool.INTAKE
     fields(spec, "schema_version source anchors paths planner_sha256 key_sha256 workers template "
-           + ("series_id closing" if devices else "budget"))
+           + ("series_id closing release" if devices else "budget"))
     fields(spec["paths"], "code planner trust state inbox work")
     pilot = service.training_only(spec)
     require(not devices or pilot, "00§5.3：设备清单只适用于五窗训练")
@@ -124,7 +82,8 @@ def _draft(spec, out, *, deadline=0):
         from launcher import pwm_training
         plan = pwm_training.proposal(paths["code"])
         budget = device_pool.accounting(identifier(spec["series_id"]), spec["closing"], spec["workers"])
-        budget.update(family_sha256=device_pool.plan_family(plan), goal_sha256=digest(plan["goal"]),
+        budget.update(spec_sha256=digest(spec), commit=spec["release"]["commit"],
+                      family_sha256=device_pool.plan_family(plan), goal_sha256=digest(plan["goal"]),
                       classes_sha256=digest(plan["classes"]))
         template = dict(template, expires=None, max_card_hours=device_pool.job_hours(plan, template["site"]["seconds"]))
     else:
@@ -189,57 +148,81 @@ def _setup(args):
     return deadline
 
 
+def _mode(args, devices):
+    """00§5.3：五窗设备模式只消费系统配置。常规复核和设备交付不可互相替代。"""
+    if devices:
+        if args.review is not None or not getattr(args, "spec", None):
+            raise core.LaunchError("00§5.3：设备训练只接收部署端配置，不接受人工采纳或复核文件")
+    elif args.review is None or (getattr(args, "draft", None) and getattr(args, "spec", None)):
+        raise core.LaunchError("00§5：常规流程缺少独立复核或混入设备配置")
+
+
 def prepare(args):
     deadline = _setup(args)
     raw = _trusted(args.spec)
-    service.load_planner(json.loads(raw))
+    data = json.loads(raw)
+    devices = data["schema_version"] == device_pool.INTAKE
+    _mode(args, devices)
+    service.load_planner(data)
     from rsi import guard
-    from rsi.schema import decode, digest, require
+    from rsi.schema import decode, digest, read, require
     spec = decode(raw)
     out = args.out
-    guard.disjoint(out, args.review, args.spec)
+    guard.disjoint(out, args.spec, *([] if devices else [args.review]))
     draft = _draft(spec, out, deadline=deadline)
     _publish(out / "draft.json", draft)
     stamp = digest(draft)
+    if devices:
+        # 数据已由 freeze 逐分片读回并重建任务图。无需停在等待点，也无需为等待再复制一遍。
+        device_pool.verify_delivery(spec, draft, out, read(out / "freeze.json"))
+        service.planner(Path(spec["paths"]["planner"]), spec["planner_sha256"])
+        require(raw == _trusted(args.spec), "00§5：冻结期间系统配置改变")
+        _publish(out / "prepared.json", draft)
+        return dict(state="prepared", draft_sha256=stamp)
     print(json.dumps(dict(state="awaiting_review", review_sha256=stamp)), flush=True)
     waiting = not os.path.lexists(args.review)
     service.wait_for(args.review, deadline, expires=draft["template"]["expires"])
     receipt = _trusted(args.review)
-    basis = _confirmation(receipt, draft)
-    require(basis, "00§5：复核或负责人采纳未确认本次数据和授权范围")
+    require(receipt == (stamp+"\n").encode(), "00§5：独立复核未确认本次数据和授权范围")
     service.planner(Path(spec["paths"]["planner"]), spec["planner_sha256"])
     if waiting or draft["schema_version"] == "m9-campaign-v1" or service.training_only(draft):
         require(digest(_draft(spec, out)) == stamp, "00§5：复核期间材料改变")
     require(raw == _trusted(args.spec) and receipt == _trusted(args.review), "00§5：复核期间材料改变")
-    if basis == "owner_adopted":
-        # 00§5.3：保留原始责任归属。签发时还会重读部署端原件，不能拿这份留档自行授权。
-        _publish(out / "owner-adoption.json", json.loads(receipt))
     _publish(out / "reviewed.json", draft)
-    return dict(state=basis, review_sha256=stamp)
+    return dict(state="reviewed", review_sha256=stamp)
+
+
+def _independent(path, uid=None):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or path != path.resolve() or info.st_nlink != 1
+            or info.st_uid == os.geteuid() or os.access(path, os.W_OK)
+            or (uid is not None and info.st_uid != uid)):
+        raise core.LaunchError("00§5：冻结结果须由独立账号只读投递")
+    return info.st_uid, path.read_bytes()
 
 
 def issue(args):
-    """复核摘要来自独立系统目录，不能从起草者的输出推定批准。"""
+    """签发身份不导入研究计划。只核对部署端与独立准备端的原件，随后才读密钥。"""
     path, out = args.draft, args.out
     deadline = _setup(args)
     service.wait_for(path, deadline)
-    info = path.lstat()
-    if (not stat.S_ISREG(info.st_mode) or path != path.resolve() or info.st_nlink != 1
-            or info.st_uid == os.geteuid() or os.access(path, os.W_OK)):
-        raise core.LaunchError("00§5：草案须由独立账号只读投递")
-    raw = path.read_bytes()
+    uid, raw = _independent(path)
     draft = json.loads(raw)
-    receipt = _trusted(args.review)
-    basis = _confirmation(receipt, draft)
-    adoption = path.with_name("owner-adoption.json")
+    devices = device_pool.active(draft.get("budget"))
+    _mode(args, devices)
     if (raw != core.canonical(draft) + b"\n" or "signature" in draft
-            or not basis or os.path.lexists(adoption) != (basis == "owner_adopted")):
-        raise core.LaunchError("00§5：草案与独立复核或负责人采纳不符")
-    if basis == "owner_adopted" and (
-            adoption.resolve() != adoption or not adoption.is_file() or adoption.stat().st_nlink != 1
-            or adoption.stat().st_uid != info.st_uid or os.access(adoption, os.W_OK)
-            or adoption.read_bytes() != receipt):
-        raise core.LaunchError("00§5.3：负责人采纳记录在准备与签发之间改变")
+            or os.path.lexists(path.with_name("owner-adoption.json"))):
+        raise core.LaunchError("00§5：拒绝非规范草案、旧签名或旧采纳记录")
+    if devices:
+        if path.name != "prepared.json":
+            raise core.LaunchError("00§5.3：缺少独立准备结果")
+        config = _trusted(args.spec)
+        _, frozen = _independent(path.with_name("freeze.json"), uid)
+        device_pool.verify_delivery(json.loads(config), draft, path.parent, json.loads(frozen))
+        if config != _trusted(args.spec):
+            raise core.LaunchError("00§5：签发期间系统配置改变")
+    elif _trusted(args.review) != (core.record_digest(draft)+"\n").encode():
+        raise core.LaunchError("00§5：草案与独立复核不符")
     template = draft.get("template", draft)
     if (draft["schema_version"] not in ("m9-campaign-v1", "m9-campaign-v2", "m9-independent-first-v1")
             or not _valid_time(draft)
@@ -265,16 +248,16 @@ def issue(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--spec", type=Path)
-    source.add_argument("--draft", type=Path)
+    parser.add_argument("--spec", type=Path)
+    parser.add_argument("--draft", type=Path)
     parser.add_argument("--authority", type=Path)
-    parser.add_argument("--review", required=True, type=Path)
+    parser.add_argument("--review", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--wait-seconds", type=int, default=0)
     args = parser.parse_args()
-    if bool(args.draft) != bool(args.authority):
-        parser.error("00§4：只有签发身份使用 --draft 和 --authority，准备端只用 --spec")
+    if (bool(args.draft) != bool(args.authority) or not (args.spec or args.draft)
+            or (args.draft and bool(args.spec) == bool(args.review))):
+        parser.error("00§4：准备端使用 --spec，签发端另给 --draft 和 --authority，设备配置与旧复核互斥")
     try:
         print(json.dumps(issue(args) if args.draft else prepare(args)))
         return 0

@@ -11,7 +11,7 @@ from rsi.schema import canonical, digest, identifier, number, plain, read, recip
 
 
 def proposal(code, budget=None):
-    """00§4：计划不能自批。签批中的两个摘要来自独立复核，启动器按实际内容复算。"""
+    """00§4：启动器从实际配方复算两个摘要，须与独立服务绑定的本批内容一致。"""
     plan = pwm_pilot.proposal(code)
     goal, classes, pair = plan["goal"], plan["classes"], plan["pair"]
     if budget is not None:
