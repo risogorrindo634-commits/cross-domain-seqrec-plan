@@ -18,6 +18,13 @@ from model.config import ModelConfig, recipe_sha256
 from model.encoder import ColumnTokenEncoder
 from model.errors import ModelError
 from model.mixer import DomainMixer
+from model.norm import MIN_BIN_WIDTH
+
+
+# 04 §4：按训练标准差的倍数分段。沿用现有直方图的 ±8 范围，靠近中心时分得更细。
+_GRID = (-8.0, -4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0, 8.0)
+# 只吸收单精度下两个边界相减的误差。最小宽度由训练端的分位数拟合决定。
+_TIGHT = MIN_BIN_WIDTH + 2e-6
 
 
 def _select(values, indices):
@@ -138,6 +145,12 @@ class PwmMixer(DomainMixer):
         self.out = nn.Linear(cfg.d_col, cfg.d_model)
         self.presence = nn.Linear(1, cfg.d_model, bias=False)
         self.window = _WindowEmbedding(self.plan, cfg) if cfg.pwm_span else None
+        grid = None
+        if cfg.pwm_grid != "default":
+            if not self.plan.n_numeric:
+                raise ModelError("01 §6、04 §4：分段对照必须包含数值列")
+            grid = torch.tensor(_GRID, dtype=torch.float32).repeat(self.plan.n_numeric, 1)
+        self.register_buffer("grid", grid, persistent=False)
         # 保存结构摘要。不把物理顺序保存成可覆盖本地输入索引的权重。
         self.register_buffer("signature", torch.tensor(list(bytes.fromhex(recipe_sha256(self.audit()))),
                                                        dtype=torch.uint8))
@@ -153,7 +166,24 @@ class PwmMixer(DomainMixer):
             record.update(version=2, bridge_mean=c.pwm_bridge_mean, readout_mean=c.pwm_readout_mean)
         if c.pwm_span:
             record.update(version=3, window=c.pwm_window, span=c.pwm_span)
+        if c.pwm_grid != "default":
+            record.update(version=4, grid=c.pwm_grid, fixed_edges=list(_GRID))
+            if c.pwm_grid == "sparse":
+                record.update(tight_width=_TIGHT, min_tight=4)
         return record
+
+    def _edges(self, edges):
+        """01 §9：只在已经拟合的列统计上决定分段，不参考本批用户或时间后缀。"""
+        if self.grid is None:
+            return edges
+        if self.cfg.pwm_grid == "fixed":
+            return self.grid
+        if edges is None or edges.shape != self.grid.shape:
+            raise ModelError("01 §9、04 §4：按列回退缺少对应八段的训练分位点")
+        # 至少一半的区间仅有最小宽度时，分位数可能把变化挤在少数斜坡上。
+        # 一次为整列作决定，所有位置和分块共用。不能将窄区间数量解释成零值率。
+        tight = (edges[:, 1:] - edges[:, :-1] <= _TIGHT).to(edges.dtype)
+        return torch.where(tight.sum(1, keepdim=True) >= 4, self.grid, edges)
 
     def numeric(self, x: torch.Tensor) -> torch.Tensor:
         # 两次训练统计拟合、编码和捷径必须使用完全相同的排列。
@@ -189,6 +219,7 @@ class PwmMixer(DomainMixer):
         return group_sum(tokens, self.ids[sl], self.groups)
 
     def forward(self, enc: ColumnTokenEncoder, batch: TensorBatch, normalized, edges, chunks):
+        edges = self._edges(edges)
         batch = self._visible(batch, enc)
         groups = normalized.new_zeros((*normalized.shape[:2], self.groups, self.cfg.d_col))
         for sl in chunks:

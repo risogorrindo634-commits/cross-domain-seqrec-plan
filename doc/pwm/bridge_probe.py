@@ -79,11 +79,13 @@ def _check(net, other, batch):
                 future_gradient=0, prefix_unchanged=True, body_history_visible=history > 0)
 
 
-def probe(directory, arm, *, grouping=False, windows=False):
+def probe(directory, arm, *, grouping=False, windows=False, grid=False):
     """两条路径同一初始化、同一输入。计时不含初始化和向主机复制。"""
     # 04 §4：只接受所选计划内的状态模型。历史配方名称不能替代本轮实物。
-    require(not (windows and grouping), "04 §4：一次只能检查一份计划")
-    if windows:
+    require(sum((windows, grouping, grid)) <= 1, "04 §4：一次只能检查一份计划")
+    if grid:
+        pair = pwm_pilot.grid_proposal(directory)["pair"]
+    elif windows:
         pair = pwm_pilot.window_proposal(directory)["pair"]
     elif grouping:
         pair = pwm_pilot.grouping_proposal(directory)["pair"]
@@ -152,7 +154,9 @@ if __name__ == "__main__":
     parser.add_argument("--recipes", type=Path, required=True)
     parser.add_argument("--arm", required=True, help="所选计划内的状态模型名称")
     version = parser.add_mutually_exclusive_group()
+    version.add_argument("--grid", action="store_true", help="核对分段刻度对照")
     version.add_argument("--windows", action="store_true", help="核对相邻分窗的对照")
     version.add_argument("--grouping", action="store_true", help="核对分组对照，默认核对第二轮")
     args = parser.parse_args()
-    print(canonical(probe(args.recipes, args.arm, grouping=args.grouping, windows=args.windows)).decode())
+    print(canonical(probe(args.recipes, args.arm, grouping=args.grouping,
+                    windows=args.windows, grid=args.grid)).decode())

@@ -50,7 +50,7 @@
 问题摘要为 `4aead9172ded9b7791759bfdcb3d06ee78cba118fb8dc51fdabc1e991c30a7b6`。实验类别和配方摘要为 `0bfd34d0b5100cd550c1712c4ccc9824595cc9f28ce8422b3d55304e41179f86`。以下入口只用于提案、合成反例与事后整理已验签的回传。它们不启动真实训练。
 
 ```bash
-python3 -B -m doc.pwm.pilot --recipes "$PWD/recipes"
+python3 -B -m doc.pwm.pilot --windows --recipes "$PWD/recipes"
 python3 -B -m pytest tests/test_pwm_windows.py tests/test_m9_device_pool.py tests/test_m9_intake.py
 python3 -B -m doc.pwm.bridge_review --windows --code "$PWD" --feedback "$INBOX/round-1.json"
 ```

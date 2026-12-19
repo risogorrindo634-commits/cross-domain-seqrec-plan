@@ -243,7 +243,9 @@ class PanelNet(nn.Module):
             plan.n_numeric,
             plan.n_periods,
             shrink=cfg.norm_shrink,
-            n_bins=cfg.n_bins if cfg.input_layer == "columns" else 0,
+            # 01 §9：固定刻度仍需拟合训练均值与标准差，不需要再扫描一次分位点。
+            # 只关闭统计器的直方图，列编码器仍使用配方要求的八段和同样的参数量。
+            n_bins=cfg.n_bins if cfg.input_layer == "columns" and cfg.pwm_grid != "fixed" else 0,
             n_static=plan.n_static_numeric,
         )
 
@@ -376,7 +378,7 @@ class PanelNet(nn.Module):
         normalized = self.normalized(batch)
         numeric_norm = normalized[:, :, :self.base_width]
         if isinstance(self.enc, ColumnTokenEncoder):
-            edges = self.norm.bins.edges[:self.base_width] if self.cfg.n_bins > 0 else None
+            edges = self.norm.bins.edges[:self.base_width] if self.norm.bins.enabled else None
             if isinstance(self.mix, PwmMixer):
                 return self.mix(self.enc, batch, numeric_norm, edges, self.column_chunks)
             projected = mix_columns(

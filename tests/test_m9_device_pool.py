@@ -14,7 +14,7 @@ from test_m9_pwm_training import bridge_round, export, nodes, _wave
 from tools.mandate import apply
 
 
-def _record(closing=None, *, tag="v1", initial=False, bridge=False, grouping=False):
+def _record(closing=None, *, tag="v1", initial=False, bridge=False, grouping=False, windows=False):
     raw = [dict(host="a", slot="cpu")]
     raw.extend(dict(host=h, slot=i) for h in ("a", "b") for i in range(8))
     root = Path(__file__).resolve().parents[1]
@@ -23,6 +23,8 @@ def _record(closing=None, *, tag="v1", initial=False, bridge=False, grouping=Fal
         plan = dict(pwm_pilot.outline(pair, initial=True), pair=pair)
     elif bridge:
         plan = pwm_pilot.bridge_proposal(root)
+    elif windows:
+        plan = pwm_pilot.window_proposal(root/"recipes")
     elif grouping:
         plan = pwm_pilot.grouping_proposal(root/"recipes")
     else:
@@ -50,8 +52,8 @@ def test_authorized_family_includes_new_candidate_but_not_training_change():
     plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
     family = device_pool.plan_family(plan)
     updated = deepcopy(plan)
-    updated["pair"][pwm_pilot.WINDOW_PARENT]["model"]["pwm"] = "block"
-    updated["goal"]["primary"] = pwm_pilot.WINDOW_PARENT
+    updated["pair"][pwm_pilot.GRID_PARENT]["model"]["pwm"] = "block"
+    updated["goal"]["primary"] = pwm_pilot.GRID_PARENT
     assert family == device_pool.plan_family(updated)
     assert schema.digest(plan) != schema.digest(updated)
     for key, value in (("seeds", [1, 2, 3]), ("task", "other"), ("labels", "test")):
@@ -63,7 +65,7 @@ def test_authorized_family_includes_new_candidate_but_not_training_change():
     assert family != device_pool.plan_family(other)
     for key in ("pwm", "input_layer"):
         other = deepcopy(plan)
-        other["pair"][pwm_pilot.WINDOW_PARENT]["model"][key] = "invalid"
+        other["pair"][pwm_pilot.GRID_PARENT]["model"][key] = "invalid"
         with pytest.raises(core.LaunchError):
             device_pool.plan_family(other)
 
@@ -379,16 +381,26 @@ def test_prior_workload_cannot_be_relabelled_or_revived(tmp_path):
     assert not (directory/"3").exists() and schema.read(directory/"active") == staged
 
 
+@pytest.fixture(params=["windows", "grid"])
+def followup_round(request, monkeypatch):
+    """验收保留旧版计划。只有在复算旧版时才替换入口。"""
+    if request.param == "windows":
+        monkeypatch.setattr(pwm_pilot, "proposal", lambda code: pwm_pilot.window_proposal(code/"recipes"))
+    return request.param
+
+
 @pytest.mark.parametrize("online", [12, 16])
-def test_windows_have_new_plan_and_inherit_costs(nodes, tmp_path, online):
-    """03 §4.2：合成回执走同一结转记录，整批配对，分窗后不重开旧图。"""
+def test_followup_has_new_plan_and_inherits_costs(followup_round, nodes, tmp_path, online):
+    """03 §4.2：合成回执走同一结转记录，整批配对，新批次不重开旧图。"""
     from doc.pwm.bridge_review import review
 
     root = tmp_path.resolve()/"pool"/"joint"
     root.mkdir(parents=True)
-    old = _record(grouping=True)
+    window = followup_round == "windows"
+    count, arm = (24, "pwm_level1") if window else (18, pwm_pilot.GRID_FIXED)
+    old = _record(grouping=window, windows=not window)
     prior = _prior(old, apply(root, old))
-    record = _record(prior, tag="windows")
+    record = _record(prior, tag=followup_round)
     assert old["budget"]["family_sha256"] == record["budget"]["family_sha256"]
     assert old["budget"]["workload_sha256"] != record["budget"]["workload_sha256"]
     with pytest.raises(schema.Blocked):
@@ -398,8 +410,10 @@ def test_windows_have_new_plan_and_inherit_costs(nodes, tmp_path, online):
     cpu = nodes[0]
     _bind_devices(nodes, record, root)
     plan = pwm_pilot.proposal(cpu.paths["code"])
+    expected = pwm_pilot.window_proposal if window else pwm_pilot.grid_proposal
+    assert plan == expected(cpu.paths["code"]/"recipes")
     order = [(name, s) for name in plan["classes"]["order"] for s in (17, 29, 43)]
-    assert len(order) == 24 and not cpu.tune["comparisons"]
+    assert len(order) == count and not cpu.tune["comparisons"]
     assert [(j["arm"], j["seed"]) for j in cpu.tune["jobs"]] == order
     live = nodes[:online+1]
     with campaign.ledger(cpu, single=True) as (book, commit):
@@ -410,25 +424,26 @@ def test_windows_have_new_plan_and_inherit_costs(nodes, tmp_path, online):
         assert _wave(live, book, commit) == [a for a, _ in order[online:]]
         dispatch._tick(cpu, book, commit)
         assert book["stop"] == "space_exhausted" and not book["pending"]
-        assert len(book["done"]) == len(cpu.logs) == 24 and book["trials"] == 1624
-        assert book["hours"] == pytest.approx(413.74) and not book["queries"]
+        assert len(book["done"]) == len(cpu.logs) == count and book["trials"] == 1600 + count
+        assert book["hours"] == pytest.approx(413.5 + count*.01) and not book["queries"]
         assert campaign.claim(cpu, book) is None
     receipt = dispatch._close(cpu)
     assert receipt["state"] == "closed" and not receipt["training_authorized"]
     closing = dispatch._message(cpu, receipt["receipt"])
-    assert closing["totals"]["trials"] == 1624 and closing["totals"]["rounds"] == 61
+    assert closing["totals"]["trials"] == 1600 + count and closing["totals"]["rounds"] == 61
     feedback = schema.read(cpu.paths["inbox"]/"round-1.json")
     assert feedback == dispatch._message(cpu, "round-1")
-    result = review(cpu.paths["code"], [feedback], windows=True)
-    assert result["trials"] == 24 and result["card_hours"] == pytest.approx(.24)
-    assert set(result["paired"]) == set(plan["classes"]["contrasts"]) | {"span_interaction"}
+    flag = {followup_round: True}
+    result = review(cpu.paths["code"], [feedback], **flag)
+    assert result["trials"] == count and result["card_hours"] == pytest.approx(count*.01)
+    assert set(result["paired"]) == set(plan["classes"]["contrasts"]) | ({"span_interaction"} if window else set())
     assert not result["registrable"] and not result["promoted"]
     with pytest.raises(schema.Blocked):
-        review(cpu.paths["code"], [feedback], grouping=True)
+        review(cpu.paths["code"], [feedback], grouping=window, windows=not window)
     bad = deepcopy(feedback)
     for row in bad["packet"]["rows"]:
-        if row["arm"] == "pwm_level1":
+        if row["arm"] == arm:
             row["parameters"] += 1
     bad["summary"]["feedback"] = schema.digest(bad["packet"])
     with pytest.raises(schema.Blocked, match="参数量"):
-        review(cpu.paths["code"], [bad], windows=True)
+        review(cpu.paths["code"], [bad], **flag)

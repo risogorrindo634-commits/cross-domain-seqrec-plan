@@ -183,6 +183,39 @@ def window_proposal(directory):
     return dict(pair=pair, goal=dict(old["goal"], primary=WINDOW_MAIN), classes=classes)
 
 
+# 04 §4：上一轮选中的字段和时间路径在提交时固定。只比较数值刻度。
+GRID_PARENT = WINDOW_PARENT
+GRID_MAIN = "pwm_grid_sparse"
+GRID_FIXED = "pwm_grid_fixed"
+GRID_LINEAR = "pwm_grid_linear"
+
+
+def grid_proposal(directory):
+    """比较原八段、标准化固定八段、按列回退和不同容量的标量投影。"""
+    old = window_proposal(directory)
+    require(GRID_PARENT in (WINDOW_PARENT, WINDOW_MAIN, *WINDOW_CONTROLS), "04 §4：分段父项须来自分窗对照")
+    base = old["pair"][GRID_PARENT]
+    numeric = base["model"]
+    require(numeric["n_bins"] == 8 and numeric.get("pwm_grid", "default") == "default"
+            and numeric["pwm"] == "factored" and numeric["pwm_causal"],
+            "04 §4：须从同一因果网络的八段分位数开始")
+    pair = {k: old["pair"][k] for k in BASELINES}
+    for name, change in ((GRID_MAIN, dict(pwm_grid="sparse")), (GRID_PARENT, None),
+                         (GRID_LINEAR, dict(n_bins=0)), (GRID_FIXED, dict(pwm_grid="fixed"))):
+        pair[name] = base if change is None else dict(
+            name=name, model={**numeric, **change}, train=dict(base["train"]))
+        recipe(pair[name])
+    # 标量投影同时改变参数量与训练统计的读取次数，独立列为整体对照。
+    contrasts = dict(sparse_quantile=[GRID_MAIN, GRID_PARENT], fixed_quantile=[GRID_FIXED, GRID_PARENT],
+                     sparse_fixed=[GRID_MAIN, GRID_FIXED], linear_quantile=[GRID_LINEAR, GRID_PARENT],
+                     sparse_linear=[GRID_MAIN, GRID_LINEAR], capacity=[GRID_MAIN, "joint_J"],
+                     incumbent=[GRID_MAIN, "joint_E"])
+    classes = dict(main=[*BASELINES, GRID_MAIN, GRID_PARENT, GRID_LINEAR], parent=GRID_MAIN,
+                   controls={GRID_FIXED: dict(changes=dict(pwm_grid="fixed"))},
+                   recipes={k: digest(v) for k, v in pair.items()}, order=list(pair), contrasts=contrasts)
+    return dict(pair=pair, goal=dict(old["goal"], primary=GRID_MAIN), classes=classes)
+
+
 def proposal(code):
     """04 §4：一版只激活一个研究计划。历史入口仅用于比较及复核。"""
-    return window_proposal(code / "recipes")
+    return grid_proposal(code / "recipes")

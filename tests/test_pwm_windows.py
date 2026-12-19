@@ -107,15 +107,16 @@ def test_windows_require_prior_history_and_numeric_input():
             _net(plan, pwm_span=4, pwm_window="delta")
 
 
-def test_window_matrix_keeps_recipes_and_compares_one_change():
+def test_window_matrix_keeps_recipes_and_compares_one_change(monkeypatch):
     from pathlib import Path
     from doc.pwm import pilot
     from launcher import device_pool, pwm_training
     from rsi import pwm_pilot, schema
 
     root = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(pwm_pilot, "proposal", lambda code: pwm_pilot.window_proposal(code/"recipes"))
     plan = pwm_training.proposal(root)
-    note = pilot.proposal(root/"recipes")
+    note = pilot.proposal(root/"recipes", windows=True)
     old = pwm_pilot.grouping_proposal(root/"recipes")
     assert all(note["protocol"][k] == plan[k] for k in ("goal", "classes"))
     assert note["pilot"]["trials"] == 24 and not note["pilot"]["test_queries"]
