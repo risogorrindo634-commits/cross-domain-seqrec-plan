@@ -1,0 +1,162 @@
+"""07§3.5、§5：只读展示。用最小内存样例验证记录范围、负例和重建一致性。"""
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from tools import research_pages as pages
+
+
+def _step(arm, seed, role="train"):
+    return dict(arm=arm, seed=seed, role=role, backend="npu" if arm in pages.NETWORKS else "cpu",
+                exit_code=0, wall_seconds=12, card_hours=0)
+
+
+def _example():
+    rows = [_step(arm, seed) for seed in pages.SEEDS for arm in sorted(pages.TREES)]
+    state = dict(date="2026-01-01T12:00:00+00:00", comparisons=0, queries=0, finish=False,
+                 stop=False, verified=False, done=24, cost=0, steps=rows, pending=None, evidence=[])
+    return state
+
+
+def _final():
+    state = _example()
+    rows = state["steps"]
+    rows.extend(_step(arm, seed) for seed in pages.SEEDS for arm in sorted(pages.NETWORKS))
+    selected = rows[0]["arm"]
+    rows.extend(_step(r["arm"], r["seed"], "predict") for r in list(rows)
+                if r["arm"] in pages.NETWORKS | {selected} for _ in range(2))
+    evidence = [dict(week=w, factor=f, candidate="joint_E", reference="joint_J" if f == "moe" else selected,
+                     mean_d_auc=-0.01, mean_d_ap=0.0, verdict="未通过", direction="更低", n_pairs=3)
+                for w in (23, 27) for f in sorted(pages.FACTORS)]
+    state.update(comparisons=6, queries=6, finish=True, verified=True, done=48, evidence=evidence)
+    return state
+
+
+def test_closed_and_partial():
+    state = _example()
+    state["pending"] = dict(arm="joint_E", backend="npu", role="train", seed=17)
+    pages.validate(state)
+    failed = _example()
+    failed["steps"][-1]["exit_code"] = 137
+    failed.update(done=23, stop=True)
+    pages.validate(failed)
+    finished = _final()
+    before = copy.deepcopy(finished)
+    pages.validate(finished)
+    assert finished == before
+
+
+@pytest.mark.parametrize("bad", [
+    lambda p: p.update(address="不公开"),
+    lambda p: p.update(date="未核对"),
+    lambda p: p["steps"][1].update(extra="附加字段"),
+    lambda p: p["steps"][0].update(arm="未知配置"),
+    lambda p: p["steps"][0].update(seed=17.0),
+    lambda p: p["steps"][0].update(exit_code=True),
+    lambda p: p["steps"][0].update(card_hours=1),
+    lambda p: p["steps"][0].update(wall_seconds=float("nan")),
+    lambda p: p["steps"][0].update(arm=p["steps"][1]["arm"]),
+    lambda p: p["steps"][0].update(exit_code=137),
+    lambda p: p["steps"][-1].update(backend="cpu", arm=p["steps"][1]["arm"]),
+    lambda p: p["steps"].pop(),
+    lambda p: p.update(done=47),
+    lambda p: p.update(cost=1),
+    lambda p: p.update(verified=False),
+    lambda p: p.update(finish=False),
+    lambda p: p.update(stop=True),
+    lambda p: p.update(queries=5),
+    lambda p: p["evidence"].pop(),
+    lambda p: p["evidence"][0].update(raw="不公开"),
+    lambda p: p["evidence"][0].update(week=29),
+    lambda p: p["evidence"][0].update(factor=p["evidence"][1]["factor"]),
+    lambda p: p["evidence"][0].update(reference="joint_E"),
+    lambda p: p["evidence"][0].update(mean_d_auc=None),
+    lambda p: p["evidence"][0].update(verdict="自行判定"),
+    lambda p: p["evidence"][0].update(n_pairs=2),
+])
+def test_reject_invalid_or_excess(bad):
+    state = _final()
+    bad(state)
+    with pytest.raises(ValueError, match="07§"):
+        pages.validate(state)
+
+
+def test_pending_is_not_a_free_text_channel():
+    state = _example()
+    state["pending"] = dict(arm="joint_E", backend="npu", role="train", seed=17, note="多出的字段")
+    with pytest.raises(ValueError, match="字段"):
+        pages.validate(state)
+
+
+def test_digest_and_staging(tmp_path, monkeypatch):
+    source = Path(__file__).resolve().parents[1] / "doc" / "research"
+    study = tmp_path / "study.json"
+    study.write_bytes(pages.encode({"edition": pages.EDITION}))
+    state = tmp_path / "status.json"
+    state.write_bytes(pages.encode(_example()))
+    a, b = tmp_path / "out1", tmp_path / "out2"
+    with pytest.raises(ValueError, match="摘录未复核"):
+        pages.build(source, study, state, a)
+    assert not a.exists()
+    # 真实摘录只在静态分支维护。仅本例替换摘要，确保测试样例不会覆盖真实记录。
+    monkeypatch.setattr(pages, "REVIEWED", pages.digest(study.read_bytes()))
+    assert pages.build(source, study, state, a) == pages.build(source, study, state, b)
+    assert {p.name: p.read_bytes() for p in a.iterdir()} == {p.name: p.read_bytes() for p in b.iterdir()}
+    assert {p.name for p in a.iterdir()} == {*pages.ASSETS, "latest.json", ".nojekyll", f"study-{pages.REVIEWED}.json"}
+    manifest = json.loads((a / "latest.json").read_bytes())
+    assert manifest["formal"] == _example()
+    assert manifest["study"] == pages.REVIEWED
+    html = (a / "index.html").read_text(encoding="utf-8")
+    assert "__REV__" not in html and manifest["shell"] in html
+    assert "__PWM__" not in html and "pwm-synthetic-v1" in html
+    bad = tmp_path / "unexpected"
+    bad.mkdir()
+    for key in pages.ASSETS:
+        (bad / key).write_bytes((source / key).read_bytes())
+    (bad / "pwm-summary.json").write_bytes(pages.encode({"content": "</script>"}))
+    with pytest.raises(ValueError, match="PWM"):
+        pages.build(bad, study, state, tmp_path / "bad-out")
+    assert not (tmp_path / "bad-out").exists()
+    assert "connect-src 'self'" in html and "script-src 'self'" in html
+    pages.build(source, study, state, a, check=True)
+    (a / "latest.json").write_bytes(b"{}")
+    with pytest.raises(ValueError, match="已过期"):
+        pages.build(source, study, state, a, check=True)
+    assert (a / "latest.json").read_bytes() == b"{}"
+    (a / "extra").write_bytes(b"")
+    with pytest.raises(ValueError, match="多余"):
+        pages.build(source, study, state, a, check=True)
+    with pytest.raises(ValueError, match="新的输出目录"):
+        pages.build(source, study, state, a)
+    study.write_bytes(study.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="摘录未复核"):
+        pages.build(source, study, state, tmp_path / "out3")
+
+
+def test_json_rejects_duplicate_keys_and_links(tmp_path):
+    with pytest.raises(ValueError, match="重复"):
+        json.loads('{"steps": [], "steps": [1]}', object_pairs_hook=pages._unique)
+    x = tmp_path / "original"
+    x.write_bytes(b"{}")
+    link = tmp_path / "link"
+    link.symlink_to(x)
+    with pytest.raises(ValueError, match="普通小文件"):
+        pages.read(link)
+
+
+def test_pwm_embedding_is_independent_and_pinned():
+    source = Path(__file__).resolve().parents[1] / "doc" / "research"
+    pwm = json.loads(pages.read(source / "pwm-summary.json"))
+    assert pages.digest(pages.encode(pwm)) == pages.PWM_REVIEWED
+    assert not pwm["training_authorized"] and not pwm["registrable"] and not pwm["promoted"]
+    first, second = pwm["cards"]
+    assert second["parent"] == [first["card"]]
+    assert first["factor"] == "pwm_bundle" and second["factor"] == "pwm_groups"
+    for step in (first, second):
+        assert [p["period"] for p in step["periods"]] == ["A01", "A02"]
+        for arm in ("candidate", "reference"):
+            assert [r["seed"] for r in step["costs"][arm]] == list(pages.SEEDS)
+    assert [r["weights_sha256"] for r in first["costs"]["candidate"]] == [
+        r["weights_sha256"] for r in second["costs"]["candidate"]]
