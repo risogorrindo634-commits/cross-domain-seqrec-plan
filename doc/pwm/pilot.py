@@ -55,10 +55,10 @@ def _shape(config, metas, plan):
     return info
 
 
-def proposal(directory: Path):
+def proposal(directory: Path, *, initial=False):
     """给出各阶段备选数量，不能用作可执行图或跨阶段额度。"""
-    models = pwm_pilot.recipes(directory)
-    plan_summary = pwm_pilot.outline(models)
+    models = pwm_pilot.recipes(directory, initial=initial)
+    plan_summary = pwm_pilot.outline(models, initial=initial)
     train = models["joint_J"]["train"]
     metas, plan = _geometry()
     shapes = {arm: _shape(config, metas, plan) for arm, config in models.items()}
@@ -80,4 +80,6 @@ def training_summary(train):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipes", type=Path, required=True, help="已检出的首轮配方目录")
-    print(canonical(proposal(parser.parse_args().recipes)).decode())
+    parser.add_argument("--initial", action="store_true", help="只复算首轮七组历史提案，不切换执行计划")
+    args = parser.parse_args()
+    print(canonical(proposal(args.recipes, initial=args.initial)).decode())

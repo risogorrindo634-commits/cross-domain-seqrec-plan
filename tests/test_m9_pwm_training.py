@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from doc.pwm.bridge_review import review
 from launcher import campaign, core, dispatch, freeze, judge, pwm_training as pilot, round_jobs
 from panel_io.views import manifest, view_digest
 from rsi import pwm_pilot, schema
@@ -54,7 +55,7 @@ def test_only_five_exports(export, tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "open", strict)
     root = tmp_path.resolve() / "snapshot"
     settings, graph = snapshot(export, root)
-    assert not graph["comparisons"] and len(graph["jobs"]) == 21
+    assert not graph["comparisons"] and len(graph["jobs"]) == 27
     assert [(j["arm"], j["seed"]) for j in graph["jobs"]] == [
         (arm, seed) for arm in pwm_pilot.ARMS for seed in (17, 29, 43)]
     assert all(j["backend"] == "npu" and j["role"] == "train" and len(j["view_sha256"]) == 5
@@ -108,7 +109,7 @@ def nodes(export, tmp_path, pool, monkeypatch):
     cpu.paths["views"] = settings["views"]
     plan = pwm_pilot.proposal(cpu.paths["code"])
     cpu.budget.update(cards=16, prior_trials=5, prior_card_hours=2.5, prior_queries=9,
-                      prior_rounds=1, rounds=2, trials=26, card_hours=44.5,
+                      prior_rounds=1, rounds=2, trials=32, card_hours=56.5,
                       goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]))
     cpu.workers = [cpu.worker] + [dict(host=h, slot=i) for h in ("a", "b") for i in range(8)]
     cpu.permit["study_sha256"] = graph["study_sha256"]
@@ -153,17 +154,34 @@ def test_two_hosts_sixteen_slots_and_feedback(nodes):
         first = _wave(nodes, book, commit)
         assert len(first) == 16 and first[:9] == [name for name in pwm_pilot.MAIN for _ in range(3)]
         assert len(book["pending"]) == 16 and book["trials"] == 21
-        assert len(_wave(nodes, book, commit)) == 5 and book["trials"] == 26
+        assert len(_wave(nodes, book, commit)) == 11 and book["trials"] == 32
         dispatch._tick(cpu, book, commit)
-        assert book["stop"] == "round_limit" and len(book["done"]) == 21 and not book["pending"]
-        assert book["queries"] == 9 and book["hours"] == pytest.approx(2.71)
+        assert book["stop"] == "round_limit" and len(book["done"]) == 27 and not book["pending"]
+        assert book["queries"] == 9 and book["hours"] == pytest.approx(2.77)
         assert not list(cpu.paths["state"].glob("query-*"))
     with campaign.ledger(cpu) as recovered:
         assert recovered == book
     result = schema.read(cpu.paths["inbox"] / "round-1.json")
     assert not result["promoted"] and not result["packet"]["registrable"]
     assert result["packet"]["predictions"] == result["packet"]["queries"] == 0
-    assert len(result["packet"]["rows"]) == 21
+    assert len(result["packet"]["rows"]) == 27
+    reviewed = review(cpu.paths["code"], [result])
+    assert reviewed["trials"] == 27 and reviewed["card_hours"] == pytest.approx(0.27)
+    assert not reviewed["registrable"] and not reviewed["signature_verified_here"]
+    assert reviewed["paired"]["message"]["val_auc"]["per_seed"] == [0, 0, 0]
+    # 即使回传摘要随手工改写一起重算，也不能拿缺项、混装或错序结果做成对比较。
+    for patch in (dict(card_hours=0.42), dict(seed=29), dict(receipt=result["packet"]["rows"][0]["receipt"]),
+                  dict(order=dict(train="1"*64, val="2"*64)), dict(arm="joint_E"), dict(recipe_sha256="a"*64),
+                  dict(n_train=1), dict(expected_steps=2), dict(val_auc=2), dict(val_ap=-0.1)):
+        altered = deepcopy(result)
+        altered["packet"]["rows"][-1].update(patch)
+        altered["summary"]["feedback"] = schema.digest(altered["packet"])
+        with pytest.raises(schema.Blocked):
+            review(cpu.paths["code"], [altered])
+    altered = deepcopy(result)
+    altered["packet"]["queries"] = 1
+    with pytest.raises(schema.Blocked, match="零查询"):
+        review(cpu.paths["code"], [altered])
     assert all(r["expected_steps"] == 100 for r in result["packet"]["rows"])
     for arm, line in result["summary"]["arms"].items():
         assert line["trials"] == 3 and line["hours"] == pytest.approx(0.03)
@@ -174,7 +192,7 @@ def test_two_hosts_sixteen_slots_and_feedback(nodes):
 def test_scope(error):
     t = dict(training_only=pwm_pilot.ROUTE, truth_sha256={}, site=dict(seconds=7200))
     plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
-    b = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]), prior_trials=10, trials=31,
+    b = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]), prior_trials=10, trials=37,
              prior_rounds=0, rounds=1)
     record = dict(template=t, budget=b, schema_version="m9-campaign-v2")
     pilot.check_scope(record)
@@ -219,7 +237,7 @@ def test_no_runtime_substitution(nodes):
     dev.pair = book["proposal"]["pair"]
     approved = cpu.tune["jobs"][0]
     for patch in ({"model": "parent"}, {"role": "predict"}, {"seed": 23}, {"backend": "cpu"},
-                  {"view_sha256": ["a"*64]*5}, {"arm": "pwm_single"}, {"fingerprint": "b"*64}):
+                  {"view_sha256": ["a"*64]*5}, {"arm": "pwm_bridge_mean"}, {"fingerprint": "b"*64}):
         with pytest.raises(schema.Blocked, match="训练范围"):
             round_jobs.request(dev, dict(approved, **patch))
     book["graph"]["jobs"][0]["role"] = "predict"
@@ -250,7 +268,7 @@ def test_same_approval_restarts_at_next_paired_batch(nodes):
         node.settings, node.tune = settings, graph
         node.permit.update(study_sha256=graph["study_sha256"], max_card_hours=0.31)
     all_keys, hours = [], 0
-    for index, count in enumerate((9, 9, 3), 1):
+    for index, count in enumerate((9, 9, 9), 1):
         with campaign.ledger(cpu, single=True) as (book, commit):
             commit()
             assert len(_wave(nodes, book, commit)) == count
@@ -274,8 +292,20 @@ def test_same_approval_restarts_at_next_paired_batch(nodes):
                     assert arm["lineage_hours"] == pytest.approx(0.06)
                     assert arm["lineage_trials"] == 6
     assert all_keys == [j["fingerprint"] for j in graph["jobs"]]
-    assert len(set(all_keys)) == len(cpu.logs) == 21 and hours == pytest.approx(0.21)
-    assert book["hours"] == pytest.approx(2.71) and book["queries"] == 9 and book["trials"] == 26
+    rounds = [schema.read(cpu.paths["inbox"] / f"round-{i}.json") for i in (1, 2, 3)]
+    reviewed = review(cpu.paths["code"], rounds)
+    assert reviewed["trials"] == 27 and reviewed["card_hours"] == pytest.approx(0.27)
+    for wrong in (rounds[:2], rounds[::-1], [*rounds, rounds[-1]]):
+        with pytest.raises(schema.Blocked):
+            review(cpu.paths["code"], wrong)
+    for key, value in (("budget_id", "other"), ("hours", 0), ("queries", 8)):
+        changed = deepcopy(rounds)
+        target = changed[1] if key == "budget_id" else changed[1]["summary"]
+        target[key] = value
+        with pytest.raises(schema.Blocked):
+            review(cpu.paths["code"], changed)
+    assert len(set(all_keys)) == len(cpu.logs) == 27 and hours == pytest.approx(0.27)
+    assert book["hours"] == pytest.approx(2.77) and book["queries"] == 9 and book["trials"] == 32
     assert len(list(cpu.paths["state"].glob("register-*.json"))) == 3
 
 
@@ -286,10 +316,10 @@ def test_only_reviewed_plan_can_change_seeds(nodes, monkeypatch):
     with pytest.raises(schema.Blocked, match="授权"):
         campaign._new(cpu)
     plan = pwm_pilot.proposal(cpu.paths["code"])
-    changed = dict(cpu.budget, goal_sha256=schema.digest(plan["goal"]), trials=33)
+    changed = dict(cpu.budget, goal_sha256=schema.digest(plan["goal"]), trials=41)
     assert pilot.proposal(cpu.paths["code"], changed) == plan
     graph = pilot.build(**cpu.settings)
-    assert len(graph["jobs"]) == 28 and graph["study_sha256"] != cpu.tune["study_sha256"]
+    assert len(graph["jobs"]) == 36 and graph["study_sha256"] != cpu.tune["study_sha256"]
     monkeypatch.setattr(pwm_pilot, "SEEDS", [19, 19, 47])
     with pytest.raises(schema.Blocked, match="配对"):
         pilot.build(**cpu.settings)
@@ -342,6 +372,6 @@ def test_no_unpaired_feedback_on_different_order(nodes, monkeypatch):
         _wave(nodes, book, commit)
         with pytest.raises(schema.Blocked, match="读序"):
             dispatch._tick(cpu, book, commit)
-        assert book["trials"] == 26 and len(book["done"]) == 21
+        assert book["trials"] == 32 and len(book["done"]) == 27
         assert book["evaluating"] and not book["history"]
     assert not (cpu.paths["inbox"] / "round-1.json").exists()
