@@ -35,10 +35,11 @@ def group_sum(tokens: torch.Tensor, ids: torch.Tensor, groups: int) -> torch.Ten
     return sums.reshape(groups, b, p, d).permute(1, 2, 0, 3)
 
 
-def temporal_conv(x: torch.Tensor, depthwise: nn.Conv1d, pointwise: nn.Conv1d) -> torch.Tensor:
-    """沿周期做步长 1 的对称补零卷积，输入和输出均为 (B, P, c, d_col)。"""
+def temporal_conv(x: torch.Tensor, depthwise: nn.Conv1d, pointwise: nn.Conv1d,
+                  *, causal: bool = False) -> torch.Tensor:
+    """沿周期做步长 1 的卷积。逐期状态只在左侧补零，不能复用对称补零的快速路径。"""
     b, p, c, d = x.shape
-    if not _use_matrix(x):
+    if not causal and not _use_matrix(x):
         flat = x.permute(0, 2, 3, 1).reshape(b * c, d, p)
         out = pointwise(depthwise(flat))
         return out.reshape(b, c, d, p).permute(0, 3, 1, 2).contiguous()
@@ -47,7 +48,8 @@ def temporal_conv(x: torch.Tensor, depthwise: nn.Conv1d, pointwise: nn.Conv1d) -
     # 与 Conv1d 一致。避免先堆成 (B, P, c, d_col, kernel) 再做乘法（03 §4.1）。
     width = depthwise.kernel_size[0]
     half = width // 2
-    padded = F.pad(x, (0, 0, 0, 0, half, half)) if half else x
+    left, right = (width - 1, 0) if causal else (half, half)
+    padded = F.pad(x, (0, 0, 0, 0, left, right)) if half else x
     values = depthwise.bias
     for i in range(width):
         values = values + padded[:, i:i + p] * depthwise.weight[:, 0, i]

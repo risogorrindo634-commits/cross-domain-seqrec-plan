@@ -40,6 +40,8 @@ def parser() -> argparse.ArgumentParser:
         drill.add_argument("--base", type=Path, required=True, help="代码目录之外的空目录或新目录")
         if name == "drill":
             drill.add_argument("--steps", type=int, choices=(1, 2), default=2)
+            drill.add_argument("--route", choices=("default", "pwm"), default="default",
+                               help="PWM 仅可选受监督的 CPU 合成演练，最多两张卡")
         drill.add_argument("--policy", type=Path, default=guard.SOURCE / "rsi" / "policy.example.json")
         drill.add_argument("--code-root", type=Path, default=guard.SOURCE)
     return root
@@ -67,7 +69,8 @@ def _drill(args):
     if args.command == "rehearse":
         runtime = guard.start(args.code_root, common["work_root"], common["ledger_root"])
         return rehearse.run(runtime, settings, base)
-    result = _startup(argparse.Namespace(command="round", steps=args.steps, dry_run=False, **common))
+    result = _startup(argparse.Namespace(command="round", steps=args.steps, dry_run=False,
+                                         route=args.route, **common))
     status = _startup(argparse.Namespace(command="status", **common))
     return {"base": str(base), "round": result, "status": status,
             "dashboard": str(base / "records" / "views" / "human_dashboard.md")}
@@ -179,7 +182,7 @@ def _dispatch(args, runtime, journal):
         require(settings["backend"] == "cpu" and settings["scope"] == "synthetic",
                 "03§4.2：合成自动演练不得申请 NPU", "POLICY_BLOCKED")
         for _ in range(args.steps):
-            item = plan.prepare(runtime, settings, journal)
+            item = plan.prepare(runtime, settings, journal, route=getattr(args, "route", "default"))
             _step(runtime, journal, item, item["plan_sha256"])
     rows = journal.snapshot()
     return {"identity": runtime.identity(), "status": "done", "registrable": False,

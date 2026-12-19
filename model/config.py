@@ -117,6 +117,36 @@ class ModelConfig:
     repertoire_train_ends: tuple[int, ...] = ()
     #: 04 §2：首周档位只在训练时提供监督，预测时对未知档位边际化。
     first_week: str = "off"
+    #: PWM 首阶段只研究主标签监督。显式开启，旧配方和权重保持原样。
+    pwm: str = "off"
+    pwm_grouping: str = "semantic"
+    pwm_state: bool = True
+    pwm_causal: bool = True
+
+    def __post_init__(self) -> None:
+        if (self.pwm not in ("off", "block", "factored", "local")
+                or self.pwm_grouping not in ("single", "semantic", "balanced")
+                or type(self.pwm_state) is not bool or type(self.pwm_causal) is not bool):
+            raise ConfigError("03 §1：PWM 的跨期通道、分组或布尔开关无效")
+        if self.pwm == "off":
+            if self.pwm_grouping != "semantic" or not self.pwm_state or not self.pwm_causal:
+                raise ConfigError("03 §1：关闭 PWM 时不接受无效消融")
+            return
+        if (self.input_layer != "columns" or len(self.tasks) > 1 or self.repertoire_train_ends
+                or any((self.window_encoder, self.daily_encoder, self.hinge, self.moe))
+                or any(x != "off" for x in (self.activity, self.listen_mode, self.hierarchy,
+                                              self.behavior, self.residual, self.repertoire,
+                                              self.direct, self.taste, self.ordinal, self.first_week))):
+            raise ConfigError("04 §2：PWM 首阶段只接受通用逐列输入和单个主任务")
+        if (any(type(v) is not int or v < 1 for v in
+                (self.d_col, self.d_model, self.n_layers, self.n_heads, self.column_chunks))
+                or self.d_model % self.n_heads or self.d_model < 2
+                or type(self.enc_layers) is not int or self.enc_layers < 0
+                or type(self.n_bins) is not int or self.n_bins < 0
+                or type(self.recompute_chunks) is not bool or type(self.use_shortcut) is not bool):
+            raise ConfigError("03 §1：PWM 须有有效的宽度、分块和至少一层注意力")
+        if self.pwm == "local" and not self.enc_layers and not self.pwm_causal:
+            raise ConfigError("03 §1：无跨期路径时不能登记双向消融")
 
     def to_json(self) -> dict[str, Any]:
         out = asdict(self)
@@ -128,6 +158,9 @@ class ModelConfig:
         if self.first_week == "off":
             # 旧配方、省略此字段的权重继续沿用原先摘要。
             out.pop("first_week")
+        if self.pwm == "off":
+            for key in ("pwm", "pwm_grouping", "pwm_state", "pwm_causal"):
+                out.pop(key)
         return out
 
     @classmethod
@@ -317,6 +350,9 @@ def parse_recipe(payload: dict[str, Any], *, path: Path | None, tasks: Sequence[
             )
         train_json["init_groups"] = groups
     train = TrainConfig(**train_json)
+    if model.pwm != "off" and (train.pretrain_epochs or train.init_groups or train.aux_weight
+                               or train.forecast_weight or train.forecast_target != "log_change"):
+        raise ConfigError("03 §1、04 §2：PWM 首阶段仅允许从头训练主标签")
 
     if tasks and model.tasks[:len(tasks)] != tuple(tasks):
         raise ConfigError("03 §1：任务头顺序与命令行主任务不一致")

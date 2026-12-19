@@ -68,16 +68,19 @@ def _same_trial(report: dict, previous: dict, tolerance) -> None:
                     "03§3：同种子复跑超过容差或验证指标缺失", "REPRO_DRIFT")
 
 
-def _check_repeat(runtime, policy, plan, seed, report, rows) -> None:
+def _check_repeat(runtime, policy, plan, seed, report, rows, *, arm="reference") -> None:
     # 复用上一问题作复现核对，不复用未经新问题签名的预测。
+    key = "control_sha256" if arm == "reference" else "recipe_sha256"
     for row in reversed(rows):
         if (row["event"] == "plan" and row["card_id"] in plan["parents"]
-                and row["control_sha256"] == plan["control_sha256"]
+                and row[key] == plan[key]
                 and row["train"] == plan["train"] and row["manifest"]["source"] == runtime.identity()):
-            old = location(runtime, row, "reference", seed)
-            _, previous = audit.training(old, policy, row, row["manifest"]["reference"], seed)
+            old = location(runtime, row, arm, seed)
+            _, previous = audit.training(old, policy, row, row["manifest"][arm], seed)
             _same_trial(report, previous, policy["gates"]["repro_tolerance"])
             return
+    if arm == "candidate" and plan["parents"]:
+        require(False, "03§3：PWM 配对复跑未能定位同一配置的父候选", "REPRO_DRIFT")
 
 
 def _settle_usage(runtime, policy, plan, job, attempts, outcome):
@@ -155,8 +158,8 @@ def _trial(runtime, journal, plan, job, slot):
         record, report = audit.training(folder, policy, plan, recipe, seed)
         audit.premise(record["recipe_sha256"] == file_hash(path)
                       and record["integrity"] == runtime.integrity["status"], "配方原字节或环境核对状态不同")
-        if arm == "reference":
-            _check_repeat(runtime, policy, plan, seed, report, journal.snapshot())
+        if arm == "reference" or recipe["model"].get("pwm", "off") != "off":
+            _check_repeat(runtime, policy, plan, seed, report, journal.snapshot(), arm=arm)
         predictions = {}
         for view in plan["evaluation"]:
             anchor = view["panel"].split("/")[1]

@@ -80,7 +80,7 @@ def publish_fixture(root, plan_hash, question, evidence, costs):
 def _packet(runtime, journal, rows, frozen, receipt, *, create):
     """只从冻结计划、签名引用和已核过的评测器输出中重建，不使用看板或草稿反推数字。"""
     policy = journal.policy
-    plan.verify(runtime, policy, frozen)
+    plan.verify(runtime, policy, frozen, rows=rows)
     card = identifier(frozen["card_id"])
     local = [r for r in rows if r.get("card_id") == card]
     costs = totals(local)

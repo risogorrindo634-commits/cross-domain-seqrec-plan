@@ -297,7 +297,7 @@ def fit_normalizer(
         for reader in readers:
             for batch in iter_tensor_batches(reader, torch.device('cpu')):
                 counts[key] += 1
-                yield batch
+                yield batch._replace(numeric=model.numeric_columns(batch.numeric))
 
     model.norm.fit_from_batches(batches("norm_stats"))
     if model.norm.bins.enabled:
