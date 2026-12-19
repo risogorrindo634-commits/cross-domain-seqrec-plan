@@ -1,25 +1,29 @@
 # 00§4、§5.2。只运行主干的分类器，候选只按 Git 对象读取。不提交 PR 评审。
 name: audit
 on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_run:
-    workflows: [checks]
+    workflows: [protected-examples]
     types: [completed]
   status:
 
 permissions: {}
 
 env:
-  HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.sha }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.event.sha }}
   BASE_SHA: ${{ github.sha }}
   AUDITOR: ${{ vars.PANEL_AUDITOR_ID }}
 
 jobs:
   scope:
     if: >-
+      (github.event_name == 'pull_request_target' && !github.event.pull_request.draft &&
+       github.event.pull_request.base.sha == github.sha) ||
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.event == 'pull_request' &&
-       github.event.workflow_run.path == '.github/workflows/checks.yml' &&
-       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.path == '.github/workflows/protected-examples.yml' &&
        github.event.workflow_run.pull_requests[0].base.ref == 'main' &&
        github.event.workflow_run.pull_requests[0].base.sha == github.sha) ||
       (github.event_name == 'status' && startsWith(github.event.context, 'm9-full/') &&
@@ -41,7 +45,7 @@ jobs:
           python-version: "3.13"
       - id: scope
         env:
-          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          PR: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
           CONTEXT: ${{ github.event.context }}
         run: |
           set -euo pipefail
@@ -60,9 +64,11 @@ jobs:
 
   audit:
     needs: scope
+    # 普通改动只看主干分级。等价改动仅在只读对照结束后写结果，避免两个事件竞争。
+    if: (needs.scope.outputs.level == 'equivalent') == (github.event_name == 'workflow_run')
     # 仅串行化会写结果的同一头提交。无关状态事件不能挤掉等待中的回执。
     concurrency:
-      group: audit-v2-${{ github.event.workflow_run.head_sha || github.event.sha }}
+      group: audit-v2-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || github.event.sha }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
@@ -79,6 +85,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.scope.outputs.pr }}
           LEVEL: ${{ needs.scope.outputs.level }}
+          EXAMPLES: ${{ github.event.workflow_run.conclusion }}
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
@@ -86,7 +93,12 @@ jobs:
             .base.ref == "main" and .base.sha == env.BASE_SHA and .head.sha == env.HEAD_SHA) | .user.id')
           case "$LEVEL" in
             ordinary) state=success; desc="普通改动通过" ;;
-            equivalent) state=success; desc="受保护部分等价对照通过" ;;
+            equivalent)
+              if [[ "$EXAMPLES" == success ]]; then
+                state=success; desc="受保护部分等价对照通过"
+              else
+                state=failure; desc="受保护部分等价对照未通过"
+              fi ;;
             protected)
               state=$(gh api --paginate --slurp "$repo/commits/$HEAD_SHA/statuses?per_page=100" |
                 python3 -IB .github/audit_receipt.py "$author" "$AUDITOR" "m9-full/$PR/$BASE_SHA")

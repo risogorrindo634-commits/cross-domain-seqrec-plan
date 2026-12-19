@@ -102,12 +102,13 @@ esac
     assert json.loads((tmp_path/"reviews").read_bytes()) == dict(
         required_approving_review_count=0, require_last_push_approval=False)
     assert json.loads((tmp_path/"settings").read_bytes()) == dict(strict=True,checks=[
-        dict(context="extra",app_id=456), dict(context="checks",app_id=123),dict(context="audit-v2",app_id=123)])
+        dict(context="extra",app_id=456),dict(context="audit-v2",app_id=123)])
     assert "can_approve_pull_request_reviews=false" in (tmp_path/"calls").read_text()
 
 
 @pytest.mark.parametrize("level,case,expected", [
-    ("ordinary","none","success"), ("equivalent","none","success"), ("protected","none","pending"),
+    ("ordinary","none","success"), ("equivalent","ok","success"), ("protected","none","pending"),
+    ("equivalent","none","failure"), ("equivalent","cancelled","failure"), ("equivalent","failure","failure"),
     ("protected","ok","success"), ("protected","wrong","pending"), ("protected","refused","failure"),
     ("version","ok","failure"), ("owner","ok","failure"), ("ordinary","old",None),
     ("protected","draft",None), ("equivalent","moved",None),
@@ -136,7 +137,8 @@ case "$2" in
   repos/test/repo/statuses/"$HEAD_SHA") echo "$@" > "$STUB/status" ;;
   *) exit 3 ;;
 esac
-""",GITHUB_REPOSITORY="test/repo",PR="7",BASE_SHA=base,HEAD_SHA=head,LEVEL=level,AUDITOR="51")
+""",GITHUB_REPOSITORY="test/repo",PR="7",BASE_SHA=base,HEAD_SHA=head,LEVEL=level,AUDITOR="51",
+    EXAMPLES="success" if case=="ok" else case)
     run = subprocess.run(["bash", "-c", step], cwd=ROOT, env=env, capture_output=True)
     status = tmp_path / "status"
     if expected is None:
@@ -144,3 +146,32 @@ esac
     else:
         assert run.returncode == 0, run.stderr
         assert "context=audit-v2 -f state=" + expected in status.read_text()
+
+def test_daily_pr_does_not_require_full_checks():
+    # 普通 PR 不触发全套验收，主干分级和回执不得等待已撤下的门禁。
+    checks = (GITHUB/"workflows/checks.yml").read_text()
+    assert "workflow_dispatch:" in checks and "  push:" not in checks
+    assert "paths: ['.github/workflows/checks.yml']" in checks
+    flow = (GITHUB/"workflows/audit.yml").read_text()
+    assert "pull_request_target:" in flow and "workflows: [checks]" not in flow
+    assert "workflows/checks.yml" not in flow and "tools.check --full" not in flow
+    assert flow.count("ref: ${{ github.sha }}") == flow.count("actions/checkout@") == 2
+    assert "github.event.pull_request.head.sha" in flow and "github.event.pull_request.number" in flow
+    assert "workflows: [protected-examples]" in flow
+    assert "(needs.scope.outputs.level == 'equivalent') == (github.event_name == 'workflow_run')" in flow
+    assert "github.event.workflow_run.path == '.github/workflows/protected-examples.yml'" in flow
+    script = (GITHUB/"setup-governance.sh").read_text()
+    assert 'context:"checks"' not in script and 'context:"audit-v2"' in script
+    assert 'check_name=checks' not in script
+
+
+def test_equivalence_keeps_its_own_read_only_acceptance():
+    # 不能把候选交给有权写状态的 pull_request_target 执行。
+    samples = (GITHUB/"workflows/protected-examples.yml").read_text()
+    assert "  pull_request:" in samples and "paths: [PROTECTED_VERSION]" in samples
+    assert "pull_request_target:" not in samples and "write" not in samples
+    assert "persist-credentials: false" in samples and "contents: read" in samples
+    assert samples.index("if: steps.scope.outputs.compare == 'true'") < samples.index("pip install")
+    assert 'cd "$RUNNER_TEMP/base"' in samples and samples.count("evaluator.cli samples") == 2
+    assert 'diff -u "$RUNNER_TEMP/before" "$RUNNER_TEMP/after"' in samples
+    assert "python3 -m tools.check --full" in samples

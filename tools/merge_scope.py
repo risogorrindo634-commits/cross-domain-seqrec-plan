@@ -4,7 +4,7 @@
     python3 -m tools.merge_scope --files <路径> ...
 
 仅凭路径不能证明等价。受保护包改动须将 PROTECTED_VERSION 恰好加一。
-equivalent 只描述受保护部分。自动合入仍要求 checks 同输入对照和完整验收通过。
+equivalent 只描述受保护部分。自动合入仍要求只读同输入对照和完整验收通过。
 """
 
 from __future__ import annotations
