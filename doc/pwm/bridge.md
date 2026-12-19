@@ -1,6 +1,6 @@
 # 用户状态演化第二轮 · 组均值在哪一步起作用
 
-**[契约 1.5 外网档](https://github.com/risogorrindo634-commits/panel-lab/commit/e3b18806ca432ab84ab7e712a1b2531da20fc846)已启动第二轮 27 项五窗训练。[执行快照](https://risogorrindo634-commits.github.io/panel-lab/#timeline/bridge)与[首轮 21 项](https://github.com/risogorrindo634-commits/panel-lab/blob/8f4f2a5be3b1062c2deb8d902094bd2677377333/latest.json)分开记录。** 第一轮在第 19 周训练内留出上，去掉 STATE 后，三对种子的 AUC 和 AP 均改善，平均差分别为 +0.003147 和 +0.004660。AUC 从 0.732740 升到 0.735887，仍落后于 J 的 0.738185 和 E 的 0.738247。这个留出已反复使用，不能据此判断时间外表现。
+**[契约 1.5 外网档](https://github.com/risogorrindo634-commits/panel-lab/commit/e3b18806ca432ab84ab7e712a1b2531da20fc846)已结清第二轮 27 项五窗训练，参见[训练内回顾](yambda-02.md)。[执行快照](https://risogorrindo634-commits.github.io/panel-lab/#timeline/bridge)与[首轮 21 项](https://github.com/risogorrindo634-commits/panel-lab/blob/8f4f2a5be3b1062c2deb8d902094bd2677377333/latest.json)分开记录。** 第一轮在第 19 周训练内留出上，去掉 STATE 后，三对种子的 AUC 和 AP 均改善，平均差分别为 +0.003147 和 +0.004660。AUC 从 0.732740 升到 0.735887，仍落后于 J 的 0.738185 和 E 的 0.738247。这个留出已反复使用，不能据此判断时间外表现。
 
 [原对照](pilot.md)一次改变了同期令牌集合、传入时间注意力的向量、每周读出的向量，还减少了 64 个参数。我们停止为原配置调参，只保留它作为同批归因对照。新对照统一沿用主任务头、最后的时间读出、步数、优化器、列编码和信息边界。没有树信号、预训练或预测集成。
 
