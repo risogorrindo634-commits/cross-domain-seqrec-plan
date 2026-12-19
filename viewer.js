@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id)
 const localCopy = !!$('embedded')
 const pinnedStudy = document.currentScript.dataset.study
 const shellId = document.currentScript.dataset.release
-const pages = {home:'研究总览',timeline:'实验时间线',decisions:'决策回放',round:'正式首轮',pwm:'面板世界模型'}
+const pages = {home:'研究总览',routes:'研究路线',timeline:'实验时间线',decisions:'决策回放'}
 const seeds = [17,29,43]
 const repo = 'https://github.com/risogorrindo634-commits/panel-lab'
 const safe = v => String(v).replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]))
@@ -82,14 +82,16 @@ function facts(rows){
 function home(){
  const trials=Object.values(R), ok=trials.filter(r=>!r.exit).length
  return `<section class="hero"><div class="lede">
- <div class="eyebrow"><i></i> M9 / Yambda 5B / 契约 1.1</div>
+ <div class="eyebrow"><i></i> RSI / 用户行为预测</div>
  <h1>用户会减少收听吗<span>？</span></h1>
- <p>用过去的收听行为，预测未来四周的合格播放次数是否会下降过半。我们检验纯神经网络在每个判定期能否领先两种强树对照 <b>超过 0.200 AUC</b>。</p>
- <div class="track"><a class="pulse" href="#round"><i></i>正式首轮<span>${safe(phase())}</span>${arrow}</a><span id="brief-time">截至 ${stamp(statusInfo.date).slice(5,16)} 北京时间</span></div>
+ <p>从过去的收听行为预测未来四周合格播放次数是否下降过半。我们在 Yambda 5B 上检验纯神经网络能否在每个时期都领先两种强树对照 <b>超过 0.200 AUC</b>。</p>
+ <div class="track"><a class="pulse" href="#round"><i></i>Yambda 跨期验证<span>${safe(phase())}</span>${arrow}</a><span id="brief-time">截至 ${stamp(statusInfo.date).slice(5,16)} 北京时间</span></div>
  </div>${sound()}</section>
+ ${directionsHome()}
+ <div class="explore-heading"><span>Yambda · 训练探索</span><span>以下仅统计训练内留出的实验</span></div>
  ${facts([[study.groups.length,'研究问题','home/list'],[Object.keys(B).length,'实验批次','timeline'],[Object.keys(A).length,'网络配置','models'],[Object.keys(E).length,'配方对照','lineage'],[ok+'<em> / '+trials.length+'</em>','训练成功','models'],[trials.length-ok,'技术退出','models/failed']])}
  <section id="grid" class="grid">
- <div><div class="linehead"><h2>研究问题</h2>${a('method','如何读这份记录 ↗','minor')}</div>
+ <div><div class="linehead"><h2>训练探索的 ${study.groups.length} 个问题</h2>${a('method','如何读这份记录 ↗','minor')}</div>
  <div class="topics" aria-label="选择研究问题">${study.groups.map(q=>`<button type="button" data-topic="${q.id}" aria-pressed="${selected===q.id}">
  <span class="id">${q.id}</span><b>${safe(q.short)}</b>${badge(q.status,q.style)}<span class="chev" aria-hidden="true">›</span></button>`).join('')}</div>
  ${sub('问题按原计划事后归类。不同问题可以复用同一对照。')}
@@ -165,7 +167,7 @@ function detail(q,choice){
    const left=R[from.trials[i]],right=R[to.trials[i]]
    return [p.seed,score(left,'auc'),score(right,'auc'),blip(p.auc),score(left,'ap'),score(right,'ap'),blip(p.ap)]
  })
- return `<div class="crumb">${a('home/'+q.id,'← 全部问题')}<span>/</span>${q.id}</div>
+ return `<div class="crumb">${a('routes','← 研究路线')}<span>/</span>${a('home/'+q.id,'Yambda 训练探索')}<span>/</span>${q.id}</div>
  ${intro(q.id+'   /   '+q.short,q.title,safe(q.expect),badge(q.status,q.style))}
  <div class="twos"><section class="tint"><h3>结论与选择</h3><p>${safe(q.finding)}</p><b>${safe(q.action)}</b></section>
  <section><h3>证据限制</h3><p>${safe(q.limit)}</p><h3>什么会改变判断</h3><p>${safe(q.next)}</p></section></div>
@@ -352,6 +354,107 @@ function decisions(n){
  ${a('timeline/'+n,'查看实际运行时间与并行批次 →')}</details></article>
  ${sub('原计划保留研究部分。标题、分组、回顾说明和取舍为事后整理的研究草稿。完整三种子已结算且计划原文明示影响选择，才标“明确引用”。')}`
 }
+// 先按研究问题组织，再注明证据适用的阶段。独立冻结的对照与训练内探索并行，不能画成晋级关系。
+function directionsHome(){
+ return `<div class="overview-lines" aria-label="并行研究路线">
+   <a class="path-index" href="#routes">研究路线 <span>看全部分支 →</span></a>
+   <a href="#round"><span class="path-id">01</span><span><b>Yambda 单网与强树</b><small>真实收听记录 · 跨期验证</small></span>${arrow}</a>
+   <a href="#pwm"><span class="path-id">02</span><span><b>面板世界模型 <em>PWM</em></b><small>合成验证 · 已完成两项对照</small></span>${arrow}</a>
+ </div>`
+}
+const backToRoutes=(area,tag)=>`<div class="crumb">${a('routes','← 研究路线')}<span>/</span>${safe(area)}<span>/</span>${safe(tag)}</div>`
+const sequenceName={explore:'Yambda · 训练探索',round:'Yambda · 跨期验证',pwm:'PWM · 合成验证'}
+function selectSeries(tab,current='explore'){
+ const options=Object.entries(sequenceName).map(([k,v])=>[k==='explore'?tab:tab+'/'+k,v])
+ return `<div class="area-switch">${a('routes','← 研究路线')}${pick('series-picker','研究记录',options,current==='explore'?tab:tab+'/'+current)}</div>`
+}
+const way=(url,name,desc,state='')=>`<a class="way" href="#${url}">
+ <span><strong>${safe(name)}</strong>${state}</span><p>${safe(desc)}</p>${arrow}</a>`
+const moelink=repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/rsi/decide.py'
+function routesPage(){
+ const s=statusInfo
+ return intro('Panel Lab   /   RSI','研究路线','两条路线从不同角度研究用户行为预测。进入分支查看问题、对照和反例，或回到做决定的那一刻。')+
+ `<div class="path-grid">
+  <article class="paper path-card">
+   <header><span class="path-id">01</span>${badge('真实数据 · Yambda 5B','good')}</header>
+   <h2>Yambda 单网与强树</h2>
+   <p>用收听记录预测未来四周合格播放次数是否下降过半。单个神经网络能在两个时期都领先 LightGBM 吗？</p>
+   <div class="ways">
+    ${way('home/list','训练探索','在训练数据中留出一批用户，分别检验行为特征、网络结构和训练方法带来的变化。',badge(study.groups.length+' 个问题'))}
+    ${way('round','跨期验证','在第 23、27 周末分别预测未来四周。保留两项强树对照，另查专家路由是否有用。',badge(phase(),s.stop?'bad':s.verified?'good':'warn'))}
+    ${way('decisions/round','下一步怎样选','用两期的专家路由对照决定先研究哪组多任务网络。',badge('分支规则'))}
+   </div>
+   ${sub('训练探索和跨期验证各自立项。训练内排名不会改变已经选定的跨期候选。')}
+   <div class="links">${a('lineage','并行假设')}${a('timeline/round','验证进度')}${a('decisions','决策回放')}</div>
+  </article>
+  <article class="paper path-card">
+   <header><span class="path-id">02</span>${badge('合成数据 · 机制验证','warn')}</header>
+   <h2>面板世界模型 <em>PWM</em></h2>
+   <p>每期先把行为字段分组，再让用户状态在各期之间传递。这样能否保留预测所需的关键信号？</p>
+   <div class="ways">
+    ${way('pwm/bundle','整体替换','保持训练方法一致，把原有逐列网络换成多组状态模型。在两个合成时期都落后。',badge(pwmDirection(0),'bad'))}
+    ${way('pwm/groups','分组消融','保持参数量一致，比较单组与多组。两期都没有足够证据支持多组更好。',badge(pwmDirection(1)))}
+    ${way('decisions/pwm','下一步怎样选','为什么先查末期捷径，再查状态写入？哪项观察能否定这些解释？',badge('待检验'))}
+   </div>
+   ${sub('当前配置停止追加训练。合成结果只用来检查模型机制，无法说明真实数据上的收益。')}
+   <div class="links">${a('pwm','逐期证据')}${a('timeline/pwm','执行过程')}${a('decisions/pwm','决策回放')}</div>
+  </article>
+ </div>`
+}
+function runTable(s){
+ return table(['序号','阶段','配置','种子','耗时 / 秒','卡时','状态'],s.steps.map((v,i)=>[
+ i+1,role(v),code(v.arm),v.seed,num(v.wall_seconds,1),num(v.card_hours),v.exit_code?'退出 '+v.exit_code:'成功']))
+}
+function stageHistory(series){
+ const prefix=selectSeries('timeline',series)
+ if(series==='round'){
+   const s=statusInfo
+   return prefix+intro('Yambda 5B   /   跨期验证','跨期验证进行到哪一步？',
+    '按实际执行顺序列出已结算任务。选好强树后再训练两个单网，随后分别在第 23、27 周末预测接下来四周的收听行为。',badge(phase()))+
+    `<article class="paper"><div class="linehead"><h2>执行顺序</h2>${a('round','查看验证设计与结果 →')}</div>
+     ${sub('核对时间 '+stamp(s.date)+' 北京时间。'+(s.stop?'执行停止，等待核对。':s.pending?'当时在执行 '+role(s.pending)+'，配置 '+code(s.pending.arm)+'，种子 '+s.pending.seed+'。':'已结算 '+s.steps.length+' 项。'))}
+     ${s.steps.length?runTable(s):sub('暂无已结算项。')}</article>
+     ${sub('公开回执只列每项耗时，不能由此还原精确开工时间。已收到 '+s.comparisons+' / 6 份逐期比较回执。')}`
+ }
+ const d=pwmData
+ return prefix+intro('PWM   /   合成验证','先比较整体，再分解原因',
+   '每张实验卡分别训练两种模型，每种跑三个种子。每次训练后，独立预测 A01 和 A02 两个时期。')+
+  d.cards.map((c,i)=>{
+   const rows=['reference','candidate'].flatMap(arm=>c.costs[arm].map(t=>[
+    arm==='candidate'?'多组 PWM':i?'单组 PWM':'smoke',t.seed,t.parameters,num(t.wall,3),...t.inference.map(w=>num(w.wall,3))]))
+   return `<article class="paper sequence"><div class="linehead"><h2>${i?'02 · 分组消融':'01 · 整体替换'}</h2>${a(i?'pwm/groups':'pwm/bundle','查看配对结果 →')}</div>
+    ${sub(i?'第一张卡两期都没通过，按预案只改分组方式。':'先将原逐列网络整体换成多组状态模型。')}
+    ${table(['模型','种子','参数','训练 / 秒','A01 推理 / 秒','A02 推理 / 秒'],rows)}</article>`
+  }).join('')+sub('卡片按执行先后展示。卡内并发，表格按模型和种子排列，不能把各行秒数相加当成总时长。'+a('decisions/pwm','回看分支决策 →'))
+}
+function reasonHistory(series){
+ const prefix=selectSeries('decisions',series)
+ if(series==='round'){
+  const s=statusInfo
+  const feedback=s.verified?table(['时期','主网','对照','平均 ΔAUC','平均 ΔAP','判定'],s.evidence.filter(r=>r.factor==='moe').map(r=>[
+    '第 '+r.week+' 周',code(r.candidate),code(r.reference),code(r.mean_d_auc),code(r.mean_d_ap),safe(r.verdict)])):
+    sub(s.stop?'执行已停止，等待核对。':'回传尚未核验完毕，不能提前选择方向。')
+  return prefix+intro('Yambda 5B   /   跨期验证','先试专家路由，还是共享头？','两种网络使用同样的数据和种子。主网 E 让不同的专家分担预测，对照 J 使用共享的预测头。')+
+   `<article class="paper"><h2>预先写下的选择规则</h2><div class="twos">
+    <section><h3>两期都通过</h3><p>先在专家路由下比较 1、4、11 个任务，再看共享头。</p></section>
+    <section><h3>两期齐备但未同时通过</h3><p>先在共享头下比较三种任务数，仍保留专家路由的全部对照。这个顺序不能证明共享头更好。</p></section></div>
+    ${details('查看第 23、27 周已核验的原始判定',feedback)}
+    ${sub('只影响后续研究草案的顺序。两项强树比较独立保留，不调整当前主候选，也不自动启动训练。')}
+    <div class="links">${ext(moelink,'查看原选择规则')}${a('round','查看强树对照与进度 →')}</div></article>`
+ }
+ const c=pwmData.cards
+ const show=(i)=>table(['时期','平均 ΔAUC','平均 ΔAP','方向','判定'],c[i].periods.map(v=>[
+   safe(v.period),signed(v.judgement.mean_d_auc),signed(v.judgement.mean_d_ap),safe(v.judgement.direction),safe(v.judgement.verdict)]))
+ return prefix+intro('PWM   /   合成验证','为什么第二步先查分组？','先读实验前确定的分支规则，展开查看哪些证据改变了研究顺序。')+
+ `<article class="paper"><h2>起点 · 完整结构能保留预测信号吗？</h2>
+ <div class="twos"><section><h3>整体替换两期都通过</h3><p>保持组数，改用组均值传递历史，单独检验可学习 STATE 的贡献。</p></section>
+ <section><h3>两期未同时通过</h3><p>保留 STATE 和相同的参数量，只改变分组，查清过早压缩是否损害了效果。</p></section></div>
+ ${details('第一步的反馈和分支选择',show(0)+sub('两个时期都更低，进入分组消融。STATE 对照没有触发。'+a('pwm/bundle','核对整体替换 →')))}
+ ${details('第二步的反馈和停止依据',show(1)+sub('点估计略高，两期均未通过。按两步上限停止。'+a('pwm/groups','核对分组消融 →')))}
+ ${details('事后提出的解释 · 尚未试验','<p>人工轨迹中，改变末期一个无关字段的影响超过连续改变前 11 期信号字段。先只关掉末期捷径（H8），另从原版出发，单独增强组信息写入状态（H7）。各自都要获得双期支持，否则暂缓该解释。</p>'+sub(a('pwm','查看诊断和限制 →')))}
+ </article>`
+}
+
 function round(){
  const s=statusInfo
  const labels={cpu_train:'强树选参',npu_train:'纯单网训练',npu_predict:'单网推理',cpu_predict:'强树推理',judge:'逐期比较'}
@@ -362,29 +465,30 @@ function round(){
     const state=failures?badge(failures+' 次失败','bad'):n===max?badge('完成','good'):s.stop?badge('已停止','bad'):now?badge('在途','warn'):n?badge('部分结算'):badge('尚无回执')
     return `<div><b>${labels[key]}</b><span class="numeral">${n} / ${max}</span><progress aria-label="${labels[key]}" max="${max}" value="${n}"></progress>${state}</div>`
  }).join('')
- const text=s.stop?'执行已停止，待对账。没有完整结论。':s.verified?'正式流程中的开发反馈已核验。尚未独立锁定确认。':s.finish?'已结束，等待整轮回传核验。':
+ const text=s.stop?'执行已停止，待对账。没有完整结论。':s.verified?'跨期验证结果已核验，仍需在独立留出的新时期确认。':s.finish?'已结束，等待整轮回传核验。':
  s.pending?`快照时正在执行${role(s.pending)}，配置 ${code(s.pending.arm)}，种子 ${s.pending.seed}。`:'等待下一份回执。'
  const symbols={moe:'专家消融',same_input:'同输入强树',frozen:'冻结强树'}
  const evidence=s.verified?table(['判定窗','问题','主网 / 对照','平均 ΔAUC','平均 ΔAP','判定','方向'],s.evidence.map(r=>[
   'W'+r.week,symbols[r.factor],code(r.candidate+' / '+r.reference),code(r.mean_d_auc),code(r.mean_d_ap),safe(r.verdict),safe(r.direction)]))+
   sub('原样引用评测反馈的种子平均差和逐期判定。判定通过也不代表已满足严格的 0.200 挑战和独立锁定要求。'):
   tip('尚无完整、已核验的逐期结论',`已收集 ${s.comparisons} / 6 份比较回执。缺失的结果留空。训练内验证分数不能填入这里。`)
- return intro('M9   /   契约 1.1   /   第 01 轮 · 开发判定','纯单网与强树的时间外比较',
-  '训练窗固定在第 11、13、15、17、19 周。训练后用同一组权重独立推理第 23、27 周，逐期保留两项树对照和一项专家消融。',badge(phase(),s.stop?'bad':s.verified?'good':'warn'))+
- `<article class="paper"><div class="linehead"><h2>首轮进度</h2><span class="muted">证据时间 ${safe(stamp(s.date))} 北京时间</span></div>
+ return backToRoutes('Yambda 单网与强树','跨期验证')+intro('Yambda 5B  /  真实数据  /  契约 1.1','跨期验证 · 单网能领先强树吗？',
+  '用截至第 11、13、15、17、19 周的历史训练模型，固定权重，再分别用到第 23、27 周为止的信息预测之后四周的行为。每期都与两项强树对照比较。',badge(phase(),s.stop?'bad':s.verified?'good':'warn'))+
+ `<article class="paper"><div class="linehead"><h2>验证进度</h2><span class="muted">证据时间 ${safe(stamp(s.date))} 北京时间</span></div>
  <p>${text}</p><div class="stages">${stages}</div>
- ${sub('首轮单独结算 '+num(s.cost,6)+' / 8 卡时。选参使用 CPU，纯单网使用 NPU。运行版本 '+code(study.release)+' 固定。')}</article>
+ ${sub('跨期验证单独结算 '+num(s.cost,6)+' / 8 卡时。选参使用 CPU，纯单网使用 NPU。运行版本 '+code(study.release)+' 固定。')}</article>
  <section class="twos"><div><h3>主问题 · 纯单网能领先强树多少？</h3>
  <p>LightGBM 在训练侧比较四种输入、两种叶数、三个种子。选定后作为冻结对照与同输入对照。即使两项复用同一棵树，也分别保留问题，不当作独立重复。</p></div>
- <div><h3>消融 · 专家路由是否必要？</h3><p>主网 joint_E 与关闭专家路由的 joint_J 各训练三个种子。树只做对照。首轮计划独立冻结，未用本页的训练内结果调换候选。</p></div></section>
+ <div><h3>消融 · 专家路由是否必要？</h3><p>主网 joint_E 与关闭专家路由的 joint_J 各训练三个种子。树只做对照。验证计划独立冻结，未用训练内探索的结果调换候选。</p></div></section>
  ${evidence}
- ${details('已结算执行记录 · '+s.steps.length+' 项',table(['序号','阶段','配置','种子','耗时 / 秒','卡时','状态'],s.steps.map((v,i)=>[
- i+1,role(v),code(v.arm),v.seed,num(v.wall_seconds,1),num(v.card_hours),v.exit_code?'退出 '+v.exit_code:'成功'])))}
+ ${details('已结算执行记录 · '+s.steps.length+' 项',runTable(s))}
+ <div class="links">${a('timeline/round','执行时间线')}${a('decisions/round','路由决策规则')}${a('home/list','回到训练探索 →')}</div>
  ${sub('最终目标需要在每个判定期和独立锁定期，相对两项强树的种子平均 ΔAUC 均严格大于 0.200，且满足约定的严格判定。')}`
 }
 
-// PWM 来自独立 CPU 合成演练。图只映射 evaluator 给出的点和区间，和真实首轮分开。
+// PWM 来自独立 CPU 合成演练。图只映射 evaluator 给出的点和区间，和真实跨期验证分开。
 const pwmData=JSON.parse($('pwm-evidence').textContent)
+const pwmDirection=i=>[...new Set(pwmData.cards[i].periods.map(p=>p.judgement.direction))].join(' / ')
 const signed=n=>(n>0?'+':'')+num(n)
 function pwmIntervals(card,metric){
  const points=card.periods.flatMap((v,i)=>v.pairs.map((p,j)=>({
@@ -446,15 +550,16 @@ function pwmPage(key,measure){
     ...x.inference.flatMap(t=>[num(t.wall,3),num(t.throughput,2)]),code(x.weights_sha256.slice(0,14))
  ]))
  const commit=repo+'/tree/'+d.commit
- return intro('研究路线 / PWM / 契约 '+d.contract_target,'面板世界模型',
+ return backToRoutes('面板世界模型','合成验证')+intro('PWM  /  合成数据  /  契约 '+d.contract_target,'面板世界模型',
   '将每期字段分组，再由一个可学习的状态在各期之间传递信息。先在合成流失预测中检验这条路径能否学到信号。',
   badge('合成验证 · 不参与真实排名','warn'))+
   `<section class="pwm-grid"><div class="pwm-rail">
    <h2>研究路径</h2><p>固定主标签、末轮读出、三组种子和两个判定期。先测整体，再追查一个原因。</p>
    <div class="trail">${choices.map(([k,n,t,desc],i)=>`<a href="#pwm/${k}" ${i===Number(groups)?'aria-current="step"':''}>
-    <span class="id">${n}</span><span><b>${t}</b><small>${desc}</small></span>${badge([...new Set(d.cards[i].periods.map(p=>p.judgement.direction))].join(' / '),i?'':'bad')}</a>`).join('')}
+    <span class="id">${n}</span><span><b>${t}</b><small>${desc}</small></span>${badge(pwmDirection(i),i?'':'bad')}</a>`).join('')}
    <div class="off"><span class="id">—</span><span><b>STATE 消融</b><small>首卡须两期均通过</small></span>${badge('未触发')}</div></div>
-   ${sub('首卡两期均未通过，按预先约定进入分组消融。两卡结清，本轮停止。')}
+   ${sub('整体替换两期均未通过，按原计划进入分组消融。两项均已完成，本轮停止。')}
+   <div class="links">${a('timeline/pwm','执行时间线')}${a('decisions/pwm','回放分支决策 →')}</div>
    </div><div class="paper">
    <div class="linehead"><div class="eyebrow">0${groups?2:1} / 配对差值</div>
     <div class="choose">${['auc','ap'].map(k=>`<a href="#${route}/${k}" ${k===metric?'aria-current="true"':''}>${k.toUpperCase()}</a>`).join('')}</div>
@@ -476,7 +581,7 @@ function pwmPage(key,measure){
    <p>固定三个种子的多组 PWM 权重。在指定人工轨迹上，仅改末期一个无关字段，其影响下界就超过连续改动前 11 期信号字段的影响上界。没有读取标签或运行评分头。</p>
    <div class="links">${ext(repo+'/blob/ab5a82e89c89d5084b00f30569aa099f60cd470f/doc/pwm/round-01.md','查看数值界、反例与推导')}</div></div>
    <div><h3>下一轮要排除的两个解释</h3>
-   <p><b>H8 · 末期捷径</b>　先单独关闭捷径，若两期不能同时改善，暂缓这条解释。真实首轮 E 和 J 已关闭捷径。</p>
+   <p><b>H8 · 末期捷径</b>　先单独关闭捷径，若两期不能同时改善，暂缓这条解释。Yambda 跨期验证中的 E 和 J 已关闭捷径。</p>
    <p><b>H7 · 状态写入</b>　另从原版出发，单独给 STATE 加组均值残差。若中间层响应提高但两期排序不改善，放弃这一解释。</p></div></section>
    ${tip('本轮已停止 · H8 与 H7 均未执行','合成面板只有两个语义组。人工扰动无法说明真实用户中该问题的频率，也无法量化它对 AUC 的贡献。本轮没有检验自监督预训练。')}`
 }
@@ -489,10 +594,10 @@ function method(){
  <p>开发共执行 162 次，成功 157 次，5 次退出 137，原因待查。共生成 54 种配置。86 组对照中有 3 组回顾补充。250 个同种子对可比较，8 个缺失。多次引用同一结果，不增加独立证据，也不重复计费。开发合计 35.528923 卡时，已包含失败尝试。</p>
  <h2>怎样回看一项决定</h2><p>11 个问题根据 22 份原计划事后归类。比较方向表示对照与实验，不代表继承权重或时间先后。执行时间来自训练实际起止，决策依据来自事前记录。前两批没有逐项事前快照。其余批次仅以当时已结算的回执还原手头证据。</p>
  <p>${a('decisions/18','B18 的两轮设置')}在前一批结果齐备前已写明。${a('decisions/20','B20 的播放质量复查')}明确使用先前结果。区分这两种关系，能防止将最终结论回填成实验动机。</p>
- <h2>正式首轮与目标</h2><p>实验限定为端到端纯单网。训练期指数移动平均（EMA）只输出一套参数。没有树网融合、树教师或独立网络预测集成。训练内筛选反复接触相同留出，无法证明时间外领先。另见${a('round','首轮预先登记的六项比较')}。</p>
+ <h2>Yambda 跨期验证与目标</h2><p>实验限定为端到端纯单网。训练期指数移动平均（EMA）只输出一套参数。没有树网融合、树教师或独立网络预测集成。训练内筛选反复接触相同留出，无法证明时间外领先。另见${a('round','跨期验证预先登记的六项比较')}。</p>
  <h2>阅读和核对</h2><p>验证 AUC 衡量排序，AP 为平均精确率。↑、↓、= 表示对照与实验在报告原值上的数值变化，不表示统计显著。正式判定只显示核验后的评测反馈，页面不重新计算指标。时间均为北京时间。</p>
  <p>实验方案只显示科研内容。单次记录展示配方、指标和回执摘要，不含用户级数据、主机位置或授权材料。失联时保留最后可用的快照。网页在前台每 90 秒检查已发布的新版本，源端提交和 Pages 发布各有延迟。</p>
- <p>本页初始实验与正式首轮使用契约 1.1 的版本 ${code(study.release)}。新研究按 1.3 另行登记。公开摘录 SHA-256</p><pre>${safe(revision)}</pre>
+ <p>Yambda 训练探索和跨期验证使用契约 1.1 的版本 ${code(study.release)}。面板世界模型使用契约 1.3 的合成验证，单独记录成本、对照和结论。公开摘录 SHA-256</p><pre>${safe(revision)}</pre>
  <div class="links">${ext(repo+'/tree/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7','实验版本')}${ext(repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/contracts/04_research_contract.md','研究目标')}${ext(repo+'/blob/e49c2f1a430d9c055cf28c168d2b11d43a3f95d7/contracts/02_eval_contract.md','评测规则')}</div>
  </article>`
 }
@@ -506,12 +611,22 @@ function render(initial=false){
  const [route,k,p]=here.split('/')
  let nav='home',content,title
  const q=Object.hasOwn(Q,k), b=Object.hasOwn(B,k)
- if(route==='timeline'){nav='timeline';content=timeline(b?Number(k):null)}
- else if(route==='lineage'){nav='timeline';title='并行假设';content=lineage()}
- else if(route==='decisions'){nav='decisions';content=decisions(b?Number(k):20)}
- else if(route==='round'){nav='round';content=round()}
- else if(route==='pwm'){nav='pwm';content=pwmPage(k,p)}
- else if(route==='question'&&q){title=Q[k].short;selected=k;content=detail(Q[k],p)}
+ const scoped=k==='round'||k==='pwm'
+ if(route==='routes'){nav='routes';content=routesPage()}
+ else if(route==='timeline'){
+   nav='timeline'
+   if(scoped)title='实验时间线 · '+sequenceName[k]
+   content=scoped?stageHistory(k):selectSeries('timeline')+timeline(b?Number(k):null)
+ }
+ else if(route==='lineage'){nav='timeline';title='并行假设';content=selectSeries('timeline')+lineage()}
+ else if(route==='decisions'){
+   nav='decisions'
+   if(scoped)title='决策回放 · '+sequenceName[k]
+   content=scoped?reasonHistory(k):selectSeries('decisions')+decisions(b?Number(k):20)
+ }
+ else if(route==='round'){nav='routes';title='Yambda 跨期验证';content=round()}
+ else if(route==='pwm'){nav='routes';title='面板世界模型 · 合成验证';content=pwmPage(k,p)}
+ else if(route==='question'&&q){nav='routes';title=Q[k].short;selected=k;content=detail(Q[k],p)}
  else if(route==='model'&&Object.hasOwn(A,k)){title='配置 '+k;content=record(k)}
  else if(route==='run'&&Object.hasOwn(R,k)){title=k;content=record(R[k].arm,k)}
  else if(route==='models'){title='配置索引';failedOnly=k==='failed';lookup='';content=modelIndex()}
@@ -565,6 +680,7 @@ function interactions(){
    }
  })
  main.addEventListener('change',({target:t})=>{
+   if(t.id==='series-picker')location.hash=t.value
    if(t.id==='compare')location.hash='question/'+selected+'/'+t.value
    if(t.id==='decide-pick')location.hash='decisions/'+t.value
    if(t.id==='timeline-pick')location.hash='timeline/'+t.value
@@ -601,7 +717,7 @@ async function checksum(raw){
 }
 function dataStamp(){
  const old=Date.now()-Date.parse(statusInfo.date)>7200000&&!statusInfo.finish&&!statusInfo.stop
- $('stamp').textContent=(localCopy?'离线快照 · ':currentPath?.startsWith('pwm')?'正式轮核对时间 ':'数据截至 ')+stamp(statusInfo.date)+' 北京时间'
+ $('stamp').textContent=(localCopy?'离线快照 · ':'Yambda 跨期验证更新于 ')+stamp(statusInfo.date)+' 北京时间'
  if($('brief-time'))$('brief-time').textContent='截至 '+stamp(statusInfo.date).slice(5,16)+' 北京时间'
  document.querySelectorAll('.pulse').forEach(el=>{
    el.classList.toggle('delayed',old||statusInfo.stop)
@@ -635,10 +751,12 @@ async function refresh(manual=false){
    }
    statusInfo=next.formal
    if(start)render(true)
-   else if(changed&&location.hash.split('/')[0]==='#round'){
-     const scroll=scrollY, opened=$('paper').querySelector('details[open]')
+   else if(changed&&['routes','round','timeline/round','decisions/round'].includes(currentPath)){
+     const scroll=scrollY, opened=[...$('paper').querySelectorAll('details')].map(d=>d.open)
+     const active=document.activeElement?.id
      render(true)
-     if(opened)$('paper').querySelector('details').open=true
+     $('paper').querySelectorAll('details').forEach((d,i)=>{d.open=!!opened[i]})
+     if(active)$(active)?.focus({preventScroll:true})
      window.scrollTo(0,scroll)
    }
    dataStamp()
