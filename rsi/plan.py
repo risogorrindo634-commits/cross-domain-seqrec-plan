@@ -10,7 +10,7 @@ from rsi.dag_ledger import Journal, plan_hash
 from rsi.guard import SOURCE, argv, code_digest, development, panel_spec
 from rsi.policy import SEEDS
 from rsi.propose import baseline, candidate, propose
-from rsi.schema import canonical, digest, fields, file_hash, identifier, number, plain, read, recipe, require, save, words
+from rsi.schema import TARGET_CONTRACT_SET, canonical, digest, fields, file_hash, identifier, number, plain, read, recipe, require, save, words
 
 
 def validate(card: dict, chosen: dict, control: dict, policy: dict, *, pwm_inputs=None) -> None:
@@ -119,7 +119,7 @@ def prepare(runtime, policy, journal, *, card=None, chosen=None, route="default"
             "recipe_sha256": digest(chosen), "control_sha256": digest(control),
             "fingerprint": fingerprint(runtime, policy, train, evaluation, chosen, control),
             "manifest": {"reference": control, "candidate": chosen, "factor": card["factor"],
-                         "seeds": policy["seeds"], "budget": policy["budget"], "protocol": "02§6@1.3",
+                         "seeds": policy["seeds"], "budget": policy["budget"], "protocol": f"02§6@{TARGET_CONTRACT_SET}",
                          "capability": "synthetic", "source": runtime.identity(),
                          "policy_sha256": digest(policy), "feedback_sha256": [r["sha256"] for r in previous]}}
     data["plan_sha256"] = plan_hash(data)
@@ -148,7 +148,7 @@ def verify(runtime, policy, plan, *, rows=None) -> dict:
         require(len(frozen) == 1, "03 §5.1：PWM 缺少唯一的冻结计划", "PREMISE_FAILED")
         history = records[:frozen[0]]
         require(plan["manifest"]["feedback_sha256"] == [r["sha256"] for r in history if r["event"] == "receipt"]
-                and plan["manifest"]["protocol"] == "02§6@1.3"
+                and plan["manifest"]["protocol"] == f"02§6@{TARGET_CONTRACT_SET}"
                 and plan["manifest"]["factor"] == card["factor"]
                 and plan["lineage_id"] == pwm.LINEAGE and plan["parents"] == card["parent_card_ids"],
                 "04 §4：PWM 反馈引用或谱系不符", "PREMISE_FAILED")

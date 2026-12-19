@@ -11,6 +11,10 @@ import re
 import tempfile
 
 
+# 00§7：编排端独立安装，不从训练包导入，也不跟随来件改版本。验收时与六份契约头和受保护端对账。
+TARGET_CONTRACT_SET = "1.4"
+
+
 class Blocked(ValueError):
     """向编排侧返回固定类别，具体原因仅保存在宿主侧。"""
 

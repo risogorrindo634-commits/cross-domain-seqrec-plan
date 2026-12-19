@@ -11,7 +11,7 @@ from statistics import fmean, stdev
 
 from rsi import guard, policy, pwm, runner, seal, views
 from rsi.dag_ledger import Journal, totals
-from rsi.schema import canonical, file_hash, number, plain, read, require
+from rsi.schema import TARGET_CONTRACT_SET, canonical, file_hash, number, plain, read, require
 
 
 def _side(x):
@@ -57,7 +57,7 @@ def _metrics(payload, seeds):
 def _cost(runtime, frozen, arm, seed):
     folder = runner.location(runtime, frozen, arm, seed)
     train = read(folder / "train_report.json")
-    require(train["contract_target"] == "1.3" and train["memory"]["peak_bytes"] is None,
+    require(train["contract_target"] == TARGET_CONTRACT_SET and train["memory"]["peak_bytes"] is None,
             "03 §4：这里只接受 CPU 合成开发记录", "PREMISE_FAILED")
     times = []
     for view in frozen["evaluation"]:
@@ -104,7 +104,7 @@ def extract(runtime, journal):
                           reference=plan["control_sha256"], candidate=plan["recipe_sha256"],
                           parent=plan["parents"], periods=evidence, costs=costs))
     require(journal.snapshot() == rows, "07 §5：摘录期间账本发生变化", "PREMISE_FAILED")
-    return dict(schema="pwm-synthetic-v1", commit=runtime.version, contract_target="1.3",
+    return dict(schema="pwm-synthetic-v1", commit=runtime.version, contract_target=TARGET_CONTRACT_SET,
                 panel_versions=[p["contract_version"] for p in plans[0]["train"] + plans[0]["evaluation"]],
                 seeds=seeds, n_boot=journal.policy["n_boot"], cards=cards, counts=totals(rows),
                 registrable=False, promoted=False, training_authorized=False)

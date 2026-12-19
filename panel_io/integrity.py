@@ -68,6 +68,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
+#: 00§7：本代码支持的契约集。只读清单仍须独立核实，不能从来件推导支持范围。
+TARGET_CONTRACT_SET = "1.4"
+
 #: 契约集的六个文件（00§3）加环境锁（00§5.1）。SHA256SUMS 必须恰好登记这七项。
 CONTRACT_SET_FILES: tuple[str, ...] = (
     "00_constitution.md",

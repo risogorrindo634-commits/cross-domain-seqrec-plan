@@ -10,7 +10,7 @@ from model.config import ModelConfig
 from model.net import PanelNet, load_weights
 from rsi import guard, pwm_report
 from rsi.runner import location
-from rsi.schema import canonical, file_hash, read, require
+from rsi.schema import TARGET_CONTRACT_SET, canonical, file_hash, read, require
 
 
 def _bounds(model, inputs, users):
@@ -102,7 +102,7 @@ def _probe(folder, weight_hash):
 
 def responses(runtime, report):
     """输入只来自已核实的合成摘要。第二卡候选只在权重与第一卡一致时省去重复观测。"""
-    require(report["schema"] == "pwm-synthetic-v1" and report["contract_target"] == "1.3"
+    require(report["schema"] == "pwm-synthetic-v1" and report["contract_target"] == TARGET_CONTRACT_SET
             and report["panel_versions"] == ["0.4"] * 3 and not report["registrable"]
             and not report["promoted"] and not report["training_authorized"],
             "04 §4：只接受已复核的合成演练")

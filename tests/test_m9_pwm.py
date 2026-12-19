@@ -117,7 +117,7 @@ def test_supervised_pwm_cli_and_receipts(checkout, capsys, monkeypatch):
         assert plan.verify(runtime, settings, frozen) == card
         note = (runtime.ledger / "notes" / (card["card_id"] + ".md")).read_text()
         assert card["hypothesis"] in note and "model.pwm_bundle" not in note
-        assert frozen["manifest"]["protocol"] == "02§6@1.3"
+        assert frozen["manifest"]["protocol"] == "02§6@1.4"
         assert frozen["manifest"]["feedback_sha256"] == [r["sha256"] for r in receipts[:i]]
         assert frozen["parents"] == [r["card_id"] for r in receipts[:i]]
         assert frozen["manifest"]["candidate"] == chosen and frozen["manifest"]["reference"] == control
@@ -128,7 +128,7 @@ def test_supervised_pwm_cli_and_receipts(checkout, capsys, monkeypatch):
                 folder = runner.location(runtime, frozen, arm, seed)
                 config = schema.read(folder / "config.json")
                 report = schema.read(folder / "train_report.json")
-                assert config["contract_target"] == "1.3"
+                assert config["contract_target"] == "1.4"
                 if arm == "candidate" or i:
                     assert config["model"]["pwm"] == config["pwm_layout"]["bridge"] == "factored"
                     assert config["pwm_layout"]["plan"]["hist_reveal_lags"] == [4]

@@ -11,6 +11,20 @@ from test_m9_feedback import packet
 from test_m9_projections import _study_params
 
 
+def test_installed_contract_targets_match_source_headers():
+    """00§7：部署时分别安装的编排器和代码包必须与六份契约头一致。"""
+    from panel_io import integrity
+
+    root = integrity.repo_root() / integrity.CONTRACTS_DIR
+    versions = set()
+    for file in integrity.CONTRACT_SET_FILES:
+        heads = [line.split()[1] for line in (root / file).read_text(encoding="utf-8").splitlines()
+                 if line.startswith("版本 ")]
+        assert len(heads) == 1
+        versions.update(heads)
+    assert versions == {schema.TARGET_CONTRACT_SET} == {integrity.TARGET_CONTRACT_SET}
+
+
 def write(path, value):
     schema.save(path, value, replace=True)
 
@@ -214,14 +228,14 @@ def test_release_scope_cannot_be_laundered(tmp_path, monkeypatch, scope, version
     (code / lock.parent).mkdir()
     (code / lock).write_text("# scope: " + scope + "\n")
     (code / protected).write_text("reviewed")
-    report = dict(status="verified", contract=dict(version="1.3"), env=dict(profile="external", env_id="a"*64),
+    report = dict(status="verified", contract=dict(version="1.4"), env=dict(profile="external", env_id="a"*64),
                   protected=dict(version=version))
     monkeypatch.setattr(guard, "preflight", lambda *a, **kw: (report, "test", "a"*64))
     assert handoff._external(code, code)["test_only"] is test
 
 
-@pytest.mark.parametrize("version", ["1.1", "1.2", "1.4", ""])
-def test_release_must_match_contract_set_1_3(tmp_path, monkeypatch, version):
+@pytest.mark.parametrize("version", ["1.1", "1.2", "1.3", "1.5", ""])
+def test_release_must_match_current_contract_set(tmp_path, monkeypatch, version):
     """00§5.2#9@1.3：新版本只用于新登记的执行；旧版或未知契约集的外网包一律拒收，不改号追认。"""
     code = tmp_path.resolve()
     _, lock, protected = guard._attachments()
@@ -231,7 +245,7 @@ def test_release_must_match_contract_set_1_3(tmp_path, monkeypatch, version):
     report = dict(status="verified", contract=dict(version=version), env=dict(profile="external", env_id="a"*64),
                   protected=dict(version="v2"))
     monkeypatch.setattr(guard, "preflight", lambda *a, **kw: (report, "test", "a"*64))
-    with pytest.raises(schema.Blocked, match="仅接收 1.3 外网版"):
+    with pytest.raises(schema.Blocked, match=r"仅接收 1\.4 外网版"):
         handoff._external(code, code)
 
 

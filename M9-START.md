@@ -30,7 +30,9 @@ python3 -m rsi.cli drill --base "$(cd "$base" && pwd -P)"
 
 按[治理说明](GOVERNANCE.md)确定目标和授权范围。正式开发在同一预算编号下累计历史消耗、预留和结算。用同一套服务跑一轮或多轮，授权内无需逐卡、逐轮确认。
 
-1. 按[部署说明](DEPLOY.md)安装 1.3 外网包，完成下方预检。
+公开 Yambda 用户状态演化只需要五个训练窗，见[训练内交付](doc/operations/M9-SERVICE.md#只用训练窗的监督研究)。负责人可按 00§5.3 一次采纳，执行服务仍须完成现场验收和签发。下列七窗流程适用于普通跨期研究。
+
+1. 按[部署说明](DEPLOY.md)安装 1.4 外网包，完成下方预检。
 2. 按[准备手册](doc/operations/M9-DATA.md)生成五个训练窗和两个判定窗。将 `export`、`truth`、`vault` 三个路径直接写入准备计划，无需重排文件。
 3. 新研究统一用[资源池 v2](doc/operations/M9-SERVICE.md)，单轮设 `rounds=1`。独立复核后自动签发并登记预算。设备按需接入，无需等所有卡上线。
 4. 查看 `inbox/round-N.json` 的逐轮反馈。中断后按[恢复说明](doc/operations/M9-SERVICE.md#运行与恢复)核账。

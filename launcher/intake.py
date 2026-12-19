@@ -1,10 +1,11 @@
-"""00§4–5：准备端冻结草案，独立签发端按复核摘要签名。两个身份分进程运行。"""
+"""00§4–5：准备端冻结草案，独立签发端核对复核摘要或五窗负责人采纳记录。"""
 
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
@@ -21,6 +22,46 @@ def _trusted(path):
             or any(p.stat().st_uid != 0 or p.stat().st_mode & 0o022 for p in path.parents)):
         raise core.LaunchError("00§5：配置和复核确认须由独立系统目录只读投递")
     return path.read_bytes()
+
+
+def _confirmation(raw, draft):
+    """00§5.3：只读投递人核对负责人身份和合入树。准备、签发分别核对同一份材料。"""
+    from panel_io import integrity
+
+    stamp = core.record_digest(draft)
+    if raw == (stamp + "\n").encode():
+        return "reviewed"
+    # 常规独立复核仍只接受原文。绝不从缺件、超时、命令行开关或草案自身推断负责人采纳。
+    if (not raw.startswith(b"{") or draft.get("schema_version") != "m9-campaign-v2"
+            or not service.training_only(draft)):
+        return None
+    try:
+        value = json.loads(raw)
+        t = draft["template"]
+        if (type(value) is not dict or set(value) != {
+                "schema_version", "owner_id", "accepted_at", "base", "commit", "tree", "evidence_sha256",
+                "contract_set", "env_id", "protected_sha256", "catalog_sha256", "draft_sha256"}
+                or raw != core.canonical(value) + b"\n"
+                or value["schema_version"] != "m9-owner-yambda-v1"
+                or type(value["owner_id"]) is not int or value["owner_id"] <= 0
+                or type(value["accepted_at"]) is not int or not 0 < value["accepted_at"] <= time.time() < t["expires"]
+                or value["base"] == value["commit"]
+                or not all(re.fullmatch("[0-9a-f]{40}", value[k]) for k in ("base", "commit", "tree"))
+                or not re.fullmatch("[0-9a-f]{64}", value["evidence_sha256"])
+                or value["draft_sha256"] != stamp or value["contract_set"] != integrity.TARGET_CONTRACT_SET
+                or t["truth_sha256"] != {} or any(value[k] != t[k] for k in (
+                    "env_id", "protected_sha256", "catalog_sha256"))):
+            return None
+        # 版本目录只有短前缀。必须回到经过正式预检的安装记录核对完整提交。
+        root = integrity.repo_root()
+        marker = json.loads((root / ".installed.json").read_bytes())
+        if (str(root) == draft["paths"]["code"] and marker["kind"] == "code" and marker["profile"] == "release"
+                and marker["release_profile"] == "external" and marker["version"] == t["version"]
+                and marker["env_id"] == value["env_id"] and marker["commit"] == value["commit"]):
+            return "owner_adopted"
+    except (OSError, KeyError, ValueError, TypeError):
+        pass
+    return None
 
 
 def _publish(path, value):
@@ -141,13 +182,18 @@ def prepare(args):
     print(json.dumps(dict(state="awaiting_review", review_sha256=stamp)), flush=True)
     waiting = not os.path.lexists(args.review)
     service.wait_for(args.review, deadline, expires=draft["template"]["expires"])
-    require(_trusted(args.review) == (stamp + "\n").encode(), "00§5：复核未确认本次数据和授权范围")
+    receipt = _trusted(args.review)
+    basis = _confirmation(receipt, draft)
+    require(basis, "00§5：复核或负责人采纳未确认本次数据和授权范围")
     service.planner(Path(spec["paths"]["planner"]), spec["planner_sha256"])
     if waiting or draft["schema_version"] == "m9-campaign-v1" or service.training_only(draft):
         require(digest(_draft(spec, out)) == stamp, "00§5：复核期间材料改变")
-    require(raw == _trusted(args.spec), "00§5：复核期间材料改变")
+    require(raw == _trusted(args.spec) and receipt == _trusted(args.review), "00§5：复核期间材料改变")
+    if basis == "owner_adopted":
+        # 00§5.3：保留原始责任归属。签发时还会重读部署端原件，不能拿这份留档自行授权。
+        _publish(out / "owner-adoption.json", json.loads(receipt))
     _publish(out / "reviewed.json", draft)
-    return dict(state="reviewed", review_sha256=stamp)
+    return dict(state=basis, review_sha256=stamp)
 
 
 def issue(args):
@@ -161,9 +207,17 @@ def issue(args):
         raise core.LaunchError("00§5：草案须由独立账号只读投递")
     raw = path.read_bytes()
     draft = json.loads(raw)
+    receipt = _trusted(args.review)
+    basis = _confirmation(receipt, draft)
+    adoption = path.with_name("owner-adoption.json")
     if (raw != core.canonical(draft) + b"\n" or "signature" in draft
-            or _trusted(args.review) != (core.record_digest(draft) + "\n").encode()):
-        raise core.LaunchError("00§5：草案与独立复核不符")
+            or not basis or os.path.lexists(adoption) != (basis == "owner_adopted")):
+        raise core.LaunchError("00§5：草案与独立复核或负责人采纳不符")
+    if basis == "owner_adopted" and (
+            adoption.resolve() != adoption or not adoption.is_file() or adoption.stat().st_nlink != 1
+            or adoption.stat().st_uid != info.st_uid or os.access(adoption, os.W_OK)
+            or adoption.read_bytes() != receipt):
+        raise core.LaunchError("00§5.3：负责人采纳记录在准备与签发之间改变")
     template = draft.get("template", draft)
     if (draft["schema_version"] not in ("m9-campaign-v1", "m9-campaign-v2", "m9-independent-first-v1")
             or type(template["expires"]) is not int or template["expires"] <= time.time()

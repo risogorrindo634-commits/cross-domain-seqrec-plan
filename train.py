@@ -42,14 +42,11 @@ from model.backend import resolve_device, train_epochs
 from panel_io.tables import canonical_user_digest
 from panel_io.bridge import training_order
 from panel_io.hashing import SALTS
+from panel_io.integrity import TARGET_CONTRACT_SET
 from panel_io.meta import PanelMeta, meta_fingerprint
 from panel_io.reader import UserFilter, training_population
 from panel_io.validate import validate_source
 from panel_io.views import verify_view, view_digest
-
-# 00§5、03§1：代码面向的接口与输入面板版本分别记录。签发状态只认启动器，
-# 旧数据的元数据保留构建时的契约版本，不能从本报告推断已通过正式核验。
-TARGET_CONTRACT_SET = "1.3"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -344,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     # 6. 落产物：权重（safetensors，不用 pickle）、config.json、train_report.json。
     save_model(model, out)
     provenance = {
+        # 00§7：代码面向的契约集和面板生成版本分开记录。签发状态只认启动器。
         "contract_target": TARGET_CONTRACT_SET,
         "panel_contract_versions": {m.panel_id: m.contract_version for m, _ in panels + pretrain},
     }
