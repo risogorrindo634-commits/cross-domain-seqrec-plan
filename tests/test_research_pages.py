@@ -160,3 +160,40 @@ def test_pwm_embedding_is_independent_and_pinned():
             assert [r["seed"] for r in step["costs"][arm]] == list(pages.SEEDS)
     assert [r["weights_sha256"] for r in first["costs"]["candidate"]] == [
         r["weights_sha256"] for r in second["costs"]["candidate"]]
+
+
+def test_navigation_is_by_activity_and_retains_the_original_evidence_links():
+    """07 §5：导航统一按读者操作分类。旧证据地址和数据区仍然可用。"""
+    from html.parser import HTMLParser
+
+    class Navigation(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.inside = False
+            self.links = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "nav":
+                self.inside = True
+            if self.inside and tag == "a":
+                attrs = dict(attrs)
+                self.links.append((attrs["data-page"], attrs["href"]))
+
+        def handle_endtag(self, tag):
+            if tag == "nav":
+                self.inside = False
+
+    root = Path(__file__).resolve().parents[1] / "doc" / "research"
+    nav = Navigation()
+    nav.feed(pages.read(root / "index.html").decode())
+    nav.close()
+    assert nav.links == [(key, "#" + key) for key in ("home", "routes", "timeline", "decisions")]
+    js = pages.read(root / "viewer.js").decode()
+    assert "正式首轮" not in js
+    assert "用户状态演化模型" in js and "面板世界模型" not in js
+    assert "研究提案 · 未排期" in js
+    for route in ("round", "pwm", "routes"):
+        assert "route==='" + route + "'" in js
+    for section in ("timeline", "decisions"):
+        for route in ("round", "pwm"):
+            assert f"'{section}/{route}'" in js
