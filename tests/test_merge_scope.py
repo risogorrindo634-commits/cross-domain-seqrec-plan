@@ -141,11 +141,12 @@ def test_versions_read_from_merge_base_and_head(repo, tmp_path):
 
 
 @pytest.mark.parametrize("extra, expected", [
-    ("", True), ("adapters/说明.md", True), ("logic", False), ("mode", False), ("tests/test.py", False),
+    ("", True), ("adapters/说明.md", True), ("logic", False), ("mode", False), ("tests/test.py", True),
+    ("model/new.py", True), ("rsi/order.py", True), ("doc/readme.md", True), ("recipes/arm.json", True),
     ("tools/publish.py", False), ("launcher/new.py", False), ("launcher/中文.py", False),
-    ("launcher/queue.json", False), ("AGENTS.md", False),
+    ("launcher/queue.json", True), ("AGENTS.md", False),
 ])
-def test_equivalence_requires_the_whole_diff(repo, tmp_path, extra, expected):
+def test_equivalence_reviews_all_protected_changes(repo, tmp_path, extra, expected):
     path = tmp_path / "launcher/core.py"
     path.write_text("# 注释与等价括号\n" + "x=(1)\n" * 20)
     (tmp_path / "PROTECTED_VERSION").write_text("3\n")
@@ -154,7 +155,7 @@ def test_equivalence_requires_the_whole_diff(repo, tmp_path, extra, expected):
     elif extra and extra != "mode":
         other = tmp_path / extra
         other.parent.mkdir(exist_ok=True)
-        other.write_text("x=1\n")
+        other.write_text('{"order":"reverse","backoff":5}' if extra == "launcher/queue.json" else "x=1\n")
     repo("add", "-A")
     if extra == "mode":
         repo("update-index", "--chmod=+x", "launcher/core.py")
@@ -174,3 +175,44 @@ def test_queue_only_regular_file(repo, tmp_path):
     path.symlink_to("core.py")
     repo("commit", "-qam", "link")
     assert merge_scope.review("HEAD~1", "HEAD")["level"] == "protected"
+
+
+@pytest.mark.parametrize("line, expected", [
+    ('description="更新说明"', "ordinary"), ('# 只改排版', "ordinary"),
+    ('requires-python=">=3.13"', "protected"), ('dependencies=["x"]', "protected"),
+    ('[project.scripts]\ntool="bad:main"', "protected"),
+    ('[tool.pytest.ini_options]\naddopts="-k test"', "protected"),
+    ('description=false', "protected"), ('[', "protected"),
+])
+def test_project_description_only(repo, tmp_path, line, expected):
+    project = tmp_path / "pyproject.toml"
+    base = '[project]\nname="lab"\n'
+    project.write_text(base + 'description="旧说明"\n')
+    repo("add", "-A")
+    repo("commit", "-qm", "base-project")
+    project.write_text(base + line + "\n")
+    repo("commit", "-qam", "project")
+    assert merge_scope.review("HEAD~1", "HEAD")["level"] == expected
+
+
+@pytest.mark.parametrize("operation", ["logic", "delete", "rename", "symlink", "version_only", "version_missing"])
+def test_ordinary_edits_never_hide_sensitive_change(repo, tmp_path, operation):
+    (tmp_path / "recipe.json").write_text("{}")
+    core = tmp_path / "launcher/core.py"
+    if operation == "logic":
+        core.write_text("x = 0\n")
+    elif operation == "rename":
+        core.rename(tmp_path / "note.py")
+    elif operation in ("delete", "symlink"):
+        core.unlink()
+        if operation == "symlink":
+            core.symlink_to("../recipe.json")
+    elif operation == "version_missing":
+        core.write_text("# 03§5：仅注释\n" + core.read_text())
+    if operation != "version_missing":
+        (tmp_path / "PROTECTED_VERSION").write_text("3\n")
+    repo("add", "-A")
+    repo("commit", "-qm", "mixed")
+    result = merge_scope.review("HEAD~1", "HEAD")
+    assert result["level"] == "protected" and not result.get("equivalent")
+    assert result["version_bump_missing"] == (operation == "version_missing")

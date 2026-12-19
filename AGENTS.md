@@ -59,7 +59,7 @@
 | 外网档只从提交生成、只写到仓库外的新目录、生成后按正式口径自核并设只读 | 00§5.1@1.1 | `tools/publish.py`；`tests/test_publish.py` 有工作区改动、覆盖旧目录、有卡缺 CANN、篡改等反例 |
 | 授权按预算编号跨轮合并计数，内容不可改，到期即停 | 03§4.2@1.2 | `rsi/dag_ledger.py` 的 `capacity`；`tests/test_m9_ledger.py` 末尾有反例 |
 | 外网包的契约集版本必须是 1.3，旧版或未知版本拒收 | 00§5.2#9@1.3 | `rsi/handoff.py`；`tests/test_m9_handoff.py` 有 1.1、1.2、1.4、空版本反例 |
-| 合并级别按实际改动路径判定、取最严一级；主干只自动批准普通改动和已核实的等价改动 | 00§5.2#2、#10@1.3 | `tools/merge_scope.py`、`.github/workflows/audit.yml`；`tests/test_merge_scope.py` 有借名路径、改名移出、空差异等反例 |
+| 合并级别按实际改动路径判定、取最严一级；主干自动分级，只有实质受保护改动或不能证明等价时才做全量审计 | 00§5.2#2、#10@1.3 | `tools/merge_scope.py`、`.github/workflows/audit.yml`；`tests/test_merge_scope.py` 有借名路径、改名移出、空差异等反例 |
 | 判定只认经启动器产生、签名有效的产物 | 03§1.1 | `launcher/`；`tests/test_launcher.py` 有换权重、换预测、改记录、断父链、直接运行产物等反例 |
 | 判定前核对读取记录：签名、绑定、推理未挂标签、与自报对照 | 02§6 前提 2 | `evaluator/access.py`，`compare` 里并入前提检查；`tests/test_access_log.py` 有换预测、改记录、换密钥、断父链、推理挂标签、挂载越界等反例 |
 | 没有签名读取记录的结论不可登记 | 02§6 前提 2、00§2#3 | `Comparison.registrable` 要求每份 `AccessReport` 都 `verified`；`tests/test_premise.py` 有反例 |
@@ -123,7 +123,7 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 1. 开分支，分支名带里程碑号，像 `m3-train-predict-skeleton`。
 2. 写代码**和测试**。每条新的不变量配一个故意违规的反例测试，不然它只是注释。
 3. 跑上面那四条命令。
-4. 开 PR，普通和受保护改动打开自动合并。PR 正文按仓库现有的 Before / After / How 形状写，并单列一节说清自己替方案拍的决定。自动合并只在下列闸门全部满足时生效；由起草者的身份合入，主干的推送事件才会触发 `publish`。
+4. 开 PR，普通和受保护改动打开自动合并。PR 正文按仓库现有的 Before / After / How 形状写，并单列一节说清自己替方案拍的决定。自动合并只在下列检查全部通过后生效。合入后由主干推送事件触发 `publish`。
 5. **通过下列闸门后，PR 由分支保护自动合入主干（00§5.2#8@1.3）。** 必须走 PR，禁止自批、直接推主干或绕过分支保护。合并只更新仓库，不切换在跑任务的版本、不晋级；发布由 `publish` 工作流按合入的提交另行生成。三个工作流和一次性设置见 [GOVERNANCE.md](GOVERNANCE.md)。
 
 ### 自主发起试验
@@ -145,15 +145,15 @@ batch 64 在小面板上只有十几步梯度，学不出东西，自检会假�
 
 | 级别 | 范围 | 谁放行 |
 | --- | --- | --- |
-| `ordinary` 普通 | 模型、配方、非受保护代码、测试和文档 | `checks` 全绿 + `audit` 闸门批准，自动合并（00§5.2#2@1.3 的「经审定的变更类别和自动闸门」） |
-| `protected` 受保护 | 受保护包（`launcher`、`evaluator`、`panel_io`、`adapters`）、`PROTECTED_VERSION`、发布链（`tools/publish.py`、`bundle.py`、`offline.py`）、`pyproject.toml`、`tools/env_policy.py` 与 `tools/doctor.py`、预算计量单写者 `tools/mandate.py` | 变更受保护包须将 `PROTECTED_VERSION` 恰好加一。按 [治理说明](GOVERNANCE.md) 核对等价，其余由非起草者逐版复核（00§5.2#2） |
+| `ordinary` 普通 | 模型、配方、非受保护代码、测试和文档 | `checks` 与 `audit-v2` 自动检查通过，自动合并（00§5.2#2@1.3 的「经审定的变更类别和自动闸门」） |
+| `protected` 受保护 | 受保护包（`launcher`、`evaluator`、`panel_io`、`adapters`）、`PROTECTED_VERSION`、发布链（`tools/publish.py`、`bundle.py`、`offline.py`）、`pyproject.toml`、`tools/env_policy.py` 与 `tools/doctor.py`、预算计量单写者 `tools/mandate.py` | 变更受保护包须将 `PROTECTED_VERSION` 恰好加一。按 [治理说明](GOVERNANCE.md) 核对等价，无法证明等价的受保护变更由独立服务逐版全量复核（00§5.2#2） |
 | `owner` 研究负责人 | `contracts/`、`.github/`、`tools/merge_scope.py`、`tools/check.py`、本文件 | 研究负责人合入。契约只接受审批版原文同步（00§7）；闸门和合并规则不能由待审版本自行放行（00§5.2#10@1.3） |
 
 普通和受保护改动自动合并须全部满足以下条件，由分支保护强制，缺项时保留 PR：
 
 1. `checks` 工作流通过：第五节四条命令和完整套件，无跳过。适用的上卡验收、数据隔离、泄漏、金丝雀及可复现性检查另行通过。影响模型效果时，须有可追溯的独立评测回执，达到预登记的合入标准。
-2. `audit` 状态为成功。普通改动和已核实的等价改动由闸门批准，其他受保护改动须独立复核人批准。闸门由 PR 的 `checks` 触发、只从主干运行，按改动路径判定级别，不调用模型；身份是工作流自己的令牌，PR 改不了闸门自己（00§4@1.3）。前提是起草者的凭据改不了工作流文件，见 GOVERNANCE.md。
-3. 回执绑定头提交：新提交自动作废已有批准，合并前须与主干同步（00§5.2#7@1.3）。
+2. `audit-v2` 通过。普通改动和核实等价的受保护部分走自动检查。同批修改普通测试、模型、配方和队列内容不改变受保护部分的等价性。受保护逻辑有实质改变或无法证明等价时，由独立服务返回全量审计结果。分级器只从主干运行。提交身份无权修改工作流、审计来源或分支保护。
+3. 回执绑定基线和当前头提交，旧回执不能沿用。GitHub 不要求投票，保留同步主干、检查来源和讨论解决要求。治理规则切换以 [GOVERNANCE.md](GOVERNANCE.md) 为准。
 4. 阻塞意见全部解决。PR 记录证据和回滚方式，不含敏感信息。
 5. 只用仓库允许的合并方式。Agent 不能通过修改本规则、工作流或分支保护授权自己合并；这些都是 `owner` 级。
 
