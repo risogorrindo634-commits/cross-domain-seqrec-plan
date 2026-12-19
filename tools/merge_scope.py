@@ -15,6 +15,10 @@ import json
 import re
 import subprocess
 import sys
+from pathlib import Path
+
+if not __package__:  # 兼容直接运行 tools/merge_scope.py
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools.doctor import _load_integrity, repo_root
 
@@ -67,16 +71,21 @@ def classify(paths: list[str], versions: tuple[str | None, str | None] | None = 
     if not paths:
         # 没有改动的 PR 不放行：空差异多半是取差异出错，不是真的没改。
         raise ValueError("AGENTS.md 第七节：读不到改动文件，不判定合并级别")
-    files = {p: level(p) for p in sorted({p.removeprefix("./") for p in paths})}
+    files = {p: level(p) for p in sorted(set(paths))}
     overall = max(files.values(), key=LEVELS.index)
     # 00§5.2#2@1.3：改了受保护包就要在同一提交内加版本号，PROTECTED_SHA256SUMS 才对得上号。
-    touched = any(v == "protected" and p not in PROTECTED_EXTRA for p, v in files.items())
-    missing = touched and (VERSION_FILE not in files
+    protected = {p.removeprefix("./") for p, v in files.items() if v == "protected"}
+    touched = bool(protected.difference(PROTECTED_EXTRA))
+    missing = touched and (VERSION_FILE not in protected
                            or versions is not None and not bumped(*versions))
     return dict(level=overall, files=files, version_bump_missing=missing)
 
 
-def changed(base: str, head: str) -> dict[str, list[str]]:
+def changed(base: str, head: str) -> list[str]:
+    return list(_changes(base, head))
+
+
+def _changes(base: str, head: str) -> dict[str, list[str]]:
     # 不合并改名，保留文件模式和两端对象。NUL 分隔避免带中文、制表符的路径被 Git 转义。
     raw = subprocess.check_output(["git", "diff", "--raw", "-z", "--no-abbrev", "--no-renames",
                                    f"{base}...{head}"]).split(b"\0")[:-1]
@@ -84,7 +93,7 @@ def changed(base: str, head: str) -> dict[str, list[str]]:
 
 
 def review(base: str, head: str) -> dict:
-    changes = changed(base, head)
+    changes = _changes(base, head)
     result = classify(list(changes), versions(base, head))
     # 00§5.1：仅普通队列策略内容可调，不能用链接、移除等方式替换它。
     if QUEUE_POLICY in changes and changes[QUEUE_POLICY][:2] != ["100644", "100644"]:

@@ -1,6 +1,8 @@
 """AGENTS.md 第七节：合并级别按实际改动路径判定，取最严的一级；每条规则配一个反例。"""
 
+import json
 import subprocess
+import sys
 
 import pytest
 
@@ -88,17 +90,17 @@ def test_rename_counts_both_paths(repo):
     git("mv", "launcher/core.py", "orchestration.py")
     git("commit", "-qm", "move")
     files = merge_scope.changed("HEAD~1", "HEAD")
-    assert set(files) == {"launcher/core.py", "orchestration.py"}
+    assert files == ["launcher/core.py", "orchestration.py"]
     assert merge_scope.classify(files)["level"] == "protected"
 
 
 def test_runs_without_business_dependencies():
     # 审计工作流不装依赖：判定脚本不能经 panel_io 的 __init__ 带进 pandas 等包。
-    import sys
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    code = "import sys, tools.merge_scope; bad = {'pandas', 'numpy', 'pyarrow', 'torch'} & set(sys.modules); assert not bad, bad"
-    subprocess.run([sys.executable, "-c", code], cwd=root, check=True)
+    paths = ["./launcher/core.py", "./PROTECTED_VERSION"]
+    out = subprocess.check_output([sys.executable, "-I", "-S", merge_scope.__file__, "--files", *paths])
+    result = json.loads(out)
+    assert result["files"] == dict.fromkeys(paths, "protected")
+    assert not result["version_bump_missing"]
 
 
 @pytest.mark.parametrize("before, after, ok", [
