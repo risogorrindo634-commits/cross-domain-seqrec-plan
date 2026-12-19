@@ -105,8 +105,46 @@ def outline(models, *, initial=False):
                 trials=len(arms) * len(SEEDS), queries=0)
 
 
-def proposal(code):
-    """04§4：假设、配方和配对安排只在已核验的计划副本声明，执行端另以签批范围核对。"""
+def bridge_proposal(code):
+    """04 §4：保留第二轮原始配方和声明，供回看和跨批拒绝测试。"""
     pair = recipes(code / "recipes")
     plan = outline(pair)
     return dict(pair=pair, goal=plan["goal"], classes=plan["classes"])
+
+
+GROUP_PRIMARY = "pwm_balanced_mean"
+GROUP_PARENT = "pwm_mean"
+GROUP_SINGLE = "pwm_single_mean"
+
+
+def grouping_proposal(directory):
+    """04 §4：固定组均值架构，比较均衡、语义与单组。所有对照在同一批内配对。"""
+    previous = recipes(directory)
+    original = previous[GROUP_PARENT]
+    # 04 §4：选择已经在两批中出现过的 N，沿用同一数值编码与时间通路。
+    # 任何旧配方的漂移都需要新假设，不能只保留一个相同的实验名字。
+    require(digest(original) == "b039854f1296df44a87395872bf45ecd6165f29c1bb971af136243eac8a29d14",
+            "04 §4：组均值父配方发生变化，停止使用原分组假设")
+    pair = {k: previous[k] for k in BASELINES}
+    for name, grouping in ((GROUP_PRIMARY, "balanced"), (GROUP_PARENT, "semantic"), (GROUP_SINGLE, "single")):
+        config = dict(name=name, model=dict(original["model"], pwm_grouping=grouping),
+                      train=dict(original["train"]))
+        recipe(config)
+        pair[name] = config
+    # 04 §4：实验卡的两个对照相对本批主候选声明。科学起点 N 同时保留原配方复训。
+    controls = {k: dict(changes=dict(pwm_grouping=pair[k]["model"]["pwm_grouping"]))
+                for k in (GROUP_PARENT, GROUP_SINGLE)}
+    contrasts = dict(balanced_semantic=[GROUP_PRIMARY, GROUP_PARENT],
+                     balanced_single=[GROUP_PRIMARY, GROUP_SINGLE],
+                     semantic_single=[GROUP_PARENT, GROUP_SINGLE],
+                     capacity=[GROUP_PRIMARY, "joint_J"], incumbent=[GROUP_PRIMARY, "joint_E"])
+    classes = dict(main=[*BASELINES, GROUP_PRIMARY], parent=GROUP_PRIMARY,
+                   controls=controls, recipes={k: digest(v) for k, v in pair.items()},
+                   order=list(pair), contrasts=contrasts)
+    goal = dict(outline(previous)["goal"], primary=GROUP_PRIMARY)
+    return dict(pair=pair, goal=goal, classes=classes)
+
+
+def proposal(code):
+    """04 §4：部署版本只提供一个固定的执行计划，不能从环境、旧回传或命令行切换。"""
+    return grouping_proposal(code / "recipes")

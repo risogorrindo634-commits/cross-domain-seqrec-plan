@@ -79,9 +79,13 @@ def _check(net, other, batch):
                 future_gradient=0, prefix_unchanged=True, body_history_visible=history > 0)
 
 
-def probe(directory, arm):
+def probe(directory, arm, *, grouping=False):
     """两条路径同一初始化、同一输入。计时不含初始化和向主机复制。"""
-    raw = pwm_pilot.recipes(directory)[arm]
+    # 04 §4：只接受所选计划内的状态模型。历史配方名称不能替代本轮实物。
+    pair = (pwm_pilot.grouping_proposal(directory)["pair"] if grouping
+            else pwm_pilot.recipes(directory))
+    require(arm in pair and arm not in pwm_pilot.BASELINES, "04 §4：所选方案中没有该状态模型")
+    raw = pair[arm]
     cfg = parse_recipe(raw, path=None, tasks=("drop_50",))
     require(cfg.model.pwm in ("local", "factored"), "04 §2：只核对本轮状态模型")
     device = resolve_device(1)
@@ -136,6 +140,7 @@ def probe(directory, arm):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--recipes", type=Path, required=True)
-    parser.add_argument("--arm", choices=tuple(pwm_pilot.variants()), required=True)
+    parser.add_argument("--arm", required=True, help="所选计划内的状态模型名称")
+    parser.add_argument("--grouping", action="store_true", help="核对分组对照，默认核对第二轮")
     args = parser.parse_args()
-    print(canonical(probe(args.recipes, args.arm)).decode())
+    print(canonical(probe(args.recipes, args.arm, grouping=args.grouping)).decode())

@@ -51,7 +51,7 @@
 ## 复算与回看
 
 ```bash
-python3 -B -m doc.pwm.pilot --recipes "$PWD/recipes"
+python3 -B -m doc.pwm.pilot --bridge --recipes "$PWD/recipes"
 python3 -B -m doc.pwm.pilot --initial --recipes "$PWD/recipes"
 python3 -B -m pytest tests/test_pwm_bridge.py tests/test_pwm_pilot.py tests/test_m9_pwm_training.py
 ```

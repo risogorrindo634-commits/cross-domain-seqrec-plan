@@ -16,6 +16,12 @@ from test_m9_development_views import make_views
 from test_m9_pool_scheduler import pool
 
 
+@pytest.fixture
+def bridge_round(monkeypatch):
+    """保留第二轮 27 项历史矩阵的多批重启反例。运行时入口不能选择旧计划。"""
+    monkeypatch.setattr(pwm_pilot, "proposal", pwm_pilot.bridge_proposal)
+
+
 @pytest.fixture(scope="module")
 def export(tmp_path_factory):
     base = tmp_path_factory.mktemp("pwm").resolve()
@@ -46,7 +52,7 @@ def snapshot(exp, root):
     return settings, graph
 
 
-def test_only_five_exports(export, tmp_path, monkeypatch):
+def test_only_five_exports(bridge_round, export, tmp_path, monkeypatch):
     original = Path.open
     def strict(path, *a, **kw):
         if {"truth", "vault", "J1", "J2", "test_labels.parquet"}.intersection(path.parts):
@@ -109,7 +115,7 @@ def nodes(export, tmp_path, pool, monkeypatch):
     cpu.paths["views"] = settings["views"]
     plan = pwm_pilot.proposal(cpu.paths["code"])
     cpu.budget.update(cards=16, prior_trials=5, prior_card_hours=2.5, prior_queries=9,
-                      prior_rounds=1, rounds=2, trials=32, card_hours=56.5,
+                      prior_rounds=1, rounds=2, trials=5 + len(graph["jobs"]), card_hours=56.5,
                       goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]))
     cpu.workers = [cpu.worker] + [dict(host=h, slot=i) for h in ("a", "b") for i in range(8)]
     cpu.permit["study_sha256"] = graph["study_sha256"]
@@ -147,7 +153,7 @@ def _wave(nodes, book, commit):
     return wave
 
 
-def test_two_hosts_sixteen_slots_and_feedback(nodes):
+def test_two_hosts_sixteen_slots_and_feedback(bridge_round, nodes):
     cpu = nodes[0]
     with campaign.ledger(cpu, single=True) as (book, commit):
         commit()
@@ -192,7 +198,7 @@ def test_two_hosts_sixteen_slots_and_feedback(nodes):
 def test_scope(error):
     t = dict(training_only=pwm_pilot.ROUTE, truth_sha256={}, site=dict(seconds=7200))
     plan = pwm_pilot.proposal(Path(__file__).resolve().parents[1])
-    b = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]), prior_trials=10, trials=37,
+    b = dict(goal_sha256=schema.digest(plan["goal"]), classes_sha256=schema.digest(plan["classes"]), prior_trials=10, trials=25,
              prior_rounds=0, rounds=1)
     record = dict(template=t, budget=b, schema_version="m9-campaign-v2")
     pilot.check_scope(record)
@@ -237,7 +243,7 @@ def test_no_runtime_substitution(nodes):
     dev.pair = book["proposal"]["pair"]
     approved = cpu.tune["jobs"][0]
     for patch in ({"model": "parent"}, {"role": "predict"}, {"seed": 23}, {"backend": "cpu"},
-                  {"view_sha256": ["a"*64]*5}, {"arm": "pwm_bridge_mean"}, {"fingerprint": "b"*64}):
+                  {"view_sha256": ["a"*64]*5}, {"arm": "pwm_balanced_mean"}, {"fingerprint": "b"*64}):
         with pytest.raises(schema.Blocked, match="训练范围"):
             round_jobs.request(dev, dict(approved, **patch))
     book["graph"]["jobs"][0]["role"] = "predict"
@@ -257,7 +263,7 @@ def test_no_partial_registration_when_short_of_trials(nodes):
     assert not list(ctx.paths["state"].glob("register-*"))
 
 
-def test_same_approval_restarts_at_next_paired_batch(nodes):
+def test_same_approval_restarts_at_next_paired_batch(bridge_round, nodes):
     """03§4.2：一次签批即可跨多轮，历史任务、计费与注册不能从头再来。"""
     cpu = nodes[0]
     cpu.budget["rounds"] = cpu.budget["prior_rounds"] + 6
@@ -316,10 +322,10 @@ def test_only_reviewed_plan_can_change_seeds(nodes, monkeypatch):
     with pytest.raises(schema.Blocked, match="授权"):
         campaign._new(cpu)
     plan = pwm_pilot.proposal(cpu.paths["code"])
-    changed = dict(cpu.budget, goal_sha256=schema.digest(plan["goal"]), trials=41)
+    changed = dict(cpu.budget, goal_sha256=schema.digest(plan["goal"]), trials=25)
     assert pilot.proposal(cpu.paths["code"], changed) == plan
     graph = pilot.build(**cpu.settings)
-    assert len(graph["jobs"]) == 36 and graph["study_sha256"] != cpu.tune["study_sha256"]
+    assert len(graph["jobs"]) == 20 and graph["study_sha256"] != cpu.tune["study_sha256"]
     monkeypatch.setattr(pwm_pilot, "SEEDS", [19, 19, 47])
     with pytest.raises(schema.Blocked, match="配对"):
         pilot.build(**cpu.settings)
@@ -357,7 +363,7 @@ def test_no_unpaired_or_selected_metric(field):
         pilot.diagnostic(report, job, pwm_pilot.recipes(Path(__file__).resolve().parents[1] / "recipes")["pwm_base"]["train"])
 
 
-def test_no_unpaired_feedback_on_different_order(nodes, monkeypatch):
+def test_no_unpaired_feedback_on_different_order(bridge_round, nodes, monkeypatch):
     cpu = nodes[0]
     original = round_jobs.inspect
     def changed(ctx, job):

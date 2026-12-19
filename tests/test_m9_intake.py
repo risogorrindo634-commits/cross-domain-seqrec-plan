@@ -123,8 +123,13 @@ def test_legacy_and_devices_cannot_be_mixed():
             intake._mode(SimpleNamespace(**args), devices)
 
 
-@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto", "devices"])
+@pytest.mark.parametrize("pool", [False, True, "pwm", "pwm_auto", "devices", "devices_bridge"])
 def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
+    trials = 15
+    if pool == "devices_bridge":
+        from rsi import pwm_pilot
+        monkeypatch.setattr(pwm_pilot, "proposal", pwm_pilot.bridge_proposal)
+        pool, trials = "devices", 27
     base = data.out.parent
     paths = {k: str(base / k) for k in ("state", "work", "trust", "inbox")}
     paths.update(code=str(data.settings["code"]), planner=str(guard.SOURCE))
@@ -264,7 +269,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
     draft = schema.read(data.out/"draft.json")
     if pool == "devices":
         assert draft["template"]["expires"] is None
-        assert draft["template"]["max_card_hours"] == pytest.approx(27*3601/3600)
+        assert draft["template"]["max_card_hours"] == pytest.approx(trials*3601/3600)
         assert "budget" not in schema.read(args.spec)
         assert draft["budget"]["cards"] == 2
         assert not ({"trials", "rounds", "card_hours"} & set(draft["budget"]))
@@ -352,7 +357,7 @@ def test_intake_issue_and_automatic_start(data, monkeypatch, pool):
         if pool:
             assert ctx.pin == proof and (ctx.judge is not None) == (options.schedule and not pilot)
             if pilot:
-                assert ctx.training_only and len(ctx.tune["jobs"]) == 27
+                assert ctx.training_only and len(ctx.tune["jobs"]) == trials
                 assert ctx.device_scope == (pool == "devices")
                 assert not ctx.tune["comparisons"] and not signed["template"]["truth_sha256"]
                 assert all(j["backend"] == "npu" and j["role"] == "train" for j in ctx.tune["jobs"])

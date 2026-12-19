@@ -19,16 +19,17 @@ def _paired(rows, contrasts, seeds):
     pairs = {name: {k: diff(*arms, k) for k in ("val_auc", "val_ap")}
              for name, arms in contrasts.items()}
     # 两个差值必须逐种子相减。同周期注意力对照仍保留因果卷积。
-    pairs["history_interaction"] = {
-        k: [a - b for a, b in zip(pairs["message"][k], pairs["local_message"][k], strict=True)]
-        for k in ("val_auc", "val_ap")}
+    if "message" in contrasts:
+        pairs["history_interaction"] = {
+            k: [a - b for a, b in zip(pairs["message"][k], pairs["local_message"][k], strict=True)]
+            for k in ("val_auc", "val_ap")}
     return {name: {k: dict(per_seed=v, mean=fmean(v)) for k, v in measures.items()}
             for name, measures in pairs.items()}
 
 
-def review(code, deliveries):
+def review(code, deliveries, *, grouping=False):
     """接收同一计划的一轮或多轮已核验回传。只输出汇总、来源摘要和费用，不回显原始记录。"""
-    plan = pwm_pilot.proposal(code)
+    plan = pwm_pilot.grouping_proposal(code / "recipes") if grouping else pwm_pilot.bridge_proposal(code)
     classes, seeds = plan["classes"], plan["goal"]["seeds"]
     expected = [(name, seed) for name in classes["order"] for seed in seeds]
     rows, orders, sizes = {}, {}, {}
@@ -94,7 +95,11 @@ def review(code, deliveries):
     require(len(rows) == len(expected) and len(scope) == len(cohort) == len(counters) == 1
             and len(references) == len(feedback) and all(len(v) == len(rows) for v in identifiers.values()),
             "03 §4.2、04 §4：未完成、重复结算或跨计划、人群、步数发生变化")
-    require(len({sizes[arm] for arm in classes["order"] if arm not in (*pwm_pilot.BASELINES, "pwm_mean")}) == 1,
+    # 第二轮 N 减少了 64 个参数。分组对照全部沿用 N，单组也须匹配。
+    excluded = set(pwm_pilot.BASELINES)
+    if not grouping:
+        excluded.add("pwm_mean")
+    require(len({sizes[arm] for arm in classes["order"] if arm not in excluded}) == 1,
             "04 §4：匹配组的参数量不同，停止单因素归因")
     return dict(scope="train_holdout", signature_verified_here=False, registrable=False, promoted=False,
                 seeds=seeds, feedback=feedback, trials=len(rows), card_hours=math.fsum(costs),
@@ -105,5 +110,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--code", type=Path, required=True, help="对应计划的只读代码目录")
     parser.add_argument("--feedback", type=Path, nargs="+", required=True, help="按轮次排序的服务回传")
+    parser.add_argument("--grouping", action="store_true", help="仅核对字段分组对照的回传")
     args = parser.parse_args()
-    print(canonical(review(args.code, [read(p) for p in args.feedback])).decode())
+    print(canonical(review(args.code, [read(p) for p in args.feedback], grouping=args.grouping)).decode())

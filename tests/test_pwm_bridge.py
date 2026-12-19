@@ -120,9 +120,9 @@ def test_chunk_recompute_and_reordered_columns(arm, tmp_path):
                                rtol=0, atol=0)
 
 
-def test_signed_matrix_and_previous_recipes():
+def test_signed_matrix_and_previous_recipes(monkeypatch):
     old = pilot.proposal(ROOT / "recipes", initial=True)
-    new = pilot.proposal(ROOT / "recipes")
+    new = pilot.proposal(ROOT / "recipes", bridge=True)
     assert not new["training_authorized"] and not new["promoted"] and not new["registrable"]
     assert new["pilot"] == dict(arms=list(pwm_pilot.ARMS), trials=27, test_queries=0)
     assert new["protocol"]["goal_sha256"] == "2af54192e833397c5cbacb5c4184fc27233cd0bc9639b0e9a534babbba16d674"
@@ -134,6 +134,10 @@ def test_signed_matrix_and_previous_recipes():
         assert new["shapes"][arm]["cost"] == new["shapes"]["pwm_base"]["cost"]
     keys = ("goal_sha256", "classes_sha256")
     approval = {k: new["protocol"][k] for k in keys}
+    # 第二轮回执在当前版本下无效。旧版组合仅在测试内重放。
+    with pytest.raises(schema.Blocked, match="授权"):
+        pwm_training.proposal(ROOT, approval)
+    monkeypatch.setattr(pwm_pilot, "proposal", pwm_pilot.bridge_proposal)
     plan = pwm_training.proposal(ROOT, approval)
     assert plan["goal"] == new["protocol"]["goal"]
     assert plan["classes"] == new["protocol"]["classes"]
