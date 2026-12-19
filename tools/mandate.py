@@ -10,7 +10,7 @@ import stat
 import tempfile
 import time
 
-from launcher import core
+from launcher import core, device_pool
 from launcher.mandate import binding, initial, sha, valid
 
 
@@ -22,18 +22,26 @@ def transition(previous, action, record, instruction):
           and instruction["previous"] == sha(previous), "指令未绑定当前授权及历史")
     valid(set(instruction) == {"authorization", "action", "scope", "previous", "receipt"}
           and re.fullmatch("[0-9a-f]{64}", instruction["receipt"]), "缺少独立指令回执")
-    valid(0 <= prior["rounds"] < scope["limits"]["rounds"]
-          and 0 <= prior["trials"] < scope["limits"]["trials"]
-          and 0 <= prior["card_hours"] < scope["limits"]["card_hours"] and prior["queries"] >= 0,
-          "授权已耗尽或历史消耗异常")
-    valid(record["schema_version"] == "m9-campaign-v2" and scope["expires"] > time.time()
-          and re.fullmatch("[A-Za-z0-9_-]{1,80}", scope["budget_id"]), "授权格式或时限不符")
+    if device_pool.active(scope):
+        valid(record["budget"]["closing_sha256"] == instruction["receipt"]
+              and (previous is not None or (instruction["receipt"] == sha(None) and not any(prior.values()))),
+              "首批必须从空账登记，后续批次必须绑定实际清账原件")
+    else:
+        valid(0 <= prior["rounds"] < scope["limits"]["rounds"]
+              and 0 <= prior["trials"] < scope["limits"]["trials"]
+              and 0 <= prior["card_hours"] < scope["limits"]["card_hours"] and prior["queries"] >= 0,
+              "授权已耗尽或历史消耗异常")
+        valid(record["schema_version"] == "m9-campaign-v2" and scope["expires"] > time.time()
+              and re.fullmatch("[A-Za-z0-9_-]{1,80}", scope["budget_id"]), "授权格式或时限不符")
     valid(action == ("advance" if previous else "register"), "只允许首次登记或停机后版本结转")
     if previous:
         valid(scope == previous["scope"], "禁止修改目标、数据、额度或调度主机")
-    return dict(scope=scope, authorization=auth, prior=prior, action=action,
-                previous=sha(previous), seq=previous["seq"]+1 if previous else 1,
-                receipt=instruction["receipt"])
+    event = dict(scope=scope, authorization=auth, prior=prior, action=action,
+                 previous=sha(previous), seq=previous["seq"]+1 if previous else 1,
+                 receipt=instruction["receipt"])
+    if device_pool.active(scope):
+        event["workload_sha256"] = record["budget"]["workload_sha256"]
+    return event
 
 
 def apply(directory, record, instruction=None, closing=None, *, stage=False):
@@ -44,6 +52,20 @@ def apply(directory, record, instruction=None, closing=None, *, stage=False):
         return _apply(directory, record, instruction, closing, stage)
     finally:
         os.close(fd)
+
+
+def _unseen(directory, event):
+    """03§4.2：同一研究账本中逐代查重。只在切批时读取已有编号记录，不另建状态库。"""
+    expected = event["previous"]
+    for seq in range(event["seq"]-1, 0, -1):
+        path = directory / str(seq)
+        valid(not path.is_symlink() and path.is_file(), "历史登记缺失")
+        prior = json.loads(path.read_bytes())
+        valid(sha(prior) == expected and prior["seq"] == seq and prior["scope"] == event["scope"]
+              and re.fullmatch("[0-9a-f]{64}", prior.get("workload_sha256", "")), "历史登记链异常")
+        valid(prior["workload_sha256"] != event["workload_sha256"], "同一训练方案已经登记，禁止换批重复执行")
+        expected = prior["previous"]
+    valid(expected == sha(None), "历史登记起点不符")
 
 
 def _apply(directory, record, instruction, closing, stage):
@@ -70,6 +92,8 @@ def _apply(directory, record, instruction, closing, stage):
               and closing["totals"] == event["prior"] and sha(closing) == event["receipt"]
               and all(v >= previous["prior"][k] for k, v in event["prior"].items())
               and event["authorization"] != previous["authorization"], "旧版未清账或跨版本重置用量")
+    if device_pool.active(event["scope"]):
+        _unseen(directory, event)
     raw = core.canonical(event)+b"\n"
     numbered = directory / str(event["seq"])
     if os.path.lexists(numbered):

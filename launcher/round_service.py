@@ -17,12 +17,13 @@ from rsi.recorded import valid_hash
 from rsi.schema import Blocked, canonical, digest, fields, file_hash, number, plain, read, require, save
 
 
-def _prepare(record, args, *, station=None, authorization=None, training_only=False):
+def _prepare(record, args, *, station=None, authorization=None, training_only=False, device_scope=False):
     fields(record, "schema_version signature key_sha256 paths planner_sha256 site round_id max_card_hours "
                    "study_sha256 version env_id protected_version protected_sha256 expires memory_bytes "
                    "truth_sha256 acceptance_sha256")
     require(record["schema_version"] == "m9-independent-first-v1"
-            and number(record["expires"], integer=True) > time.time()
+            and ((device_scope and training_only and record["expires"] is None)
+                 or (not device_scope and number(record["expires"], integer=True) > time.time()))
             and number(record["memory_bytes"], integer=True) > 0, "00§5：审批过期或资源未核定")
     fields(record["paths"], "code planner trust evidence catalog views truth vault state inbox work acceptance")
     require(all(Path(p).is_absolute() for p in record["paths"].values()), "03§1：审批路径须为绝对路径")
@@ -104,7 +105,7 @@ def _prepare(record, args, *, station=None, authorization=None, training_only=Fa
             and not state.stat().st_mode & 0o077 and not inbox.stat().st_mode & 0o022,
             "00§5：账本、请求或投递目录权限不符")
     return SimpleNamespace(record=record, paths=paths, key=args.key, judge=judge, permit=permit, settings=settings, tune=graph,
-                           npu=npu, cann=cann, training_only=training_only)
+                           npu=npu, cann=cann, training_only=training_only, device_scope=device_scope)
 
 
 def _signed(ctx, name, body, *, exclusive=False):
@@ -139,6 +140,9 @@ def _match(work, stage, expected):
 
 
 def _alive(ctx):
+    if getattr(ctx, "device_scope", False) and ctx.record["expires"] is None:
+        # 已验签的指定设备任务没有累计截止日。实际训练仍受独占租约和单次时限的双重限制。
+        return ctx.record["site"]["seconds"]
     remaining = int(ctx.record["expires"] - time.time())
     require(remaining > 0, "00§5：已过批准期限", "POLICY_BLOCKED")
     return remaining
@@ -149,7 +153,11 @@ def _check_site(ctx):
     site = ctx.record["site"]
     backend = getattr(ctx, "backend", None)
     for devices in ((0, 1) if backend is None else (int(backend == "npu"),)):
-        box = Sandbox(site, devices, min(_alive(ctx), site["seconds"]), ctx.record["expires"])
+        seconds = min(_alive(ctx), site["seconds"])
+        expiry = ctx.record["expires"]
+        if expiry is None:
+            expiry = ctx.lease_end if devices else int(time.time()) + seconds + 1
+        box = Sandbox(site, devices, seconds, expiry)
         box.probe(ctx.paths["code"], ctx.paths["state"], npu=ctx.npu, cann=ctx.cann)
     _alive(ctx)
 

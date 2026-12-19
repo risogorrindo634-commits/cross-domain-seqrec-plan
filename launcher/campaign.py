@@ -3,48 +3,45 @@
 from contextlib import contextmanager
 from copy import copy
 import fcntl
-import hashlib
 import math
 import os
 from pathlib import Path
 import subprocess
 import time
 
-from launcher import checkpoint, core, round_jobs, round_service as service
+from launcher import checkpoint, core, device_pool, round_jobs, round_service as service
 from rsi import continuous, first_round, notes, study
 from rsi.schema import file_hash, canonical, decode, digest, fields, identifier, number, plain, read, require, save
 
 
-def station(template, worker):
-    """03§3：设备验收随安装版本复用，数据和预算另由本次签名绑定。"""
-    return dict(host=worker["host"], exclusive_slot=worker["slot"], env_id=template["env_id"],
-                protected_sha256=template["protected_sha256"], isolation=True, canaries=True,
-                reproducibility=True, site_sha256=digest(template["site"]), memory_bytes=template["memory_bytes"])
-
-
-def station_hash(template, worker):
-    return hashlib.sha256(canonical(station(template, worker)) + b"\n").hexdigest()
+station = device_pool.station
+station_hash = device_pool.station_hash
 
 
 def limits(record):
-    """03§4.2：签发端和执行端共用相同的范围与预算上限。"""
+    """03§4.2：按签发的资源类别核验设备清单或原有限额。"""
     budget = record["budget"]
     pool = record.get("schema_version") == "m9-campaign-v2"
-    scope = " prior_rounds goal_sha256 classes_sha256" if pool else ""
-    fields(budget, "budget_id rounds trials card_hours cards prior_trials prior_card_hours prior_queries"+scope)
-    for name, limit in (("rounds", 20), ("cards", 16)):
-        require(number(budget[name], integer=True, minimum=1) <= limit, "03§4.2：超出授权")
-    require(number(budget["prior_card_hours"]) < number(budget["card_hours"]) <= 160
-            and number(budget["prior_trials"], integer=True) < number(budget["trials"], integer=True),
-            "03§4.2：额度无效或已耗尽")
-    number(budget["prior_queries"], integer=True)
+    devices = device_pool.active(budget)
+    if devices:
+        device_pool.binding(record)
+    else:
+        scope = " prior_rounds goal_sha256 classes_sha256" if pool else ""
+        fields(budget, "budget_id rounds trials card_hours cards prior_trials prior_card_hours prior_queries"+scope)
+        for name, limit in (("rounds", 20), ("cards", 16)):
+            require(number(budget[name], integer=True, minimum=1) <= limit, "03§4.2：超出授权")
+        require(number(budget["prior_card_hours"]) < number(budget["card_hours"]) <= 160
+                and number(budget["prior_trials"], integer=True) < number(budget["trials"], integer=True),
+                "03§4.2：额度无效或已耗尽")
+        number(budget["prior_queries"], integer=True)
     workers = record["workers"]
     if pool:
         from rsi.recorded import valid_hash
         valid_hash(budget["goal_sha256"])
         valid_hash(budget["classes_sha256"])
         valid_hash(record["template"]["catalog_sha256"])
-        require(number(budget["prior_rounds"], integer=True) < budget["rounds"], "03§4.2：轮次已耗尽")
+        if not devices:
+            require(number(budget["prior_rounds"], integer=True) < budget["rounds"], "03§4.2：轮次已耗尽")
     require(isinstance(workers, list) and workers and (pool or len(workers) <= budget["cards"]),
             "03§4.2：工作进程超过批准的并发数")
     for worker in workers:
@@ -70,7 +67,7 @@ def limits(record):
     if pool:
         from launcher import pwm_training
         pwm_training.check_scope(record)
-    require(0 < number(template["max_card_hours"]) <= budget["card_hours"]
+    require(0 < number(template["max_card_hours"]) and (devices or template["max_card_hours"] <= budget["card_hours"])
             and Path(record["paths"]["state"]).name == identifier(budget["budget_id"]),
             "03§4.2：单轮上限或账本编号不符")
 
@@ -81,6 +78,8 @@ def prepare(record, args):
     require(record["schema_version"] in ("m9-campaign-v1", "m9-campaign-v2"), "00§5：连续任务版本错误")
     limits(record)
     workers, budget, template = record["workers"], record["budget"], record["template"]
+    if device_pool.active(budget):
+        device_pool.installed(budget["commit"], template)
     selected = [w for w in workers if (w["host"], w["slot"]) == (os.uname().nodename, args.slot)]
     require(len(selected) == 1, "03§4：本机卡位不在审批范围")
     worker = selected[0]
@@ -98,7 +97,8 @@ def prepare(record, args):
     pilot = first.pop("training_only", None) is not None
     require(not pilot or pool, "00§4：训练内研究仅限 v2")
     ctx = service._prepare(first, args, authorization=digest(record),
-                           station=station(template, worker) if pool else None, training_only=pilot)
+                           station=station(template, worker) if pool else None, training_only=pilot,
+                           device_scope=device_pool.active(budget))
     if pool:
         ctx.backend = "cpu" if args.slot == "cpu" else "npu"
         ctx.workers = workers
@@ -122,7 +122,8 @@ def idle(ctx):
     if hasattr(ctx, "backend"):
         expected["mapping_checked"] = True
         expected["expires"] = number(lease["expires"], integer=True)
-        require(expected["expires"] <= ctx.record["expires"], "03§4：租约超出批准期限")
+        require(getattr(ctx, "device_scope", False) or expected["expires"] <= ctx.record["expires"],
+                "03§4：租约超出批准期限")
         ctx.lease_end = expected["expires"]
     require(canonical(lease) == canonical(expected), "03§4：没有本次授权的独占租约")
     if hasattr(ctx, "backend") and ctx.lease_end <= time.time():
@@ -307,10 +308,14 @@ def claim(ctx, book):
     if pilot:
         from launcher import pwm_training
         pwm_training.check_book(ctx, book)
+    devices = device_pool.active(b)
+    if devices:
+        require(pilot and getattr(ctx, "device_scope", False) and not graph["comparisons"],
+                "03§4.2：设备授权不得转为评测")
     if "registration" not in book:
         needed = len(graph["jobs"]) if pilot else (30 if book["phase"] == "tune" else 6)
-        if (book["trials"] + needed > b["trials"]
-                or min(b["card_hours"] - book["hours"], graph["max_card_hours"]) * 3600 < 2):
+        if not devices and (book["trials"] + needed > b["trials"]
+                            or min(b["card_hours"] - book["hours"], graph["max_card_hours"]) * 3600 < 2):
             book["stop"] = "budget"
             return None
         book["registration"] = service._signed(ctx, "register-" + graph["graph_sha256"],
@@ -335,7 +340,7 @@ def claim(ctx, book):
                                              for j in graph["jobs"]):
             continue
         seconds = min(service._alive(ctx), ctx.record["site"]["seconds"])
-        if job["backend"] == "npu":
+        if job["backend"] == "npu" and not devices:
             left = min(b["card_hours"] - book["hours"], graph["max_card_hours"] - book["round_hours"])
             seconds = min(seconds, math.floor((left - math.fsum(r["reserve"] for r in pending.values()))*3600)-1)
             if seconds <= 0:
@@ -343,7 +348,7 @@ def claim(ctx, book):
                     book["stop"] = "budget"
                 return None
         if job["role"] == "train":
-            if book["trials"] >= b["trials"]:
+            if not devices and book["trials"] >= b["trials"]:
                 book["stop"] = "budget"
                 return None
             book["trials"] += 1

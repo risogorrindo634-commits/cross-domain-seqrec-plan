@@ -3,7 +3,7 @@
 from copy import deepcopy
 import math
 
-from launcher import core, round_jobs, service
+from launcher import core, device_pool, round_jobs, service
 from panel_io import integrity
 from rsi import first_round, pwm_pilot, study, windows
 from rsi.recorded import valid_hash
@@ -11,7 +11,7 @@ from rsi.schema import canonical, digest, identifier, number, plain, read, recip
 
 
 def proposal(code, budget=None):
-    """00§4：计划不能自批。签批中的两个摘要来自独立复核，启动器按实际内容复算。"""
+    """00§4：启动器从实际配方复算两个摘要，须与独立服务绑定的本批内容一致。"""
     plan = pwm_pilot.proposal(code)
     goal, classes, pair = plan["goal"], plan["classes"], plan["pair"]
     if budget is not None:
@@ -47,6 +47,12 @@ def check_scope(record):
                 "00§4：训练内范围不能用于普通跨期任务")
         return
     plan = proposal(integrity.repo_root(), b)
+    if device_pool.active(b):
+        require(b["family_sha256"] == device_pool.plan_family(plan)
+                and b["workload_sha256"] == device_pool.workload(plan)
+                and t["max_card_hours"] == device_pool.job_hours(plan, t["site"]["seconds"]),
+                "03§4.2：设备范围与当前模型类别或预留不一致")
+        return
     require(t["truth_sha256"] == {} and b["rounds"] > b["prior_rounds"]
             and b["trials"] - b["prior_trials"] >= len(plan["pair"]) * len(plan["goal"]["seeds"])
             and 0 < number(t["site"]["seconds"], integer=True) <= 7200,
@@ -88,6 +94,9 @@ def build(*, code, round_id, max_card_hours, evidence, views, catalog):
 def batch(ctx, index):
     """03§4.2：优先同轮派完，单轮上限较小时按整组种子分轮。不扩充已批任务。"""
     graph, b = ctx.tune, ctx.budget
+    if device_pool.active(b):
+        # 只派发已冻结的这一批。不从空闲时长构造新任务或重放历史任务。
+        return deepcopy(graph) if index == 0 else None
     jobs = graph["jobs"]
     seeds = len({j["seed"] for j in jobs})
     count = len(jobs) // seeds
@@ -236,7 +245,8 @@ def publish(ctx, book):
     book["history"].append(item)
     following = batch(ctx, index)
     if following is None:
-        book["stop"] = "round_limit" if index + ctx.budget["prior_rounds"] == ctx.budget["rounds"] else "space_exhausted"
+        limited = not device_pool.active(ctx.budget) and index + ctx.budget["prior_rounds"] == ctx.budget["rounds"]
+        book["stop"] = "round_limit" if limited else "space_exhausted"
     else:
         book.update(graph=following, round_hours=0)
         del book["registration"]

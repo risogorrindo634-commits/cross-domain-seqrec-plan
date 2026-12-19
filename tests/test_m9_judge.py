@@ -92,7 +92,7 @@ def test_signed_query_over_local_socket(prepared_service, monkeypatch, tmp_path)
     # 模拟正式发布状态与两个身份。两端通过实际 Unix 套接字传递只读描述符。
     monkeypatch.setattr(integrity, "require", lambda *a, **kw: NS(
         status="verified", env=NS(env_id=record["env_id"], profile="external"),
-        contract=NS(version="1.4"), protected=NS(version=record["protected_version"])))
+        contract=NS(version="1.5"), protected=NS(version=record["protected_version"])))
     real_hash = integrity.sha256_file
     monkeypatch.setattr(integrity, "sha256_file", lambda p: record["protected_sha256"]
                         if p.name == integrity.PROTECTED_SUMS else real_hash(p))

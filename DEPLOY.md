@@ -4,7 +4,7 @@
 
 ## 准备输入
 
-正式构建用 `--release "$TRUSTED"`。目录由发布方只读提供，分外网档和回网档（00§5.1@1.4）。主干更新后，[`publish` 工作流](GOVERNANCE.md)自动生成 CPU 外网档。昇腾外网档由外网发布端在匹配的环境中从已复核或按 [00§5.3](contracts/00_constitution.md#53-单人阶段的外网正式发布) 由负责人采纳的合入树生成，版本号取自该提交的 `PROTECTED_VERSION`。
+正式构建用 `--release "$TRUSTED"`。目录由发布方只读提供，分外网档和回网档（00§5.1@1.5）。主干更新后，[`publish` 工作流](GOVERNANCE.md)自动生成 CPU 外网档。[00§5.3](contracts/00_constitution.md#53-五窗外网训练自动执行) 范围内的昇腾外网档由现场发布服务自动生成。服务使用受信主干镜像和已合入事件的完整提交，执行 `tools.publish external --devices`，版本号取自该提交的 `PROTECTED_VERSION`。它会核对干净检出、`origin/main`、实际昇腾与 CANN。仅在可信部署端接收主干事件，用户无需运行发布命令。
 
 ```bash
 python3 -m tools.publish external --repo . --rev "$REVIEWED_COMMIT" \
@@ -53,4 +53,4 @@ python3 tools/offline.py run --root "$ROOT" samples
 
 ## 当前发布边界
 
-开发包只供同一安全域内演练。正式运行仍需发布方附件、受保护组件的独立复核（仅限上述五窗范围可用负责人采纳）、CANN 三组件版本一致性核验、[独立执行服务](doc/operations/M9-SERVICE.md)的目标节点实测和锁定隔离验收。切换或自检通过都不代表科研挑战达标、算法迁移成功或获准上线。
+开发包只供同一安全域内演练。正式运行仍需发布方附件、受保护组件的独立复核（上述五窗适用服务自动核验）、CANN 三组件版本一致性核验、[独立执行服务](doc/operations/M9-SERVICE.md)的目标节点实测和锁定隔离验收。切换或自检通过都不代表科研挑战达标、算法迁移成功或获准上线。
